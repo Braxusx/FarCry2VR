@@ -172,7 +172,7 @@ ctest --test-dir build/tracking-tests -C Release --output-on-failure
 
 ## Credits and license
 
-Mod and launcher by **Braxus**, developed with Claude (Anthropic).
+Mod and launcher by **Braxus** and **[thefreemike](https://github.com/thefreemike31)**, developed with Claude (Anthropic).
 
 Licensed under the **GNU GPL v3** (see `LICENSE`). Third-party components keep their own licenses; see `THIRD_PARTY_NOTICES.md`.
 
