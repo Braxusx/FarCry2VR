@@ -1,4 +1,4 @@
-**Far Cry 2 VR 1.0.0** (mod build v229). Native stereo VR for Far Cry 2 with motion controls, by Braxus.
+**Far Cry 2 VR 1.0.0** (mod build v229). Native stereo VR for Far Cry 2 with motion controls, by Braxus and thefreemike.
 
 **Download `FarCry2VR-1.0.0.zip`:**
 - `FarCry2VR-Launcher_1.0.0.exe` installs the mod into your Steam or GOG game folder (one-click install / uninstall, settings, controls guide).
