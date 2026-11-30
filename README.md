@@ -1,6 +1,6 @@
 # Far Cry 2 VR
 
-A native stereo VR mod for **Far Cry 2** (Dunia engine) with full motion controls, by **Braxus**.
+A native stereo VR mod for **Far Cry 2** (Dunia engine) with full motion controls, by **Braxus** and **[thefreemike](https://github.com/thefreemike31)**.
 
 The game renders each eye itself through its own engine, with the headset's per-eye projection, so the image has correct depth and scale. It is not a 3D re-projection. Output goes through **OpenXR**. Development and testing used a Meta Quest 3 through Virtual Desktop (VDXR), but any OpenXR runtime should work.
 
