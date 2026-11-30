@@ -61,17 +61,20 @@ const char kProjectId[] = "6b1f0a52-2c3e-4f7d-9a41-fc2d0e5a7b13";   // FC2VR's o
 const char kEngineVersion[] = "1.0";
 
 FILE* g_log = nullptr;
+bool g_diagnostics = false;
+
+// NGX requires a callback when its own log files are disabled.
+void NVSDK_CONV DiscardNgxLog(const char*, NVSDK_NGX_Logging_Level, NVSDK_NGX_Feature) {}
 
 void Log(const char* fmt, ...) {
+    if (!g_log) return;
     SYSTEMTIME t; GetLocalTime(&t);
     char line[1024];
     va_list a; va_start(a, fmt);
     vsnprintf(line, sizeof(line), fmt, a);
     va_end(a);
-    if (g_log) {
-        fprintf(g_log, "%02u:%02u:%02u.%03u %s\n", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, line);
-        fflush(g_log);
-    }
+    fprintf(g_log, "%02u:%02u:%02u.%03u %s\n", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, line);
+    fflush(g_log);
 }
 
 const char* NgxName(NVSDK_NGX_Result r) {
@@ -192,6 +195,7 @@ bool InitGpu(LUID luid) {
     if (FAILED(g.dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, __uuidof(ID3D12Fence), (void**)&g.fence))) return false;
     g.event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 
+    if (!g_diagnostics) return true;
     // Timestamps: optional; a device that refuses them only loses the gpuMs number.
     D3D12_QUERY_HEAP_DESC qh = {};
     qh.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
@@ -232,6 +236,10 @@ bool InitNgx(const wchar_t* dataDir) {
     // nvngx_dlss.dll is found next to this exe; NGX writes its own logs and cache in dataDir.
     const wchar_t* paths[2] = {exeDir, dataDir};
     NVSDK_NGX_FeatureCommonInfo info = {};
+    if (!g_diagnostics) {
+        info.LoggingInfo.LoggingCallback = DiscardNgxLog;
+        info.LoggingInfo.DisableOtherLoggingSinks = true;
+    }
     info.PathListInfo.Path = paths;
     info.PathListInfo.Length = 2;
     ngx.result = NVSDK_NGX_D3D12_Init_with_ProjectID(kProjectId, NVSDK_NGX_ENGINE_TYPE_CUSTOM, kEngineVersion,
@@ -551,6 +559,8 @@ int wmain(int argc, wchar_t** argv) {
             haveLuid = true; i += 2;
         } else if (!wcscmp(argv[i], L"--data") && i + 1 < argc) {
             dataDir = argv[++i];
+        } else if (!wcscmp(argv[i], L"--diagnostics")) {
+            g_diagnostics = true;
         } else if (!pid) {
             pid = wcstoul(argv[i], nullptr, 10);
         }
@@ -561,15 +571,17 @@ int wmain(int argc, wchar_t** argv) {
         return 1;
     }
     CreateDirectoryW(dataDir, nullptr);
-    wchar_t logPath[MAX_PATH], prevPath[MAX_PATH];
-    _snwprintf(logPath, sizeof(logPath)/sizeof(logPath[0]), L"%ls\\dlss_host.log", dataDir);
-    _snwprintf(prevPath, sizeof(prevPath)/sizeof(prevPath[0]), L"%ls\\dlss_host.prev.log", dataDir);
-    MoveFileExW(logPath, prevPath, MOVEFILE_REPLACE_EXISTING);
-    g_log = _wfopen(logPath, L"w");
-    if (!g_log) {   // the data folder is not writable: %TEMP%
-        wchar_t tmp[MAX_PATH]; GetTempPathW(MAX_PATH, tmp);
-        _snwprintf(logPath, sizeof(logPath)/sizeof(logPath[0]), L"%lsfc2vr_dlss_host.log", tmp);
+    if (g_diagnostics) {
+        wchar_t logPath[MAX_PATH], prevPath[MAX_PATH];
+        _snwprintf(logPath, sizeof(logPath)/sizeof(logPath[0]), L"%ls\\dlss_host.log", dataDir);
+        _snwprintf(prevPath, sizeof(prevPath)/sizeof(prevPath[0]), L"%ls\\dlss_host.prev.log", dataDir);
+        MoveFileExW(logPath, prevPath, MOVEFILE_REPLACE_EXISTING);
         g_log = _wfopen(logPath, L"w");
+        if (!g_log) {   // the data folder is not writable: %TEMP%
+            wchar_t tmp[MAX_PATH]; GetTempPathW(MAX_PATH, tmp);
+            _snwprintf(logPath, sizeof(logPath)/sizeof(logPath[0]), L"%lsfc2vr_dlss_host.log", tmp);
+            g_log = _wfopen(logPath, L"w");
+        }
     }
     Log("fc2vr_dlss_host64 (built %s %s), game pid %lu, IPC v%u", __DATE__, __TIME__, (unsigned long)pid, kVersion);
     const int rc = Serve(pid, luid, dataDir);

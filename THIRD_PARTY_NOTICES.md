@@ -6,9 +6,22 @@
 | OpenXR loader `openxr_loader.dll` (The Khronos Group) | shipped in the release / launcher payload | Apache-2.0 |
 | Dear ImGui (Omar Cornut) | `launcher/third_party/imgui` | MIT (see `LICENSE.txt` there) |
 | LZMA SDK decoder (Igor Pavlov) | `launcher/src/lzma` | Public domain |
+| FCSE native menu ABI/layout reference (jbebe/farcry-sdk, BÃ¡lint JuhÃ¡sz) | adapted in `mod/src/notebook*.cpp` and `mod/assets/notebook` | Unlicense; see `mod/assets/notebook/UNLICENSE.txt` |
 | NVIDIA DLSS (NGX) runtime `nvngx_dlss.dll` | shipped in the release / launcher payload, not in this repository | Proprietary - NVIDIA RTX SDKs License (copy: `docs/NVIDIA-RTX-SDKs-License.txt`); not covered by the GPL |
 
 NVIDIA, the NVIDIA logo and DLSS are trademarks and/or registered trademarks of NVIDIA Corporation in the U.S. and other countries.
 This product uses NVIDIA DLSS technology. The NGX SDK itself (headers and static library) is not included; get it from https://github.com/NVIDIA/DLSS.
 
-Far Cry® 2 is a trademark of Ubisoft Entertainment. This is an unofficial fan mod; no game files are included or modified on disk.
+The native notebook reference is pinned to farcry-sdk commit
+`e3211ba3601854960ab3898005f519adb2fe9337`. Its separate JackAll converter is an
+external build prerequisite under CC BY-NC-SA 4.0, not bundled source or runtime
+code. See `mod/assets/notebook/README.md` for provenance and reproduction. The
+authored layouts reference existing game widgets/textures; they include no
+extracted game graphics, fonts or packages.
+
+The launcher uses lzokay by Jack Andersen to read LZO-compressed game assets.
+The included version is pinned to commit `db2df1fcbebc2ed06c10f727f72567d40f06a2be`.
+The standalone executable includes the MIT license as a Windows resource.
+[Source](https://github.com/AxioDL/lzokay/tree/db2df1fcbebc2ed06c10f727f72567d40f06a2be) · [License](launcher/third_party/lzokay/LICENSE)
+
+Far Cry® 2 is a trademark of Ubisoft Entertainment. This is an unofficial fan mod.

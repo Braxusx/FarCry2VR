@@ -9,12 +9,17 @@
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
 #include "common/pose_authority.h"
+#include "common/controller_anchor.h"
+#include "common/damage_feedback.h"
 
 namespace xr {
+
+void SetDamageFeedback(const fc2vr::damage::Frame& damage,const XrQuaternionf& head);
 
 struct FrameViews {
     bool    valid = false;        // views located with valid orientation
     bool    positionValid = false; // finite valid eye positions; required before recenter/height/6DoF use
+    bool    poseTracked = false;   // both orientation/position tracked; required to capture a new reference
     bool    shouldRender = false;
     XrTime  displayTime = 0;
     uint64_t spaceGeneration = 0;
@@ -37,7 +42,7 @@ void PollEvents();
 double DisplayPeriod();               // v232: the runtime's display period in seconds (0 = unknown)
 bool BeginFrame(FrameViews& out);       // xrWaitFrame + xrBeginFrame + xrLocateViews
 void CopyEye(int eye, ID3D10Texture2D* src);
-void EndFrame(const FrameViews& fv, bool submittedEyes);
+void EndFrame(const FrameViews& fv, bool submittedEyes, bool loadingPanel=false);
 // Part of eye e's swapchain image to show this frame (pixels); reset by EndFrame.
 void SetEyeRect(int e, int x, int y, int w, int h);
 // Called at the submit for each eye image (D3D11, after the game's D3D10 work is visible): return a texture to
@@ -59,16 +64,20 @@ void WaitEyeCopies();
 
 // Flat "virtual screen" frame for menus/loading (whole frame as a quad layer).
 // pose: quad centre/orientation in LOCAL space (null = 2 m ahead of the LOCAL origin); width in metres.
-void SubmitScreen(ID3D10Texture2D* src, const XrPosef* pose = nullptr, float width = 2.4f);
+void SubmitScreen(ID3D10Texture2D* src, const XrPosef* pose = nullptr, float width = 2.4f, float distance = 3.0f, bool loadingPanel=false);
+XrPosef FixedPanelPose(const FrameViews& fv,int mode,float distance,float vertical=0);
+XrPosef LoadingPanelPose(const FrameViews& fv,float distance);
+XrPosef HeadFacingHudPose(const FrameViews& fv,float distance,float vertical=0);
+void ResetPanelAnchor();
 // End the current (BeginFrame) frame showing only src as a flat quad at pose (LOCAL), width metres.
-void EndFrameScreen(const FrameViews& fv, ID3D10Texture2D* src, const XrPosef& pose, float width);
+void EndFrameScreen(const FrameViews& fv, ID3D10Texture2D* src, const XrPosef& pose, float width, bool loadingPanel=false);
 // Scope: square centre crop of src in a round window with a crosshair; hudRect (x,y,w,h px of the HUD texture) shown at hudPose.
 void EndFrameScope(const FrameViews& fv, ID3D10Texture2D* src, const XrPosef& pose, float width, const float reticleRect[4], const float ammoRect[4], const XrPosef& ammoPose, float ammoWidth, bool srcResolved = false, bool ownAmmo = false, bool plain = false);
 
 // HUD layer: an eye-sized transparent texture on the game device that the game's UI is redirected into.
 ID3D10Texture2D* HudTexture();
 // Show the HUD as a quad this frame (call between BeginFrame and EndFrame). pose in LOCAL space, width in metres.
-void SetHudLayer(const XrPosef& pose, float width, bool viewSpace = false);   // viewSpace: pose relative to the head
+void SetHudLayer(const XrPosef& pose, float width, bool viewSpace = false, float contentAspect = 0, bool menu = false); // 0: texture aspect; otherwise logical UI width/height
 
 // Reticle layer: eye-sized texture; the central `frac` of it is shown as a quad (LOCAL space), `width` metres wide.
 ID3D10Texture2D* ReticleTexture();
@@ -81,8 +90,6 @@ void SetArc(const XrVector3f* pts, int n, bool land, const XrVector3f& normal, b
 constexpr int MenuW = 512, MenuH = 320;
 constexpr int AmmoW = 384, AmmoH = 96;
 constexpr int WAmmoW = 256, WAmmoH = 224;
-void SetWeaponAmmoImage(const uint32_t* px);                 // v234: ammo panel beside the weapon (RGBA premultiplied, WAmmoW x WAmmoH)
-void SetWeaponAmmoLayer(const XrPosef& pose, float width);   // this frame: show it (LOCAL space)
 constexpr int GrenW = 256, GrenH = 144;
 constexpr int ClockW = 320, ClockH = 112;
 constexpr int HealthW = 320, HealthH = 128;
@@ -90,8 +97,6 @@ void SetHealthImage(const uint32_t* px);                     // v234: health + s
 void SetHealthLayer(const XrPosef& pose, float width);
 void SetClockImage(const uint32_t* px);                      // v234: clock under the map (ClockW x ClockH)
 void SetClockLayer(const XrPosef& pose, float width);
-void SetGrenadeImage(const uint32_t* px);                    // v234: grenade / molotov counter by the left hand (GrenW x GrenH)
-void SetGrenadeLayer(const XrPosef& pose, float width);
 void SetAmmoImage(const uint32_t* px);   // the mod's own ammo counter (RGBA premultiplied, AmmoW x AmmoH)
 void SetMenu(const uint32_t* px, const XrPosef& pose, float width);   // this frame: show the mod menu (px: new RGBA premultiplied pixels, or null to keep)
 void SetScopeCrosshair(int style);
@@ -106,6 +111,9 @@ struct HandState {
     // gripValid/aimValid describe the visual pose (including HoldLostTracking).
     // Only poseAuthority plus raw tracked evidence can authorize physical use.
     bool active = false, gripValid = false, aimValid = false;
+    bool questTouch = false; // headset + this hand's interaction profile, captured with its poses
+    bool palmOffsetValid=false,usingRuntimePalm=false;
+    fc2vr::tracking::Vec3 palmOffset{}; // runtime palm relative to raw grip, metres; calibration only
     fc2vr::authority::PoseEvidence gripEvidence{}, aimEvidence{};
     bool gripHeld = false, aimHeld = false, poseAuthority = false;
     XrPosef grip{ { 0, 0, 0, 1 }, { 0, 0, 0 } }, aim{ { 0, 0, 0, 1 }, { 0, 0, 0 } };
@@ -122,6 +130,10 @@ bool InputSnapshot(HandState out[2], XrPosef& head, bool& headValid, InputStamp*
 InputStamp CurrentInputStamp();
 bool InputCurrent(const InputStamp& source, int hand = -1);
 bool InputCurrent();
+bool SteamVrRuntime();   // OpenXR identity, independent of the headset driver
+void SetWeaponHoldForInputGap(bool held);
+bool WeaponHoldInputGap();
+bool InputPublicationPaused();
 bool HeadCurrent(const InputStamp& source);
 bool AcceptedInputCurrent(const InputStamp& source, int hand);   // accepted snapshot, not permission to refresh a raw pose
 void InvalidateForRecenter();   // render thread; invalidates leases and requires neutral controls again
@@ -131,6 +143,7 @@ bool GpuHandover();
 bool GpuHandoverAvailable();
 bool HandoverStats(double& avgMs, double& maxMs, int& frames, bool& gpu);   // since the last call (render thread)
 void SetHoldLostPose(bool on);   // HoldLostTracking: keep the last pose of a controller that loses tracking   // 0..1 per hand, applied every frame
+void SetRuntimePalmPose(bool enabled); // optional runtime calibration; configure before Init
 
 void Shutdown();
 const char* LastError();

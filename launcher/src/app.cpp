@@ -2,6 +2,7 @@
 // The launcher's design follows the Dishonored VR launcher (GingasVR, zlib licence); this is a separate
 // implementation for Far Cry 2 with its own theme (theme.cpp).
 #include "game.h"
+#include "launch_target.h"
 #include "../../mod/src/common/xr_runtime_probe.h"
 #include "theme.h"
 #include "payload_ids.h"
@@ -23,7 +24,7 @@
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
 namespace fc2 { int ElevatedMain(int argc, wchar_t** argv); }
-namespace page { void Bindings(float uiScale, const char* turnText); }
+namespace page { void Bindings(float uiScale, const char* turnText, bool motionSteering, bool handbrakeA, bool armSprint); }
 using namespace fc2;
 
 // ---------------------------------------------------------------- D3D
@@ -32,6 +33,8 @@ static IDXGISwapChain* g_swap = nullptr; static ID3D11RenderTargetView* g_rtv = 
 static UINT g_resizeW = 0, g_resizeH = 0;
 static float g_scale = 1.0f; static bool g_fontsDirty = false;
 static int g_framesPending = 3;
+static bool g_targetPinned=false;
+static Game g_targetGame;
 
 static void CreateRT() { ID3D11Texture2D* bb = nullptr; g_swap->GetBuffer(0, IID_PPV_ARGS(&bb)); if (bb) { g_dev->CreateRenderTargetView(bb, nullptr, &g_rtv); bb->Release(); } }
 static bool CreateDevice(HWND hwnd) {
@@ -72,60 +75,34 @@ struct Setting {
     const SOpt* opts; int nopts; const char* def;
 };
 static const SOpt kUpscaler[] = { { "Off", "0" }, { "NVIDIA DLSS", "1" } };
+static const SOpt kStatusDisplay[] = { { "Wrist and map", "1" }, { "Original floating HUD", "0" } };
 static const SOpt kQuality[] = { { "DLAA (native)", "0" }, { "Ultra Quality", "1" }, { "Quality", "2" }, { "Balanced", "3" }, { "Performance", "4" }, { "Ultra Performance", "5" } };
 static const float kQualityRatio[] = { 1.0f, 0.77f, 0.667f, 0.58f, 0.5f, 0.333f };
 static const SOpt kPreset[] = { { "Transformer K", "11" }, { "Transformer J", "10" }, { "Transformer 2 M", "13" }, { "Transformer 2 L", "12" }, { "NVIDIA recommended per mode", "16" } };
-static const SOpt kSnap[] = { { "Smooth turning", "0" }, { "Snap 30 degrees", "30" }, { "Snap 45 degrees", "45" }, { "Snap 60 degrees", "60" }, { "Snap 90 degrees", "90" } };
-static const SOpt kCull[] = { { "Wide view, full detail (recommended)", "1" }, { "Wide view, less distant detail (fastest)", "0" }, { "Game's own camera (edges may pop in)", "2" }, { "Experimental", "3" } };
 static const SOpt kShadowRes[] = { { "Game's own (2048)", "0" }, { "High (2720)", "2720" } };
-static const SOpt kMoveDir[] = { { "Where your body faces", "0" }, { "Where you look (head)", "1" } };
-static const SOpt kCross[] = { { "None", "0" }, { "Duplex", "1" }, { "Duplex with mil dots", "2" } };
 static const Setting kSettings[] = {
     // Display
     { 0, "Picture", L"RenderScale", "Resolution scale (per side)", "Width and height relative to what the headset asks for. Higher is sharper and slower.", SSlider, 0.5f, 2.0f, "%.0f%%", 100, nullptr, 0, "1.0" },
     { 0, "Upscaling & anti-aliasing", L"Dlss", "Upscaler", "RTX graphics cards.", SCombo, 0, 0, nullptr, 0, kUpscaler, 2, "1" },
     { 0, "Upscaling & anti-aliasing", L"DlssQuality", "Upscaler quality", nullptr, SCombo, 0, 0, nullptr, 0, kQuality, 6, "0" },
     { 0, "Upscaling & anti-aliasing", L"DlssPreset", "DLSS preset", "K and J are the tested models. M suits Performance and L suits Ultra Performance; \"NVIDIA recommended\" picks K, M or L by mode.", SCombo, 0, 0, nullptr, 0, kPreset, 5, "11" },
-    { 0, "Performance", L"ShareShadows", "Shared shadow maps", "The sun's shadows are drawn once and used by both eyes. A big saving in busy areas; looks the same.", SCheck, 0, 0, nullptr, 0, nullptr, 0, "1" },
     { 0, "Performance", L"Afw", "AFW (alternate frame warping)", "Renders one eye per frame and rebuilds the other: much lighter, with some artefacts in motion. Works with DLAA only (not the upscaling modes).", SCheck, 0, 0, nullptr, 0, nullptr, 0, "0" },
     { 0, "Performance", L"CpuPlacement", "Best CPU cores", "Keeps the game on the CPU's fastest cores for games: the performance cores on Intel CPUs with E-cores, the 3D V-Cache cores on AMD X3D CPUs. Other programs keep the rest.", SCheck, 0, 0, nullptr, 0, nullptr, 0, "1" },
     { 0, "Performance", L"CpuPriority", "Higher game priority", "Runs the game above normal priority, so background programs can't hold it up.", SCheck, 0, 0, nullptr, 0, nullptr, 0, "0" },
-    { 0, "Performance", L"CullMode", "Culling", "How the game decides what's in view for both eyes.", SCombo, 0, 0, nullptr, 0, kCull, 4, "1" },
-    { 0, "Shadows", L"ShadowRadialScale", "Sharp shadow reach", "How far around you sun shadows stay sharp (game: 20 m). Lower it for frame rate.", SSlider, 1.0f, 10.0f, "%.0f m", 20, nullptr, 0, "7.0" },
+    { 0, "HUD", L"HideStatusHud", "Status display", "Wrist and map shows VR counters. Original floating HUD restores the game's screen counters. You can also change this in Options > VR Settings > HUD and notebook.", SCombo, 0, 0, nullptr, 0, kStatusDisplay, 2, "1" },
     { 0, "Shadows", L"ShadowMapSize", "Shadow resolution", nullptr, SCombo, 0, 0, nullptr, 0, kShadowRes, 2, "2720" },
-    { 0, "Menus & HUD", L"HudScale", "Menu / prompt size", nullptr, SSlider, 0.5f, 1.2f, "%.0f%%", 100, nullptr, 0, "0.8" },
-    { 0, "Menus & HUD", L"MenuDistance", "Menu distance", "Main menu and loading screens.", SSlider, 1.5f, 6.0f, "%.1f m", 1, nullptr, 0, "3.0" },
-    { 0, "Menus & HUD", L"HideInteractionPrompts", "Hide interaction prompts", "No use / pick-up icons on the HUD (you use things with your hands).", SCheck, 0, 0, nullptr, 0, nullptr, 0, "0" },
-    { 0, "Menus & HUD", L"HideHurtOverlay", "Hide the damage overlay", "No red borders or hit markers.", SCheck, 0, 0, nullptr, 0, nullptr, 0, "1" },
-    { 0, "Menus & HUD", L"ScopeCrosshair", "Scope reticle", nullptr, SCombo, 0, 0, nullptr, 0, kCross, 3, "2" },
-    { 0, "Menus & HUD", L"HeightOffset", "View height adjustment", "Added to your real height (negative = lower).", SSlider, -0.3f, 0.3f, "%+.2f m", 1, nullptr, 0, "0.0" },
-    // Controls
-    { 1, "Movement", L"MovementDirection", "Walking direction", "Which way the left stick walks you: the way your body faces, or the way your head looks.", SCombo, 0, 0, nullptr, 0, kMoveDir, 2, "0" },
-    { 1, "Movement", L"RoomScale", "Room-scale walking", "Walking around your room moves you in the game too (walls stop you). Leaning stays leaning.", SCheck, 0, 0, nullptr, 0, nullptr, 0, "0" },
-    { 1, "Turning", L"SnapTurn", "Turning", "Right stick left / right.", SCombo, 0, 0, nullptr, 0, kSnap, 5, "0" },
-    { 1, "Turning", L"TurnFullSpeed", "Full-speed smooth turning", "Any clear push turns at full speed; off = speed follows how far you push.", SCheck, 0, 0, nullptr, 0, nullptr, 0, "1" },
-    { 1, "Turning", L"TurnStickPitch", "Right stick also tilts the view", "Normally your head does that.", SCheck, 0, 0, nullptr, 0, nullptr, 0, "0" },
-    { 1, "Weapons", L"ScopeNeedsGrip", "Sights only with two hands", "Iron sights / scope only while the left hand holds the weapon (no accidental zoom when reaching over the shoulder).", SCheck, 0, 0, nullptr, 0, nullptr, 0, "1" },
-    { 1, "Weapons", L"SteadyHands", "Steady hands", "No sprint sway and no pulling the gun in near walls.", SCheck, 0, 0, nullptr, 0, nullptr, 0, "1" },
-    { 1, "Weapons", L"FreezeReload", "Still weapon while reloading", "The gun stays where you hold it during reload animations.", SCheck, 0, 0, nullptr, 0, nullptr, 0, "1" },
-    { 1, "Weapons", L"NoIdleAnimation", "No weapon-inspect animation", nullptr, SCheck, 0, 0, nullptr, 0, nullptr, 0, "1" },
-    { 1, "Hands", L"ThrowArc", "Throwing arc", "Grip + trigger shows where a grenade or molotov will land.", SCheck, 0, 0, nullptr, 0, nullptr, 0, "1" },
-    { 1, "Hands", L"ThrowArcRight", "Right hand can throw too", "While the right grip is held with an empty hand, the trigger aims a throw.", SCheck, 0, 0, nullptr, 0, nullptr, 0, "1" },
-    { 1, "Hands", L"MacheteHits", "Machete swings hit", "Swinging the machete into an enemy lands a hit.", SCheck, 0, 0, nullptr, 0, nullptr, 0, "1" },
-    { 1, "Hands", L"ContactPush", "Hands push things", "Your hands and weapon shove loose objects and bodies they hit.", SCheck, 0, 0, nullptr, 0, nullptr, 0, "1" },
-    { 1, "Hands", L"GripInteract", "Empty grip also uses things", "Off: only X uses things; grips grab and climb.", SCheck, 0, 0, nullptr, 0, nullptr, 0, "0" },
-    { 1, "Hands", L"HoldLostTracking", "Keep a hand where it was when tracking is lost", nullptr, SCheck, 0, 0, nullptr, 0, nullptr, 0, "1" },
-    { 1, "Hands", L"ControllerRumble", "Controller rumble", nullptr, SSlider, 0.0f, 1.0f, "%.0f%%", 100, nullptr, 0, "1.0" },
+    { 0, "Troubleshooting", L"DiagLog", "Record diagnostic logs", "Record local game and DLSS logs and frame timings on the next launch.", SCheck, 0, 0, nullptr, 0, nullptr, 0, "0" },
 };
 static const int kNumSettings = (int)(sizeof kSettings / sizeof kSettings[0]);
-struct SettingsDraft { std::wstring saved[64], draft[64]; bool loaded = false; int tab = 0; };
+struct SettingsDraft { std::wstring saved[kNumSettings], draft[kNumSettings]; bool loaded = false; int tab = 0; };
 static SettingsDraft g_set;
 static void LoadSettings() {
     for (int i = 0; i < kNumSettings; ++i) { std::wstring v = IniGet(g_app_game_for_settings(), kSettings[i].key, Widen(kSettings[i].def).c_str()); g_set.saved[i] = g_set.draft[i] = v; }
     g_set.loaded = true;
 }
-static bool SettingsDirty() { if (!g_set.loaded) return false; for (int i = 0; i < kNumSettings; ++i) if (g_set.saved[i] != g_set.draft[i]) return true; return false; }
-static void ApplySettings() { for (int i = 0; i < kNumSettings; ++i) if (g_set.saved[i] != g_set.draft[i]) { IniSet(g_app_game_for_settings(), kSettings[i].key, g_set.draft[i]); g_set.saved[i] = g_set.draft[i]; } }
+static bool ShowLauncherSetting(const wchar_t* key);
+static bool SettingsDirty() { if (!g_set.loaded) return false; for (int i = 0; i < kNumSettings; ++i) if (ShowLauncherSetting(kSettings[i].key) && g_set.saved[i] != g_set.draft[i]) return true; return false; }
+static void ApplySettings() { for (int i = 0; i < kNumSettings; ++i) if (ShowLauncherSetting(kSettings[i].key) && g_set.saved[i] != g_set.draft[i]) { IniSet(g_app_game_for_settings(), kSettings[i].key, g_set.draft[i]); g_set.saved[i] = g_set.draft[i]; } }
 
 static void LoadPrefs() {
     LaunchOptions& o = g_app.launch;
@@ -144,42 +121,23 @@ static void SavePrefs() {
 // v234 options: ini key, label, help, default, inverted (the checkbox means "0" in the ini)
 struct V234Opt { const wchar_t* key; const char* label; const char* help; const wchar_t* def; bool inv; bool on; };
 static V234Opt g_v234Game[] = {
-    { L"MalariaAttacks", "No malaria attacks", "No timed malaria attacks while you play. Attacks the story itself triggers still happen.", L"1", true, false },
-    { L"UnlimitedPills", "Unlimited malaria pills", "Your malaria pills never run out.", L"0", false, false },
-    { L"IndestructibleBuggy", "Indestructible dune buggy", "The dune buggy takes no damage and never breaks down or explodes.", L"0", false, false },
-    { L"IndestructibleGlider", "Indestructible hang glider", "The hang glider takes no damage and never breaks down or explodes.", L"0", false, false },
-    { L"IndestructibleATV", "Indestructible ATV", "The ATV (Fortune's Pack) takes no damage and never breaks down or explodes.", L"0", false, false },
     { L"PredecessorMissions", "Predecessor missions", "Unlocks the 7 Intel predecessor missions (an anonymous phone call in the central town).", L"1", false, true },
     { L"BonusMachetes", "Bonus machetes", "Unlocks the Primitive and Homemade machetes: main menu > Options > Game > Machete Type.", L"1", false, true },
     { L"JackalTapeFix", "Jackal tape fix", "Fixes Jackal tape #9 repeating on the southern map (a patch 1.03 bug).", L"1", false, true },
-    { L"HeadsetBodyYaw", "Turn the body with your head", "Turning physically with the headset turns your character's body too (on foot). Steam version only.", L"0", false, false },
-    { L"GrassHeadYawFix", "Steady grass when turning", "Keeps grass from swinging around when you turn physically. Needs \"Turn the body with your head\". Steam version only.", L"0", false, false },
-    { L"TurretMotionAim", "Aim mounted guns with the controllers", "On a mounted gun, hold either grip and point that controller to aim it. Your hands stay on the gun's handles. Released, the sticks aim as before.", L"1", false, true },
-    { L"TurretMotionInvertY", "Mounted guns: lower to raise the barrel", "With motion aiming, lowering the controller raises the barrel, like pushing down on a real gun's rear handles. Off: the barrel follows the controller up and down.", L"1", false, true },
 };
-static V234Opt g_v234Hud[] = {
-    { L"AmmoPanel", "Ammo counter on the gun", "Rounds in the clip and spare rounds, beside the gun in your right hand.", L"1", false, true },
-    { L"GrenadePanel", "Grenade counter", "Grenades / molotovs left, by your left hand for a few seconds when you aim a throw.", L"1", false, true },
-    { L"MapClock", "Clock under the map", "The time of day under the map.", L"1", false, true },
-    { L"MapClock24h", "24-hour clock", "Shows the clock as 17:42 instead of 5:42 PM.", L"0", false, false },
-    { L"MapHealth", "Health and syrettes under the map", "Your health bar and syrettes beside the clock under the map.", L"1", false, true },
-};
+static bool ShowLauncherSetting(const wchar_t*) {return true;}
+static void NotebookSettingsNotice() {
+    theme::Wrapped("In game: Options > VR Settings. Controls, HUD, comfort, picture and gameplay preferences apply there without restarting.",theme::Faded());
+}
 static void ReadV234(V234Opt* o, int n) { for (int i = 0; i < n; ++i) { bool v = IniGet(g_app.game, o[i].key, o[i].def) != L"0"; o[i].on = o[i].inv ? !v : v; } }
 static bool DrawV234(V234Opt* o, int n) {
     bool changed = false;
-    for (int i = 0; i < n; ++i) if (theme::Checkbox(o[i].label, &o[i].on, o[i].help)) { bool v = o[i].inv ? !o[i].on : o[i].on; IniSet(g_app.game, o[i].key, v ? L"1" : L"0"); changed = true; }
+    for (int i = 0; i < n; ++i) if (ShowLauncherSetting(o[i].key) && theme::Checkbox(o[i].label, &o[i].on, o[i].help)) { bool v = o[i].inv ? !o[i].on : o[i].on; IniSet(g_app.game, o[i].key, v ? L"1" : L"0"); changed = true; }
     return changed;
 }
 static void ReadOptional() {
     if (!g_app.state.iniExists) return;
-    g_app.optClimb = IniGet(g_app.game, L"Climbing", L"0") != L"0";
-    g_app.optNpc = IniGet(g_app.game, L"NpcGrab", L"0") != L"0";
-    g_app.optDot = IniGet(g_app.game, L"ReticleDot", L"1") != L"0";
-    g_app.optSteady = IniGet(g_app.game, L"SteadyCamera", L"1") != L"0";
-    g_app.optFlash = IniGet(g_app.game, L"Flashlight", L"0") != L"0";
-    g_app.optNoFilter = IniGet(g_app.game, L"NoColorFilter", L"0") != L"0";
-    g_app.optNoRim = IniGet(g_app.game, L"NoRimLight", L"0") != L"0";
-    ReadV234(g_v234Game, (int)(sizeof g_v234Game / sizeof g_v234Game[0])); ReadV234(g_v234Hud, (int)(sizeof g_v234Hud / sizeof g_v234Hud[0]));
+    ReadV234(g_v234Game, (int)(sizeof g_v234Game / sizeof g_v234Game[0]));
 }
 static void SelectGame(const Game& g) {
     g_app.game = g; g_app.state = Check(g); g_set.loaded = false;
@@ -187,7 +145,8 @@ static void SelectGame(const Game& g) {
     ReadOptional();
 }
 static void Rescan() {
-    g_app.games = FindGames(); g_app.gameIdx = g_app.games.empty() ? -1 : 0;
+    g_app.games = g_targetPinned ? std::vector<Game>{Inspect(g_targetGame.root)} : FindGames();
+    g_app.gameIdx = g_app.games.empty() ? -1 : 0;
     if (g_app.gameIdx >= 0) SelectGame(g_app.games[0]); else { g_app.game = Game{}; g_app.state = State{}; }
 }
 static void StatusLine(char kind, const char* text);
@@ -312,8 +271,11 @@ static void PageOverviewDraw(HWND hwnd) {
             }
         }
     }
-    if (theme::Button("Browse...", false, !g_app.busy)) BrowseForGame(hwnd);
-    ImGui::SameLine(); if (theme::Button("Search again", false, !g_app.busy)) Rescan();
+    if (!g_targetPinned) {
+        if (theme::Button("Browse...", false, !g_app.busy)) BrowseForGame(hwnd);
+        ImGui::SameLine();
+    }
+    if (theme::Button(g_targetPinned ? "Refresh" : "Search again", false, !g_app.busy)) Rescan();
     if (g_app.game.valid) { ImGui::SameLine(); if (theme::Button("Open game folder")) ShellExecuteW(nullptr, L"open", g_app.game.bin.c_str(), nullptr, nullptr, SW_SHOWNORMAL); }
 
     if (g_app.game.valid) {
@@ -416,17 +378,11 @@ static void SettingRow(int i) {
     if (disabled) ImGui::EndDisabled();
 }
 static void PageSettingsDraw() {
-    theme::PageHeader("Settings", "Headset, picture and controls for the next launch. Changes are written to fc2vr.ini when you press Apply settings.");
+    theme::PageHeader("Settings", "Startup graphics and performance. Apply settings before launching the game.");
     if (!g_app.state.iniExists) { theme::Wrapped("Install the VR mod first (Overview).", theme::Faded()); return; }
     if (!g_set.loaded) LoadSettings();
-    const char* tabs[] = { "Display", "Controls" };
-    for (int t = 0; t < 2; ++t) {
-        if (t) ImGui::SameLine();
-        bool sel = g_set.tab == t;
-        if (sel) { ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.80f, 0.66f, 0.44f, 1)); ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.14f, 0.10f, 0.07f, 1)); ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.86f, 0.72f, 0.50f, 1)); }
-        if (ImGui::Button(tabs[t], ImVec2(130 * g_scale, ImGui::GetFrameHeight() * 1.15f))) g_set.tab = t;
-        if (sel) ImGui::PopStyleColor(3);
-    }
+    NotebookSettingsNotice();
+    g_set.tab=0;
     if (g_set.tab == 0) {   // render quality presets, as the Dishonored VR launcher has them
         theme::Section("Render quality");
         static const struct { const char* n; const char* sub; const wchar_t* v; } q[] = { { "Performance", "75% pixels", L"0.87" }, { "Balanced", "100% pixels", L"1.0" }, { "Quality", "120% pixels", L"1.1" }, { "Ultra", "150% pixels", L"1.22" } };
@@ -442,47 +398,30 @@ static void PageSettingsDraw() {
     }
     const char* cur = nullptr;
     for (int i = 0; i < kNumSettings; ++i) {
-        if (kSettings[i].tab != g_set.tab) continue;
+        if (kSettings[i].tab != g_set.tab || !ShowLauncherSetting(kSettings[i].key)) continue;
         if (!cur || strcmp(cur, kSettings[i].section)) { cur = kSettings[i].section; if (strcmp(cur, "Picture")) theme::Section(cur); }
         SettingRow(i);
     }
     ImGui::Dummy(ImVec2(1, 6));
-    if (theme::Button("Reset this tab to defaults")) for (int i = 0; i < kNumSettings; ++i) if (kSettings[i].tab == g_set.tab) g_set.draft[i] = Widen(kSettings[i].def);
+    if (theme::Button("Reset startup settings")) for (int i = 0; i < kNumSettings; ++i) if (kSettings[i].tab == g_set.tab && ShowLauncherSetting(kSettings[i].key)) g_set.draft[i] = Widen(kSettings[i].def);
     ImGui::SameLine(); if (theme::Button("Open fc2vr.ini")) ShellExecuteW(nullptr, L"open", IniPath(g_app.game).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-    ImGui::SameLine(); theme::Wrapped("All other options are in fc2vr.ini.", theme::Faded());
+    ImGui::SameLine(); theme::Wrapped("Advanced recovery: edit fc2vr.ini.", theme::Faded());
 }
 static void PageOptionalDraw() {
-    theme::PageHeader("Optional", "Extra VR features. Tick the ones you want; they take effect the next time the game starts.");
+    theme::PageHeader("Startup patches", "Content unlocks and the tape fix are installed when the game starts.");
     if (!g_app.state.iniExists) { theme::Wrapped("Install the VR mod first (Overview).", theme::Faded()); return; }
-    theme::Section("Features");
-    bool changed = false;
-    changed |= theme::Checkbox("VR Climbing", &g_app.optClimb, "Grab ledges, walls and ladders with your hands and pull yourself up.");
-    changed |= theme::Checkbox("NPC Grabbing", &g_app.optNpc, "Grab people with a free hand: drag them, shove them or pull them to the ground.");
-    changed |= theme::Checkbox("Dot reticle", &g_app.optDot, "A small aiming dot where the gun points, instead of the game's crosshair.");
-    changed |= theme::Checkbox("Steady camera while running", &g_app.optSteady, "Removes the game's camera bob and sway while running and sprinting (more comfortable in VR).");
-    changed |= theme::Checkbox("Remove the brown filter", &g_app.optNoFilter, "Turns off the game's colour grading and desaturation, for natural colours.");
-    changed |= theme::Checkbox("Remove rim lighting", &g_app.optNoRim, "Turns off the bright edge lighting on characters' skin and clothes.");
-    changed |= theme::Checkbox("Flashlight", &g_app.optFlash, "A head-mounted light. Raise your left hand to your left temple and pull the left trigger to switch it on or off.");
-    if (changed) {
-        IniSet(g_app.game, L"Climbing", g_app.optClimb ? L"1" : L"0");
-        IniSet(g_app.game, L"NpcGrab", g_app.optNpc ? L"1" : L"0");
-        IniSet(g_app.game, L"ReticleDot", g_app.optDot ? L"1" : L"0");
-        IniSet(g_app.game, L"SteadyCamera", g_app.optSteady ? L"1" : L"0");
-        IniSet(g_app.game, L"Flashlight", g_app.optFlash ? L"1" : L"0");
-        IniSet(g_app.game, L"NoColorFilter", g_app.optNoFilter ? L"1" : L"0");
-        IniSet(g_app.game, L"NoRimLight", g_app.optNoRim ? L"1" : L"0");
-        g_app.notice = "Saved. Takes effect the next time the game starts."; g_app.noticeCol = theme::Good();
+    NotebookSettingsNotice();
+    theme::Section("Startup patches");
+    if (DrawV234(g_v234Game, (int)(sizeof g_v234Game / sizeof g_v234Game[0]))) {
+        g_app.notice="Saved. Applies next launch.";g_app.noticeCol=theme::Good();
     }
-    theme::Section("VR HUD");
-    if (DrawV234(g_v234Hud, (int)(sizeof g_v234Hud / sizeof g_v234Hud[0]))) { g_app.notice = "Saved. Takes effect the next time the game starts."; g_app.noticeCol = theme::Good(); }
-    theme::Section("Gameplay");
-    if (DrawV234(g_v234Game, (int)(sizeof g_v234Game / sizeof g_v234Game[0]))) { g_app.notice = "Saved. Takes effect the next time the game starts."; g_app.noticeCol = theme::Good(); }
 }
 static void PageBindingsDraw() {
     std::wstring snap = g_app.state.iniExists ? IniGet(g_app.game, L"SnapTurn", L"0") : L"0";
     char turn[96]; int deg = _wtoi(snap.c_str());
     if (deg > 0) snprintf(turn, sizeof turn, "Turn (snap %d degrees).", deg); else snprintf(turn, sizeof turn, "Turn (smooth).");
-    page::Bindings(g_scale, turn);
+    page::Bindings(g_scale, turn, IniGet(g_app.game,L"MotionSteering",L"0")!=L"0",
+        IniGet(g_app.game,L"DrivingHandbrakeOnA",L"0")!=L"0",IniGet(g_app.game,L"ArmSwingSprint",L"0")!=L"0");
 }
 static void PageCheatsDraw() {
     theme::PageHeader("Cheats", "The game's own cheat switches, applied when you press Play.");
@@ -499,7 +438,7 @@ static void PageCheatsDraw() {
 static void PageHelpDraw() {
     theme::PageHeader("Help & about", nullptr);
     theme::Section("Need help?");
-    theme::Wrapped("If the game crashes, freezes or something doesn't work right, collect the logs and send the zip with your report. It gathers the mod's logs, settings and a short system summary (Windows, CPU, GPU, VR runtime) into one zip on your desktop. Nothing is uploaded.", theme::Faded());
+    theme::Wrapped("For a game report, turn on Record diagnostic logs in Startup settings, apply it and reproduce the issue. Then choose Collect logs. It gathers the mod's logs, settings and a short system summary (Windows, CPU, GPU, VR runtime) into one zip on your desktop. Nothing is uploaded.", theme::Faded());
     if (theme::Button("Collect logs", true)) {
         std::string err; std::wstring z = CollectLogs(g_app.game, err);
         if (!z.empty()) { g_app.notice = "Saved to your desktop: " + Narrow(z.substr(z.find_last_of(L'\\') + 1)); g_app.noticeCol = theme::Good(); std::wstring arg = L"/select,\"" + z + L"\""; ShellExecuteW(nullptr, L"open", L"explorer.exe", arg.c_str(), nullptr, SW_SHOWNORMAL); }
@@ -508,7 +447,7 @@ static void PageHelpDraw() {
     ImGui::SameLine();
     if (theme::Button("Open launcher log")) { std::wstring p = PrefsDir() + L"\\launcher.log"; ShellExecuteW(nullptr, L"open", p.c_str(), nullptr, nullptr, SW_SHOWNORMAL); }
     theme::Section("Credits");
-    ImGui::PushFont(theme::g_fonts.head); ImGui::TextUnformatted("Far Cry VR Mod by Braxus"); ImGui::PopFont();
+    ImGui::PushFont(theme::g_fonts.head); ImGui::TextUnformatted("Far Cry VR Mod by " FC2VR_AUTHORS); ImGui::PopFont();
     ImGui::Text("Version %s", kModVersion);
     ImGui::Dummy(ImVec2(1, 6));
     theme::Wrapped("Launcher design modelled on the Dishonored VR launcher by Pizza Parker (github.com/VR-Stereo-Hub/Dishonored-VR), used with his permission. Dishonored VR was originally created by GingasVR. This is a separate implementation for Far Cry 2.", theme::Faded());
@@ -528,7 +467,7 @@ static void DrawUI(HWND hwnd) {
     // sidebar
     ImGui::BeginChild("##side", ImVec2(sideW, bodyH), 0, ImGuiWindowFlags_NoScrollbar);
     ImGui::Dummy(ImVec2(1, 8 * g_scale));
-    static const char* names[] = { "Overview", "Settings", "Optional", "Bindings", "Cheats", "Help & about" };
+    static const char* names[] = { "Overview", "Startup settings", "Startup patches", "Controls guide", "Launch cheats", "Help & about" };
     for (int i = 0; i < 6; ++i) if (theme::SidebarButton(names[i], g_app.page == i)) { g_app.page = (Page)i; g_app.notice.clear(); }
     // status under the navigation
     ImGui::SetCursorPosY(bodyH - ImGui::GetTextLineHeightWithSpacing() * 3.3f);
@@ -606,12 +545,28 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     int argc = 0; wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    for (int i = 1; i < argc; ++i) if (!wcscmp(argv[i], L"--op")) { CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED); int r = ElevatedMain(argc, argv); CoUninitialize(); return r; }
+    for (int i = 1; i < argc; ++i) if (!wcscmp(argv[i], L"--op")) { CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED); int r = ElevatedMain(argc, argv); LocalFree(argv); CoUninitialize(); return r; }
+    const auto selection=target::Parse(argc,argv);LocalFree(argv);
+    if(!selection.valid) { MessageBoxW(nullptr,L"Use --game followed by one Far Cry 2 folder.",L"Far Cry 2 VR",MB_ICONERROR);return 2; }
+    if(selection.specified) {
+        const DWORD count=GetFullPathNameW(selection.directory.c_str(),0,nullptr,nullptr);
+        std::vector<wchar_t> path(count?count:1);
+        if(count && GetFullPathNameW(selection.directory.c_str(),count,path.data(),nullptr))g_targetGame=Inspect(path.data());
+        if(!g_targetGame.valid) {
+            MessageBoxW(nullptr,L"This shortcut's Far Cry 2 folder is missing or invalid. No other installation was selected.",L"Far Cry 2 VR",MB_ICONERROR);return 2;
+        }
+        g_targetPinned=true;
+    }
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    if(g_targetPinned && !UseGameProfile(g_targetGame)) {
+        MessageBoxW(nullptr,L"Couldn't prepare this game's launcher preferences.",L"Far Cry 2 VR",MB_ICONERROR);CoUninitialize();return 2;
+    }
     Log("launcher %s started", kModVersion);
-    HANDLE single = CreateMutexW(nullptr, TRUE, L"Local\\FarCry2VR.Launcher");
-    if (GetLastError() == ERROR_ALREADY_EXISTS) { HWND o = FindWindowW(L"FarCry2VRLauncher", nullptr); if (o) { ShowWindow(o, SW_RESTORE); SetForegroundWindow(o); } return 0; }
+    const std::wstring title=g_targetPinned ? std::wstring(L"Far Cry 2 VR - ")+(g_targetGame.build==BuildSteam?L"Steam":g_targetGame.build==BuildGog?L"GOG":L"Selected game") : L"Far Cry 2 VR";
+    const std::wstring mutex=std::wstring(L"Local\\FarCry2VR.Launcher")+(g_targetPinned?L"."+target::ProfileId(g_targetGame.root):L"");
+    HANDLE single = CreateMutexW(nullptr, TRUE, mutex.c_str());
+    if (GetLastError() == ERROR_ALREADY_EXISTS) { HWND o = FindWindowW(L"FarCry2VRLauncher",title.c_str()); if (o) { ShowWindow(o, SW_RESTORE); SetForegroundWindow(o); } if(single)CloseHandle(single);CoUninitialize();return 0; }
 
     WNDCLASSEXW wc{ sizeof wc }; wc.style = CS_CLASSDC; wc.lpfnWndProc = WndProc; wc.hInstance = inst; wc.lpszClassName = L"FarCry2VRLauncher";
     wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(IDI_APP)); wc.hIconSm = wc.hIcon; wc.hCursor = LoadCursorW(nullptr, (LPCWSTR)IDC_ARROW);
@@ -624,7 +579,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     AdjustWindowRectExForDpi(&r, WS_OVERLAPPEDWINDOW, FALSE, 0, dpi);
     int w = r.right - r.left, h = r.bottom - r.top;
     int x = mi.rcWork.left + ((mi.rcWork.right - mi.rcWork.left) - w) / 2, y = mi.rcWork.top + ((mi.rcWork.bottom - mi.rcWork.top) - h) / 2;
-    HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"Far Cry 2 VR", WS_OVERLAPPEDWINDOW, x, y, w, h, nullptr, nullptr, inst, nullptr);
+    HWND hwnd = CreateWindowExW(0, wc.lpszClassName, title.c_str(), WS_OVERLAPPEDWINDOW, x, y, w, h, nullptr, nullptr, inst, nullptr);
     { BOOL dark = TRUE; typedef HRESULT (WINAPI *DSWA)(HWND, DWORD, LPCVOID, DWORD); auto f = (DSWA)GetProcAddress(LoadLibraryW(L"dwmapi.dll"), "DwmSetWindowAttribute"); if (f) f(hwnd, 20, &dark, sizeof dark); }
     if (!CreateDevice(hwnd)) { MessageBoxW(hwnd, L"Direct3D 11 isn't available on this PC, so the launcher can't open.", L"Far Cry 2 VR", MB_ICONERROR); return 1; }
     ShowWindow(hwnd, show); UpdateWindow(hwnd);

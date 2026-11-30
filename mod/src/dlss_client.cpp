@@ -144,8 +144,8 @@ bool Client::start(ID3D11Device* dev, const StartParams& sp, char* why, size_t c
     job_ = job;
     const DWORD pid = GetCurrentProcessId();
     wchar_t cmd[1024], dir[MAX_PATH];
-    _snwprintf(cmd, sizeof(cmd)/sizeof(cmd[0]), L"\"%ls\" %lu --luid %lX %lX --data \"%ls\"", sp.hostExe, (unsigned long)pid,
-                 (unsigned long)luid.HighPart, (unsigned long)luid.LowPart, sp.dataDir);
+    _snwprintf(cmd, sizeof(cmd)/sizeof(cmd[0]), L"\"%ls\" %lu --luid %lX %lX --data \"%ls\"%ls", sp.hostExe, (unsigned long)pid,
+                 (unsigned long)luid.HighPart, (unsigned long)luid.LowPart, sp.dataDir, sp.diagnostics ? L" --diagnostics" : L"");
     wcsncpy(dir, sp.hostExe, MAX_PATH - 1); dir[MAX_PATH - 1] = 0;
     if (wchar_t* s = wcsrchr(dir, L'\\')) *s = 0;
     { char u[1100]; WideCharToMultiByte(CP_UTF8, 0, cmd, -1, u, sizeof u, nullptr, nullptr); say(0, "dlss: helper command line: %s", u); }

@@ -3,6 +3,7 @@
 #include "theme.h"
 #include "imgui.h"
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <initializer_list>
 
@@ -66,7 +67,8 @@ static float DrawCallout(ImDrawList* dl, ImVec2 anchor, float tx, float ty, floa
     return h;
 }
 
-static void Card(const char* title, const char* const* lines, int n, float w) {
+template<std::size_t N>
+static void Card(const char* title, const char* const (&lines)[N], float w) {
     ImGui::BeginGroup();
     ImGui::PushItemWidth(w);
     ImVec2 c = ImGui::GetCursorScreenPos();
@@ -78,13 +80,13 @@ static void Card(const char* title, const char* const* lines, int n, float w) {
     ImGui::PopFont();
     ImGui::Dummy(ImVec2(w, h + 4));
     ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + w);
-    for (int i = 0; i < n; ++i) { Mark('+'); ImGui::TextWrapped("%s", lines[i]); }
+    for (const char* line : lines) { Mark('+'); ImGui::TextWrapped("%s", line); }
     ImGui::PopTextWrapPos();
     ImGui::PopItemWidth();
     ImGui::EndGroup();
 }
 
-void Bindings(float uiScale, const char* turnText) {
+void Bindings(float uiScale, const char* turnText, bool motionSteering, bool handbrakeA, bool armSprint) {
     PageHeader("Bindings", "Quest 3 controllers in Far Cry 2 VR, on foot. Vehicles and keyboard keys are below.");
     ImDrawList* dl = ImGui::GetWindowDrawList();
     float avail = ImGui::GetContentRegionAvail().x;
@@ -103,20 +105,20 @@ void Bindings(float uiScale, const char* turnText) {
     auto LP = [&](float x, float y) { return ImVec2(lc.x + x * cs, lc.y + y * cs); };
     auto RP = [&](float x, float y) { return ImVec2(rc.x - x * cs, rc.y + y * cs); };
     struct C { ImVec2 a; const char* n; const char* t; };
-    static char rstick[160]; snprintf(rstick, sizeof rstick, "%s Pull down: crouch. Click: syrette (heal).", turnText);
+    static char rstick[192]; snprintf(rstick, sizeof rstick, "%s Push up to jump or down to crouch. Hold the click on a loose gun to swap. Tap to cycle a drawn Sticky weapon or use shoulder cycling.", turnText);
     C left[] = {
-        { LP(32, -87), "LEFT TRIGGER", "Reload / clear a jam. Right grip held: throw the grenade. At your left temple: flashlight on / off (if enabled)." },
+        { LP(32, -87), "LEFT TRIGGER", "Switch between IED and remote. In button-throw mode, throw. At your left temple, toggle the flashlight when enabled." },
         { LP(-30, -12), "LEFT STICK", "Move. Click: sprint. Hold in (1 s): recenter." },
         { LP(30, -26), "Y", "Map / GPS. Also answers the phone." },
-        { LP(16, 16), "X", "Use: doors, turrets, pick-ups, vehicles." },
+        { LP(16, 16), "X", "Tap: syrette (heal). Hold: change throwable type." },
         { LP(-14, 40), "MENU", "Pause menu." },
         { LP(37, 131), "LEFT GRIP", "Two-handed hold, grab things, climb, grab people. Empty hand: grip + trigger aims a throw." },
     };
     C right[] = {
-        { RP(32, -87), "RIGHT TRIGGER", "Fire (machete: swing it instead). Empty hand, grip held: throw." },
+        { RP(32, -87), "RIGHT TRIGGER", "Fire, use the IED or activate its remote. Swing the machete to attack." },
         { RP(-30, -12), "RIGHT STICK", rstick },
-        { RP(30, -26), "B", "Tap: next weapon. Hold: grenade / molotov. Left grip + B: weapon away / back." },
-        { RP(16, 16), "A", "Jump. Left grip + A: re-take the weapon's hold." },
+        { RP(30, -26), "B", "Reload. Hold for button-based jam clearing." },
+        { RP(16, 16), "A", "Use doors, turrets, pickups and vehicles." },
         { RP(-14, 40), "META", "Quest system menu." },
         { RP(37, 131), "RIGHT GRIP", "At a holster spot: draw that weapon (below). Gun up to your eye: sights / scope." },
     };
@@ -125,35 +127,45 @@ void Bindings(float uiScale, const char* turnText) {
     for (auto& c : right) yr += DrawCallout(dl, c.a, rx, yr, textW, true, c.n, c.t, cs, false) + gap;
     float bottom = yl > yr ? yl : yr; float ctl = lc.y + 230 * cs; if (ctl > bottom) bottom = ctl;
     ImGui::Dummy(ImVec2(avail, bottom - o.y + 8 * uiScale));
+    theme::Wrapped("These are the default on-foot bindings. Change them in the notebook's VR Settings > Button mapping page. Menus keep A confirm / B back; vehicle controls are separate.",theme::Faded());
+    theme::Wrapped("With a free left grip held: tap right-stick click to put the weapon away / back, or hold for 1 second to re-take its hold. This shortcut is inactive while supporting the gun or grabbing something.",theme::Faded());
 
     // cards
     float cg = 16 * uiScale, cw = (avail - cg) * 0.5f;
     static const char* holsters[] = {
-        "Over your right shoulder: the rifle slot; grab again for the special slot (sniper, RPG...).",
-        "At your right hip, hand pointing down: the pistol slot.",
-        "In front of your chest: the machete.",
-        "Bring the weapon up to your eye to aim down the sights or scope (left hand on the weapon).",
+        "Point your right hand or held gun at a nearby loose weapon. The preview names the gun it replaces in its inventory slot. Hold the right-stick click to confirm. With grip interaction on, either empty grip opens doors.",
+        "With physical jam clearing on a supported pistol or the Ithaca, tap the gun with your open support hand or grip with both hands and shake. Repeat until it clears.",
+        "Draw the IED from the right hip. Touch the charge to a surface and press the right trigger to attach it. In open space the trigger tosses it. Use the left trigger to switch to the remote and the right trigger to activate it.",
+        "Right shoulder: primary. Left shoulder: special. Shoulder cycling remains an option.",
+        "Right hip: secondary. Left hip: machete. Reach size and hip height: notebook Weapons page.",
+        "Weapon grip: Sticky or Hold to grab. Soft buzz near holsters, stronger buzz on draw or return.",
+        "With the map out, press Reload (B by default) to change scale. Squeeze right grip clear of the holsters, then raise the monocular to your eye and use the right trigger to tag. Release in Hold mode or squeeze again in Sticky mode to return to the map.",
     };
     static const char* motion[] = {
         "Swing the machete to attack: a fast swing whooshes, and hitting an enemy lands the blow (the trigger does nothing with the machete).",
         "Grip a ledge or wall and pull yourself up (Optional page: VR Climbing).",
         "Grab people with a free hand: drag, shove, or pull them down (Optional page: NPC Grabbing).",
-        "Hold a grip, then the trigger, to aim a throw: an arc shows where it lands; let go to throw.",
+        "Grenades: free hand grips left chest, move and release to throw; release at chest to put back. Grip + trigger arc remains optional. Notebook: Hands and interaction.",
     };
-    static const char* vehicles[] = {
+    const char* vehicles[] = {
         "Right trigger: accelerate. Left trigger: brake / reverse. Left stick (or right): steer.",
-        "Left grip: handbrake. Right grip or A: change seat. X: get out.",
-        "Y: map. B: headlights. Right stick click: syrette.",
+        handbrakeA ? "Hold A: handbrake. Left-stick click: change seat. X: get out."
+            : motionSteering ? "Left-stick click: handbrake. A: change seat. X: get out."
+            : "Left grip: handbrake. Right grip or A: change seat. X: get out.",
+        "Y opens the map. B changes map scale while it is open and controls headlights when it is closed. Right stick click uses a syrette.",
+        motionSteering ? "Grip with both hands to acquire the wheel; turn your hands to steer. Release the grips to let go."
+            : "Motion steering is off. Enable it in Settings > Controls to steer with your hands.",
     };
     static const char* keys[] = {
         "F8: recenter the view (or hold the left stick in).",
-        "End: hand-angle menu (machete, map, free hand, phone).",
+        "Weapon alignment: pause > VR Settings > Weapons. F1 also opens live alignment.",
         "Home: smooth turning speed (Left / Right arrows).",
         "F9: stereo on/off. DLSS, AFW, shadows: Settings page.",
     };
-    Card("Weapons & holsters", holsters, 4, cw); ImGui::SameLine(0, cg); Card("Hands & motion", motion, 4, cw);
+    Card("Weapons & holsters", holsters, cw); ImGui::SameLine(0, cg); Card("Hands & motion", motion, cw);
     ImGui::Dummy(ImVec2(1, 10 * uiScale));
-    Card("Vehicles", vehicles, 3, cw); ImGui::SameLine(0, cg); Card("Keyboard (on the PC)", keys, 4, cw);
+    Card("Vehicles", vehicles, cw); ImGui::SameLine(0, cg); Card("Keyboard (on the PC)", keys, cw);
+    if(armSprint) theme::Wrapped("Arm-swing sprint is on: hold the movement stick forward and pump both arms. Stick-click sprint also works.",theme::Faded());
 }
 
 } // namespace page

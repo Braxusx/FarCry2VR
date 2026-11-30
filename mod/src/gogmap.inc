@@ -1,4 +1,4 @@
-// generated from the offline Steam->GOG Dunia.dll map (scratchpad/gog/map1.txt); sorted by Steam VA
+// generated from the offline Steam->GOG Dunia.dll map; sorted by Steam VA
 static const uint32_t kGogMap[][2] = {
     { 0x10032EE0, 0x10033010 },   // quat rotate vec (v216)
     { 0x100488B0, 0x10048900 },   // partner (pre-order) content check - predecessor missions (v234)
@@ -150,8 +150,10 @@ static const uint32_t kGogMap[][2] = {
     { 0x107DA700, 0x107CDE30 },   // pad aim helpers apply (v234)
     { 0x1080AF10, 0x107FE190 },
     { 0x1080BB30, 0x107FEDB0 },
+    { 0x1080DF9B, 0x1080121B },   // HUD fade group update
     { 0x10831C30, 0x108251A0 },
     { 0x1086A1F0, 0x1085D6A0 },
+    { 0x1086B0B0, 0x1085E560 },
     { 0x109F9460, 0x109E8050 },
     { 0x109FAFF0, 0x109E9BC0 },
     { 0x10AA7150, 0x10A961E0 },
@@ -173,6 +175,8 @@ static const uint32_t kGogMap[][2] = {
     { 0x10F97A40, 0x10EF0A38 },
     { 0x10FDE400, 0x10F2DB00 },
     { 0x10FDE410, 0x10F2DB10 },
+    { 0x10FDE4E8, 0x10F2DBE8 },   // CPickupWeapon registration and lookup key
+    { 0x10FDE4FC, 0x10F2DBFC },
     { 0x10FDE930, 0x10F2E030 },
     { 0x10FDE940, 0x10F2E040 },
     { 0x10FDECC4, 0x10F2E3C4 },

@@ -4,22 +4,29 @@ set -e
 TC=${TC:?set TC to the llvm-mingw bin folder}
 cd "$(dirname "$0")"
 CXX=$TC/i686-w64-mingw32-clang++
+NOTEBOOK_ASSETS=${NOTEBOOK_ASSETS:?set NOTEBOOK_ASSETS to the generated notebook header directory; see mod/assets/notebook/README.md}
+test -f "$NOTEBOOK_ASSETS/notebook_assets_generated.h"
 mkdir -p build
 TEST_FLAGS=""
 if [ "$BODY_YAW_TESTING" = 1 ]; then TEST_FLAGS="-DFC2VR_BODY_YAW_TESTING=1"; fi
 $CXX $TEST_FLAGS -std=c++17 -O2 -Wall -Wno-unused-function -Wno-missing-braces \
-  -I third_party/openxr_include \
-  -shared -o build/dinput8.dll src/main.cpp src/xr.cpp src/perf.cpp src/hang.cpp src/controls.cpp src/arms.cpp src/dlss_fc2.cpp src/dlss_client.cpp src/afw_fc2.cpp src/gameaddr.cpp src/diag.cpp \
+  -I third_party/openxr_include -I "$NOTEBOOK_ASSETS" \
+  -shared -o build/dinput8.dll src/main.cpp src/xr.cpp src/perf.cpp src/hang.cpp src/controls.cpp src/arms.cpp src/dlss_fc2.cpp src/dlss_client.cpp src/afw_fc2.cpp src/gameaddr.cpp src/diag.cpp src/notebook.cpp src/notebook_package.cpp \
   -static -static-libgcc -static-libstdc++ \
   -s -Wl,--kill-at -Wl,--enable-stdcall-fixup \
-  -ld3d11 -ldxgi -lwinmm -luuid -lgdi32
+  -ld3d11 -ldxgi -lwinmm -luuid -lgdi32 -lole32
 $TC/llvm-objdump -p build/dinput8.dll | grep -E "DLL Name|DirectInput8Create" 
 ls -la build/dinput8.dll
-# the 64-bit DLSS helper: NGX SDK from https://github.com/NVIDIA/DLSS (NGX=<folder with sdk/include and sdk/lib>, plus
-# NGX/dummy = an empty folder for the MSVC import stubs); MSVC CRT shims for the static NGX lib are in src/dlss_host/msvc_shim.cpp
+# The optional 64-bit helper links the official NVIDIA DLSS SDK with llvm-mingw.
 if [ -z "$NGX" ]; then echo "NGX not set - DLSS helper skipped"; exit 0; fi
+NGX_SDK=$NGX
+if [ ! -f "$NGX_SDK/include/nvsdk_ngx.h" ]; then NGX_SDK="$NGX/sdk"; fi
+# The MSVC-built library requests these archives through /DEFAULTLIB directives.
+# llvm-mingw's UCRT and msvc_shim.cpp provide the symbols the helper actually uses.
+mkdir -p build/ngx-compat
+for name in LIBCMT OLDNAMES libcpmt; do "$TC/llvm-ar" rcs "build/ngx-compat/lib$name.a"; done
 TC64=$TC/x86_64-w64-mingw32-clang++
-$TC64 -std=c++17 -O2 -municode -mwindows -Wall -Wno-unused-function -Wno-unused-but-set-global -I $NGX/sdk/include \
-  src/dlss_host/dlss_host.cpp src/dlss_host/msvc_shim.cpp $NGX/sdk/lib/Windows_x86_64/x64/nvsdk_ngx_s.lib -L$NGX/dummy \
+$TC64 -std=c++17 -O2 -municode -mwindows -Wall -Wno-unused-function -Wno-unused-but-set-global -I "$NGX_SDK/include" \
+  src/dlss_host/dlss_host.cpp src/dlss_host/msvc_shim.cpp "$NGX_SDK/lib/Windows_x86_64/x64/nvsdk_ngx_s.lib" -Lbuild/ngx-compat \
   -s -o build/fc2vr_dlss_host64.exe -ld3d12 -ldxgi -static -static-libgcc -static-libstdc++
 ls -la build/fc2vr_dlss_host64.exe

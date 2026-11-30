@@ -31,6 +31,7 @@ struct StartParams {
     const wchar_t* hostExe = nullptr;   // dvr_dlss_host64.exe; nvngx_dlss.dll beside it
     const wchar_t* dataDir = nullptr;   // the helper's log and NGX's cache/logs
     LogFn log = nullptr;
+    bool diagnostics = false;
     uint32_t timeoutMs = 20000;         // launch + NGX init
     uint32_t backend = 0;               // dlss_ipc::Backend: 0 DLSS (NGX), 1 FSR (FidelityFX API)
     uint32_t fsrVersion = 0;            // FSR: 0 = the runtime's default, else 1-based in its list

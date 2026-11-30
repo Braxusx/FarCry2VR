@@ -33,6 +33,9 @@ struct Report {
     std::vector<std::string> lines;   // "+ text" done, "! text" warning, "x text" failed
 };
 
+// Atomically replace a file, returning a Win32 error code on failure.
+unsigned long WriteAtomic(const std::wstring& path, const void* data, size_t size);
+
 // payload embedded in the launcher (RCDATA)
 struct Blob { const void* data = nullptr; size_t size = 0; };
 Blob Payload(int id);
@@ -52,6 +55,7 @@ bool Launch(const Game& g, const LaunchOptions& o, std::string& err);
 
 // launcher preferences (%LOCALAPPDATA%\FarCry2VR\launcher.ini)
 std::wstring PrefsDir();
+bool UseGameProfile(const Game& g); // explicit --game: isolated preferences/log; seeds existing launch preferences once
 std::wstring GetPref(const wchar_t* section, const wchar_t* key, const wchar_t* def);
 void SetPref(const wchar_t* section, const wchar_t* key, const std::wstring& value);
 

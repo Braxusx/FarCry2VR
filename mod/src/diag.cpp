@@ -49,21 +49,23 @@ static const char* PrioName(DWORD p) {
 void Startup(const char* ini) {
     LARGE_INTEGER f; QueryPerformanceFrequency(&f); g_qpcMs = 1000.0 / (double)f.QuadPart;
     pNtQTR = (NtQueryTimerResolution_t)GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtQueryTimerResolution");
-    HKEY k; char cpu[128] = "?"; DWORD sz = sizeof(cpu);
-    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0", 0, KEY_READ, &k) == ERROR_SUCCESS) {
-        RegQueryValueExA(k, "ProcessorNameString", nullptr, nullptr, (BYTE*)cpu, &sz); RegCloseKey(k);
-    }
-    typedef LONG(WINAPI * RtlGetVersion_t)(OSVERSIONINFOW*); OSVERSIONINFOW v{ sizeof v };
-    auto rgv = (RtlGetVersion_t)GetProcAddress(GetModuleHandleA("ntdll.dll"), "RtlGetVersion"); if (rgv) rgv(&v);
-    SYSTEM_POWER_STATUS ps{}; GetSystemPowerStatus(&ps);
-    LOG("system: Windows %lu.%lu build %lu, CPU %s, power %s, process priority %s", v.dwMajorVersion, v.dwMinorVersion, v.dwBuildNumber, cpu,
-        ps.ACLineStatus == 1 ? "AC" : ps.ACLineStatus == 0 ? "BATTERY" : "unknown", PrioName(GetPriorityClass(GetCurrentProcess())));
-    auto getPI = (ProcInfo_t)GetProcAddress(GetModuleHandleA("kernel32.dll"), "GetProcessInformation");
     auto setPI = (ProcInfo_t)GetProcAddress(GetModuleHandleA("kernel32.dll"), "SetProcessInformation");
-    PROCESS_POWER_THROTTLING_STATE st{ PROCESS_POWER_THROTTLING_CURRENT_VERSION, 0, 0 };
-    if (getPI && getPI(GetCurrentProcess(), kProcessPowerThrottling, &st, sizeof st))
-        LOG("timer: resolution %.3f ms at start-up, power throttling control 0x%lx state 0x%lx", TimerMs(), st.ControlMask, st.StateMask);
-    else LOG("timer: resolution %.3f ms at start-up", TimerMs());
+    if (g_diagLog) {
+        HKEY k; char cpu[128] = "?"; DWORD sz = sizeof(cpu);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0", 0, KEY_READ, &k) == ERROR_SUCCESS) {
+            RegQueryValueExA(k, "ProcessorNameString", nullptr, nullptr, (BYTE*)cpu, &sz); RegCloseKey(k);
+        }
+        typedef LONG(WINAPI * RtlGetVersion_t)(OSVERSIONINFOW*); OSVERSIONINFOW v{ sizeof v };
+        auto rgv = (RtlGetVersion_t)GetProcAddress(GetModuleHandleA("ntdll.dll"), "RtlGetVersion"); if (rgv) rgv(&v);
+        SYSTEM_POWER_STATUS ps{}; GetSystemPowerStatus(&ps);
+        LOG("system: Windows %lu.%lu build %lu, CPU %s, power %s, process priority %s", v.dwMajorVersion, v.dwMinorVersion, v.dwBuildNumber, cpu,
+            ps.ACLineStatus == 1 ? "AC" : ps.ACLineStatus == 0 ? "BATTERY" : "unknown", PrioName(GetPriorityClass(GetCurrentProcess())));
+        auto getPI = (ProcInfo_t)GetProcAddress(GetModuleHandleA("kernel32.dll"), "GetProcessInformation");
+        PROCESS_POWER_THROTTLING_STATE st{ PROCESS_POWER_THROTTLING_CURRENT_VERSION, 0, 0 };
+        if (getPI && getPI(GetCurrentProcess(), kProcessPowerThrottling, &st, sizeof st))
+            LOG("timer: resolution %.3f ms at start-up, power throttling control 0x%lx state 0x%lx", TimerMs(), st.ControlMask, st.StateMask);
+        else LOG("timer: resolution %.3f ms at start-up", TimerMs());
+    }
     int fix = ini ? (int)GetPrivateProfileIntA("VR", "TimerFix", 1, ini) : 1;
     if (fix) {
         PROCESS_POWER_THROTTLING_STATE s{ PROCESS_POWER_THROTTLING_CURRENT_VERSION,
@@ -149,7 +151,7 @@ static void Collect() {
     }
 }
 void GpuFrameStart(ID3D10Device* dev) {
-    if (g_gpuOff || !dev) return;
+    if (!g_diagLog || g_gpuOff || !dev) return;
     if (dev != g_dev) {
         for (auto& q : g_q) { if (q.dis) q.dis->Release(); if (q.t0) q.t0->Release(); if (q.t1) q.t1->Release(); q = GpuQ{}; }
         g_dev = dev;

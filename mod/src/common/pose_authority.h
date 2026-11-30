@@ -4,11 +4,13 @@
 
 namespace fc2vr::authority {
 constexpr std::uint64_t MaxAgeMs = 100;
+constexpr std::uint64_t GripGapMs = 250;
 struct Stamp {
     std::uint64_t sequence = 0, receivedMs = 0, generation = 0;
     std::uint64_t handGeneration[2]{};
     std::int64_t predictedTime = 0;   // XR display clock; never used for elapsed freshness
     bool focused = false, synced = false;
+    std::uint64_t publicationGaps = 0;
 };
 inline bool SameContext(const Stamp& source, const Stamp& current, int hand = -1) {
     return source.sequence && source.sequence <= current.sequence && source.receivedMs <= current.receivedMs
@@ -20,6 +22,10 @@ inline bool Fresh(const Stamp& source, const Stamp& current, std::uint64_t nowMs
     return SameContext(source,current,hand) && nowMs >= source.receivedMs
         && nowMs-source.receivedMs <= MaxAgeMs && nowMs >= current.receivedMs
         && nowMs-current.receivedMs <= MaxAgeMs;
+}
+inline bool BriefPublicationGap(const Stamp& last, std::uint64_t nowMs) {
+    return last.sequence && last.focused && last.synced && nowMs>=last.receivedMs
+        && nowMs-last.receivedMs>MaxAgeMs && nowMs-last.receivedMs<=GripGapMs;
 }
 struct PoseEvidence {
     bool active = false, positionValid = false, orientationValid = false;

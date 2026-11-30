@@ -1,5 +1,6 @@
 #include "payload_ids.h"
 IDI_APP       ICON    "launcher.ico"
+1 LICENSE_LZOKAY "third_party/lzokay/LICENSE"
 IDR_DINPUT8   RCDATA  "dinput8.dll"
 IDR_OPENXR    RCDATA  "openxr_loader.dll"
 IDR_DLSS_HOST RCDATA  "fc2vr_dlss_host64.exe"
@@ -7,8 +8,8 @@ IDR_NGX_DLSS  RCDATA  "nvngx_dlss.dll"
 IDR_INI       RCDATA  "fc2vr.ini"
 1 24 "launcher.manifest"
 1 VERSIONINFO
-FILEVERSION 1,0,4,0
-PRODUCTVERSION 1,0,4,0
+FILEVERSION FC2VR_FILE_VERSION
+PRODUCTVERSION FC2VR_FILE_VERSION
 FILEOS 0x40004
 FILETYPE 0x1
 BEGIN
@@ -18,10 +19,10 @@ BEGIN
     BEGIN
       VALUE "FileDescription", "Far Cry 2 VR Launcher"
       VALUE "ProductName", "Far Cry 2 VR"
-      VALUE "FileVersion", "1.0.4 test 5"
-      VALUE "ProductVersion", "1.0.4 test 5"
-      VALUE "CompanyName", "Braxus"
-      VALUE "LegalCopyright", "Far Cry VR Mod by Braxus"
+      VALUE "FileVersion", FC2VR_VERSION
+      VALUE "ProductVersion", FC2VR_VERSION
+      VALUE "CompanyName", FC2VR_AUTHORS
+      VALUE "LegalCopyright", FC2VR_AUTHORS
     END
   END
   BLOCK "VarFileInfo"

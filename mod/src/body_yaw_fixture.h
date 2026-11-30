@@ -34,6 +34,7 @@ inline void Update(xr::FrameViews& views,bool begun) {
         views.views[eye].pose.position={side*cosf(current.yaw*factor*2),1.65f,-side*sinf(current.yaw*factor*2)};
     }
     views.valid=views.positionValid=views.shouldRender=true;
+    views.poseTracked=current.tracked;
 }
 }
 #endif

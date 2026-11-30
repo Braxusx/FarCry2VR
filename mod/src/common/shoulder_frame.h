@@ -1,7 +1,38 @@
 #pragma once
+#include "pose_frame.h"
 #include <cmath>
 
 namespace fc2vr::shoulder {
+inline bool Finite(tracking::Vec3 v) {
+    return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+}
+inline bool Unit(tracking::Vec3 v) {
+    return Finite(v) && std::fabs(tracking::DotProduct(v,v)-1.f)<.02f;
+}
+// Shared anatomical estimate in the pose's coordinate space. Keeping this
+// estimate common prevents shoulder anchoring and room movement disagreeing.
+inline bool NeckOffset(tracking::Vec3 forward,tracking::Vec3 up,float scale,tracking::Vec3& out) {
+    if(!Unit(forward) || !Unit(up) || std::fabs(tracking::DotProduct(forward,up))>.02f
+        || !std::isfinite(scale) || scale<=0)return false;
+    out=tracking::Scale(tracking::Add(forward,up),-.08f*scale);return Finite(out);
+}
+// Estimate the neck 8 cm below and behind the eyes (the F.E.A.R./SoF model),
+// then reconstruct an upright eye anchor on the torso heading. Configured
+// shoulder offsets keep their neutral fit. Head rotation about a fixed neck
+// cannot crouch the shoulders; real translation passes through immediately.
+// Reference space is +Y up / -Z forward, with positions already world-scaled.
+// This is presentation only: never feed the result back to tracking or stance.
+inline bool Anchor(tracking::Vec3 eyes,tracking::Vec3 headForward,tracking::Vec3 headUp,
+                   tracking::Vec3 torsoForward,float scale,tracking::Vec3& out) {
+    if(!Finite(eyes) || !Unit(headForward) || !Unit(headUp) || !Unit(torsoForward)
+        || std::fabs(tracking::DotProduct(headForward,headUp))>.02f
+        || std::fabs(torsoForward.y)>.001f || !std::isfinite(scale) || scale<=0) return false;
+    tracking::Vec3 offset;if(!NeckOffset(headForward,headUp,scale,offset))return false;
+    const auto neck=tracking::Add(eyes,offset);
+    const auto anchor=tracking::Add(neck,tracking::Scale(tracking::Add(torsoForward,{0,1,0}),.08f*scale));
+    if(!Finite(anchor)) return false;
+    out=anchor;return true;
+}
 inline bool Basis(float* forward,const float* up,float* right) {
     float dot=0;for(int i=0;i<3;++i)dot+=forward[i]*up[i];
     float length=0;for(int i=0;i<3;++i){forward[i]-=up[i]*dot;length+=forward[i]*forward[i];}

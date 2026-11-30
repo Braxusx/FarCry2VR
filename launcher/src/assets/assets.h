@@ -1,0 +1,23 @@
+// Build the VR hand poses, field props and feedback from the player's retail archives.
+#pragma once
+#include <cstdint>
+#include <filesystem>
+#include <map>
+#include <string>
+#include <vector>
+
+namespace fc2::assets {
+using Bytes = std::vector<uint8_t>;
+using Files = std::map<std::string, Bytes>;
+
+struct AssetFile {
+    const char* name;
+    size_t size;
+    const char* generated;
+    const char* legacy;
+};
+extern const AssetFile Outputs[18];
+std::string Sha256(const Bytes& data);
+bool Matches(const std::filesystem::path& path, const AssetFile& file, bool includeLegacy = true);
+Files Generate(const std::filesystem::path& gameRoot);
+} // namespace fc2::assets

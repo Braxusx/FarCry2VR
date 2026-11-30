@@ -1,4 +1,5 @@
 #include "hang.h"
+#include "common/diagnostic_memory.h"
 #include <tlhelp32.h>
 #include <dbghelp.h>
 #include <psapi.h>
@@ -30,7 +31,9 @@ static bool IsExec(uintptr_t a) {
 }
 static bool LooksLikeRet(uintptr_t a) {
     if (a < 0x10000 || !IsExec(a - 7)) return false;
-    const uint8_t* p = (const uint8_t*)a;
+    uint8_t bytes[7];
+    if(fc2vr::diagnostics::CopyReadable(a-7,bytes,sizeof bytes)!=sizeof bytes) return false;
+    const uint8_t* p = bytes+sizeof bytes;
     return p[-5] == 0xE8 || (p[-2] == 0xFF && (p[-1] & 0x38) == 0x10) || (p[-3] == 0xFF && (p[-2] & 0x38) == 0x10) || (p[-6] == 0xFF && (p[-5] & 0x38) == 0x10) || (p[-7] == 0xFF && (p[-6] & 0x38) == 0x10);
 }
 static void DumpThreads(FILE* f) {
@@ -49,14 +52,7 @@ static void DumpThreads(FILE* f) {
         CONTEXT ctx{}; ctx.ContextFlags = CONTEXT_FULL;
         BOOL got = GetThreadContext(th, &ctx);
         size_t words = 0;
-        if (got) {
-            MEMORY_BASIC_INFORMATION mb;
-            if (VirtualQuery((void*)ctx.Esp, &mb, sizeof mb) && mb.State == MEM_COMMIT) {
-                size_t avail = ((uintptr_t)mb.BaseAddress + mb.RegionSize - ctx.Esp) / 4;
-                words = avail < 16384 ? avail : 16384;
-                memcpy(stack, (void*)ctx.Esp, words * 4);
-            }
-        }
+        if (got) words=fc2vr::diagnostics::CopyReadable(ctx.Esp,stack,sizeof stack)/sizeof stack[0];
         ResumeThread(th);
         char eip[96]; ModOff(got ? ctx.Eip : 0, eip, sizeof eip);
         fprintf(f, "\nThread %lu%s  prio %ld  cpu %llu ms  EIP %s  ESP %08lx EBP %08lx  EAX %08lx ECX %08lx EDX %08lx\n",
@@ -74,6 +70,11 @@ static void DumpThreads(FILE* f) {
     CloseHandle(snap);
 }
 void Report(const char* why, bool dump, EXCEPTION_POINTERS* ep) {
+    // The watchdog, manual hotkey and unhandled-fault callback share buffers.
+    // Never recurse into another report or race a second suspended-thread scan.
+    static volatile LONG reporting=0;
+    if(InterlockedCompareExchange(&reporting,1,0)!=0) return;
+    struct Finish { volatile LONG* flag; ~Finish(){InterlockedExchange(flag,0);} } finish{&reporting};
     static int n = 0; ++n;
     char path[MAX_PATH]; snprintf(path, MAX_PATH, "%sfc2vr_hang_%d.txt", g_dir, n);
     FILE* f = fopen(path, "w");
@@ -86,11 +87,10 @@ void Report(const char* why, bool dump, EXCEPTION_POINTERS* ep) {
             fprintf(f, "\nCRASH: exception %08lx at %s on thread %lu (info %08lx %08lx)\n", ep->ExceptionRecord->ExceptionCode, w, GetCurrentThreadId(),
                 ep->ExceptionRecord->NumberParameters > 0 ? (unsigned long)ep->ExceptionRecord->ExceptionInformation[0] : 0ul,
                 ep->ExceptionRecord->NumberParameters > 1 ? (unsigned long)ep->ExceptionRecord->ExceptionInformation[1] : 0ul);
-            const uintptr_t* sp = (const uintptr_t*)ep->ContextRecord->Esp; int shown = 0;
-            MEMORY_BASIC_INFORMATION mb;
-            if (VirtualQuery(sp, &mb, sizeof mb) && mb.State == MEM_COMMIT) {
-                size_t words = ((uintptr_t)mb.BaseAddress + mb.RegionSize - (uintptr_t)sp) / 4; if (words > 16384) words = 16384;
-                for (size_t i = 0; i < words && shown < 40; ++i) if (LooksLikeRet(sp[i])) { char m[96]; ModOff(sp[i], m, sizeof m); fprintf(f, "   [esp+%04x] %s\n", (unsigned)(i * 4), m); ++shown; }
+            static uintptr_t stack[16384];int shown=0;
+            const size_t words=fc2vr::diagnostics::CopyReadable(ep->ContextRecord->Esp,stack,sizeof stack)/sizeof stack[0];
+            for(size_t i=0;i<words && shown<40;++i) if(LooksLikeRet(stack[i])) {
+                char m[96];ModOff(stack[i],m,sizeof m);fprintf(f,"   [esp+%04x] %s\n",(unsigned)(i*4),m);++shown;
             }
         }
         DumpThreads(f);

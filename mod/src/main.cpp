@@ -11,6 +11,7 @@
 #include <vector>
 #include <windows.h>
 #include <d3d10_1.h>
+#include <wrl/client.h>
 #include <dxgi.h>
 #include <cmath>
 #include <cstdio>
@@ -21,17 +22,47 @@
 #include "xr.h"
 #include "controls.h"
 #include "arms.h"
+#include "common/setting_lease.h"
 #include "log.h"
 #include "diag.h"
 #include "gameaddr.h"
 #include "perf.h"
 #include "hang.h"
 #include "dlss_fc2.h"
+#include "dlss_skin.h"
 #include "body_yaw_fixture.h"
 #include "grass_facing_dx10.h"
 namespace sounddiag { void Tick(); }
 #include "afw_fc2.h"
 #include "common/pose_frame.h"
+#include "common/hand_stabilizer.h"
+#include "common/body_transport.h"
+#include "common/room_scale.h"
+#include "common/mounted_view.h"
+#include "common/view_comfort.h"
+#include "common/ride_detector.h"
+#include "common/diagnostic_gate.h"
+#include "common/diagnostic_memory.h"
+#include "common/loading_presentation.h"
+#include "common/native_loading_fast.h"
+#include "common/loading_reference.h"
+#include "common/desktop_mirror.h"
+#include "common/scope_release.h"
+#include "common/monocular_presentation.h"
+#include "common/support_pose.h"
+#include "common/vr_tutorial.h"
+#include <set>
+#include <cwchar>
+#include <mutex>
+#include "notebook.h"
+#include "notebook_persistence.h"
+#include "audio_diagnostics.h"
+#include "common/geometry_jobs.h"
+#include "common/frame_pacing.h"
+#include "common/render_visibility_config.h"
+#include "common/scene_job_scheduler.h"
+#include "../../version.h"
+#include "visibility_reuse.inl"
 
 // ============================================================ logging
 static CRITICAL_SECTION g_logCs;
@@ -83,6 +114,9 @@ struct Config {
     float hudFov = 60.0f;         // angular width of the HUD quad, degrees        // weapon/arms near pass uses the eye's off-axis projection
     float menuDistance = 3.0f;    // metres to the menu/loading screen
     float menuWidth = 2.4f;       // metres
+    int worldPanels = 1;         // HUD/menu/movie panels stay in LOCAL space until reopened/recentered
+    int cinematicPanels = 0;     // opt-in flat presentation for scripted 3D scenes, independent of panel anchoring
+    int sceneViewMatchNative = 1; // use the render camera's body sample outside vehicles too
     int   uiMode = 1;             // 1 = per-eye UI viewport: centred on the gun's aim point, scaled (fixes doubled reticle/menus)
     float uiDepth = 6.0f;         // metres: distance at which the UI converges (aim point)
     float uiScale = 0.7f;         // UI size relative to the eye image
@@ -92,32 +126,36 @@ struct Config {
     char  uiPromptTex[160] = "64x64x77v6#4b9ead2e";   // the hand print first (measured), then any draws that always move with it   // UI textures (WxHxFormat, comma-separated) not drawn into the layer
     int   reticleTexMax = 256;      // UI draws whose texture has at most this many texels go to the aim-locked reticle layer
     int   fixBouncingNpcs = 1, npcFixThreads = 1, npcFixJobThreads = 1;
+    bool  visibilityReuse = true;
+    bool  stereoOcclusion = false;
     int   scopeMode = 1;              // flat screen for binoculars / scopes
     float scopeFovRatio = 0.6f;       // zoom is detected when the camera FOV drops below this fraction of normal
     float scopeDistance = 1.5f, scopeWidth = 1.2f;   // metres
     int   scopeFollowHead = 0;        // 0 = screen stays where you looked when zooming, 1 = follows the head
-    int   devConsole = 1;             // 1 = "devmodeon" console command works, 2 = dev mode on automatically
+    int   devConsole = 0;             // 1 = "devmodeon" console command works, 2 = dev mode on automatically
     int   symmetricFov = 1;          // render each eye with a symmetric frustum (fixes water reflection streaks)
     float overscanH = 0.15f, overscanV = 0.25f;
     int   shadowFix = 1;
+    int shadowExpanded = 0;       // ShadowExpanded: opt into the costly expanded cascade coverage
     float shadowFarScale = 3.0f;   // last sun shadow cascade range x this (1 = game)
     float shadowRadial = 7.0f;     // sun shadow cascades centered on the eye, radius = range x this (0 = game's fit)
     float grabDistance = 0.15f;
-    int   scopeGameReticle = 1; float scopeAmmoSize = 0.28f, scopeAmmoX = 0.59f, scopeAmmoY = -0.30f; int scopeAmmoMask = 1, scopeAmmoKey = 12, scopeAmmoLight = 90, scopeAmmoOwn = 1, hidePrompts = 1, hideHurt = 1, ironSights = 0; float scopeTestMs = 500.0f;
+    int   scopeGameReticle = 1; float scopeAmmoSize = 0.28f, scopeAmmoX = 0.59f, scopeAmmoY = -0.30f; int hideStatusHud = 1, scopeAmmoMask = 1, scopeAmmoKey = 12, scopeAmmoLight = 90, scopeAmmoOwn = 1, hidePrompts = 1, hideHurt = 0, ironSights = 0; float scopeTestMs = 500.0f;
     int   scopeInstant = 1; int scopeNeedsGrip = 1;   // scope view only with the left hand on the weapon   // scoped weapons: scope view opens/closes with the face distance, no raise animation
     int   scopeRound = 1; float scopeRoundSize = 0.8f, scopeHudX = 0.83f, scopeHudY = 0.925f;   // round scope window, ammo crop
     int   scopeFromWeapon = 1; float scopeSmoothing = 0.06f; float scopeForward = 1.0f;   // v234 test 87: the scope camera this far along the sight line (m)   // scope view follows the weapon (s of smoothing)
     int   testCheats = 0; int   reticleDot = 1; float reticleDistance = 10.0f, reticleSize = 0.06f;   // aiming dot
     int   ammoPanel = 1; float ammoPanelWidth = 0.055f, ammoPanelRight = 0.05f, ammoPanelRight2 = 0.06f, ammoPanelUp = 0.04f, ammoPanelFwd = 0.06f, ammoPanelYaw = 20.0f, ammoPanelTilt = 15.0f;
-    int   grenPanel = 1; float grenPanelWidth = 0.045f, grenPanelLeft = 0.06f, grenPanelUp = 0.02f, grenPanelFwd = 0.0f, grenPanelSecs = 3.0f, grenPanelTilt = 30.0f;
+    int   vrTutorials = 1, grenPanel = 1; float grenPanelWidth = 0.045f, grenPanelLeft = 0.06f, grenPanelUp = 0.02f, grenPanelFwd = 0.0f, grenPanelSecs = 3.0f, grenPanelTilt = 30.0f;
     int   mapClock = 1, mapClock24 = 0; float mapClockWidth = 0.07f, mapClockUp = 0.0f;
     int   noDesktopVsync = 1;   // v234: DesktopVsync=0
+    int   desktopMirror = 1;   // notebook runtime preference; black desktop during an active VR session
     int   gpuHandover = 1;      // v234 test 54: EndFrameWait=0
     int   shadowSnap = 1;       // v234 test 74: ShadowSnap - sun shadow zones move in whole shadow-map pixels
     int   dxvk = 0;             // v234 test 57: Dxvk=1 - DXVK trial (bin\\dxvk\\dxgi.dll + d3d11.dll)
     int   mapHealth = 1; float mapHealthWidth = 0.06f, mapPanelGap = 0.004f;   // v234: health + syrettes beside the clock under the map   // v234: clock under the map   // v234: grenade counter by the left hand   // v234: ammo panel beside the weapon    // m: left hand this close to the foregrip + left grip = two-handed
     int   shadowMapSize = 2720;    // sun shadow cascade resolution (game: 2048 at Ultra High), max 2730, 0 = game's           // sun shadow cascades cover the whole VR view in cull mode 1   // hidden extra render area per side (fraction of the half-FOV) for screen-space reflections
-    int   hangWatch = 1;            // freeze/crash reports (fc2vr_hang_N.txt/.dmp)
+    int   hangWatch = 0;            // freeze/crash reports (fc2vr_hang_N.txt/.dmp)
     float pauseMenuScale = 0.75f;  // in-game pause menu panel size factor (on top of HudScale)
     float hudScale = 0.8f;        // extra scale of the head-locked menu/prompt layer
     float lodScaleMul = 2.0f, killLodScaleMul = 3.0f, clustersLodScaleMul = 2.0f, realTreesLodScaleMul = 2.0f, detailDistMul = 2.0f, minSizeMul = 0.5f;
@@ -125,12 +163,15 @@ struct Config {
     int   cullMode = 1;           // see g_cullMode
     int   shareShadows = 1;       // render the shadow maps once per frame (left eye) and reuse them for the right eye
     int   uiScope = 2;            // 0 = only while the UI's own render target is bound, 1 = whole UI tail    // metres added to the view height (negative = lower)
-    int   profile = 0;            // 1 = GPU timestamps + main-thread sampler (diagnostics; costs some CPU)
+    int   profile = 0;            // 1 = continuous CPU+GPU; 2 = bounded armed CPU+GPU; 3 = GPU timings only
     int   skipRedundantReset = 1; // skip swap-chain resizes that change nothing (breaks a per-frame resize loop)
     int   recenterKey = VK_F8;
     int   toggleKey = VK_F9;
     int   hudSnap = 0;              // v228 test: HUD + eye snapshots when a UI element appears in gameplay (HudSnap)
-    int   vehicleViewPrev = 1;      // VehicleViewPrevious (v232 test 15): the seat of the skeleton update being drawn (the one before the latest)
+    int   vehicleViewPrev = 1;      // legacy fixed-offset selection, used when native matching is disabled
+    int   vehicleViewMatchNative = 1; // identify the scene's seat from its unmodified native camera
+    int   autoVehicleTrace = 0;     // one bounded capture per process; diagnostics only
+    int   onFootTrace = 0;          // OnFootTrace: bounded CPU-only movement trace
     float vehicleViewSmooth = 0.2f; // VehicleViewSmoothing (v232): seconds; 0 = view on the Camera bone in vehicles
     int   devKeys = 0;              // DevKeys: 1 = the developer test keys (F2 F3 F5 F6 F7 F10 F11 Pause) - off for release (v225)
 } g_cfg;
@@ -148,6 +189,124 @@ static float IniF(const char* k, float def) {
     GetPrivateProfileStringA("VR", k, d, buf, 64, path);
     return (float)atof(buf);
 }
+static SRWLOCK g_notebookLock=SRWLOCK_INIT;
+static std::atomic<bool> g_liveAlignment{false};
+static notebook::Values g_notebookValues;
+static notebook::Mask g_notebookRenderChanged=0;
+static std::atomic<bool> g_notebookMalariaReady{false},g_notebookVehicleReady{false};
+static std::atomic<bool> g_notebookShadowFitReady{false},g_notebookShadowShareReady{false},g_notebookUiMaskReady{false};
+static bool NotebookSettingAvailable(notebook::Id id) {
+    using notebook::Id;
+    if(!controls::NotebookSettingAvailable(id) || !arms::NotebookSettingAvailable(id)) return false;
+    if(id==Id::MalariaAttacks || id==Id::UnlimitedPills) return g_notebookMalariaReady.load();
+    if(id==Id::ProtectBuggy || id==Id::ProtectGlider || id==Id::ProtectATV) return g_notebookVehicleReady.load();
+    if(id==Id::GripInteract) return arms::NotebookGripInteractAvailable();
+    if(id==Id::WeaponGrip) return arms::NotebookGripInteractAvailable() && controls::NotebookSettingAvailable(id);
+    if(id==Id::ManualPump) return arms::ManualPumpAvailable();
+    if(id==Id::SpasPump) return arms::SpasPumpAvailable();
+    if(id==Id::ScopeCrosshair) return g_cfg.scopeRound!=0;
+    if(id==Id::HidePrompts || id==Id::HideHurt || id==Id::ReticleDot || id==Id::HideStatusHud) return g_notebookUiMaskReady.load();
+    if(id==Id::HudScale) return !g_cfg.worldPanels && g_cfg.uiMode==2;
+    if(id==Id::ShadowExpanded || id==Id::ShadowReach) return g_notebookShadowFitReady.load();
+    if(id==Id::ShareShadows) return g_notebookShadowShareReady.load();
+    return true;
+}
+static notebook::Values ReadNotebookSettings() {
+    AcquireSRWLockShared(&g_notebookLock);
+    // The pump setting reads the persisted choice while the frame producer applies it.
+    auto value=g_notebookValues;
+    ReleaseSRWLockShared(&g_notebookLock);
+    controls::ReadNotebookControls(value);
+    arms::ReadNotebookSettings(value);
+    value[notebook::Id::GripInteract]=arms::ReadNotebookGripInteract()?1:0;
+    return value;
+}
+// Developer A/B changes share the notebook readback, without overwriting an
+// already queued Apply or silently persisting a temporary diagnostic choice.
+static void ObserveNotebookSetting(notebook::Id id,float nativeValue) {
+    AcquireSRWLockExclusive(&g_notebookLock);
+    if(!(g_notebookRenderChanged&notebook::Bit(id)))
+        g_notebookValues[id]=notebook::DisplayValue(id,nativeValue);
+    ReleaseSRWLockExclusive(&g_notebookLock);
+}
+static unsigned g_playSetupVersion=0;
+static unsigned PlaySetupVersion() {return g_playSetupVersion;}
+static bool SaveNotebookSettings(const char* name,const notebook::Values& value,notebook::Mask mask,bool finishSetup) {
+    if(!notebook::Valid(value,mask)) return false;
+    const auto current=ReadNotebookSettings();
+    auto changed=notebook::Changed(current,value,mask);
+    // The notebook rounds custom INI values for display. An explicit preset
+    // also owns off-grid values (e.g. 47 degrees shown as 45) and old missing keys.
+    if(finishSetup) for(const auto& def:notebook::kDefinitions) if(mask&notebook::Bit(def.id)) {
+        const float actual=IniF(def.key,-10000.f);
+        if(!std::isfinite(actual) || std::fabs(actual-notebook::NativeValue(def.id,value[def.id]))>.00001f)
+            changed|=notebook::Bit(def.id);
+    }
+    if(!changed && (!finishSetup || g_playSetupVersion>=notebook::setup::Version)) return true;
+    fc2vr::notebook_settings::Edits edits;
+    if(finishSetup && g_playSetupVersion<notebook::setup::Version)
+        edits.emplace_back(notebook::setup::VersionKey,std::to_string(notebook::setup::Version));
+    for(const auto& def:notebook::kDefinitions) if(changed&notebook::Bit(def.id)) {
+        if(!NotebookSettingAvailable(def.id)) return false;
+        edits.emplace_back(def.key,notebook::IniValue(def.id,value[def.id]));
+    }
+    constexpr auto ithacaPump=notebook::Id::ManualPump,spasPump=notebook::Id::SpasPump;
+    const char* spasKey=notebook::Def(spasPump).key;
+    // Pin the inherited SPAS choice before replacing the old shared value.
+    if((changed&notebook::Bit(ithacaPump)) && !(changed&notebook::Bit(spasPump)) && IniF(spasKey,-1)<0)
+        edits.emplace_back(spasKey,notebook::IniValue(spasPump,current[spasPump]));
+    char path[MAX_PATH];snprintf(path,sizeof path,"%sfc2vr.ini",g_dir);DWORD error=0;
+    if(!notebook_persistence::Save(path,edits,error)) {
+        LOG("notebook: save failed error=%lu; live settings unchanged",error);return false;
+    }
+    AcquireSRWLockExclusive(&g_notebookLock);
+    notebook::Merge(g_notebookValues,value,changed);
+    g_notebookRenderChanged|=changed;
+    ReleaseSRWLockExclusive(&g_notebookLock);
+    controls::QueueNotebookControls(value,changed);
+    arms::QueueNotebookSettings(value,changed);
+    if(changed&notebook::Bit(notebook::Id::GripInteract))
+        arms::QueueNotebookGripInteract(value[notebook::Id::GripInteract]!=0);
+    if(changed&notebook::Bit(notebook::Id::ManualPump))
+        arms::QueueManualPump(value[notebook::Id::ManualPump]!=0);
+    if(changed&notebook::Bit(notebook::Id::SpasPump))
+        arms::SetManualSpasPump(value[notebook::Id::SpasPump]!=0);
+    if(finishSetup) g_playSetupVersion=std::max(g_playSetupVersion,notebook::setup::Version);
+    LOG("notebook: saved page=%s changed=%016llx:%016llx",name,static_cast<unsigned long long>(changed.high),static_cast<unsigned long long>(changed.low));
+    return true;
+}
+static bool ApplyNotebookSettings(notebook::Page page,const notebook::Values& value) {
+    if(page==notebook::Page::Bindings && !fc2vr::gameplay_bindings::Valid(notebook::ReadBindings(value))) return false;
+    return SaveNotebookSettings(notebook::PageName(page),value,notebook::PageMask(page),false);
+}
+static bool SavePlaySetup(const notebook::setup::Choices* choices) {
+    const auto current=ReadNotebookSettings();
+    if(!choices) return SaveNotebookSettings("keep current",current,{},true);
+    if(!notebook::setup::ValidChoices(*choices)) return false;
+    const auto desired=notebook::setup::ApplyTo(current,*choices);
+    const auto changes=notebook::setup::SettingsMask(NotebookSettingAvailable);
+    return SaveNotebookSettings("play style",desired,changes,true);
+}
+static void ApplyNotebookRenderSettings();
+static void InstallNotebookSettings() {
+    char ini[MAX_PATH];snprintf(ini,sizeof ini,"%sfc2vr.ini",g_dir);
+    g_playSetupVersion=GetPrivateProfileIntA("VR",notebook::setup::VersionKey,0,ini);
+    auto value=notebook::Defaults();
+    for(const auto& d:notebook::kDefinitions) {
+        const float native=IniF(d.key,d.id==notebook::Id::SpasPump?-1.f:notebook::NativeValue(d.id,d.initial));
+        value[d.id]=d.id==notebook::Id::SpasPump && native<0
+            ?value[notebook::Id::ManualPump]:notebook::DisplayValue(d.id,native);
+    }
+    value[notebook::Id::HidePrompts]=g_cfg.hidePrompts!=0;
+    value[notebook::Id::HideStatusHud]=g_cfg.hideStatusHud!=0;
+    value[notebook::Id::TutorialCards]=g_cfg.vrTutorials!=0;
+    controls::ReadNotebookControls(value);
+    arms::ReadNotebookSettings(value);
+    value[notebook::Id::GripInteract]=arms::ReadNotebookGripInteract()?1:0;
+    g_notebookValues=value;
+    // Opening a page never rewrites custom values. Apply saves changed fields
+    // only; siblings, startup settings, private Holds and Sights remain intact.
+}
 // v234: an ini from 1.0.3 keeps its old values when the launcher adds new keys - update the two whose old default is now
 // wrong (only when they still hold that old default), once, then mark the ini as IniVersion=234
 static void MigrateIni() {
@@ -164,13 +323,13 @@ static void MigrateIni() {
 }
 static void LoadConfig() {
     MigrateIni();
-    grass_facing::Configure(IniF("GrassHeadYawFix",0)!=0);
+    grass_facing::Configure(IniF("GrassHeadYawFix",1)!=0);
     g_cfg.enable     = (int)IniF("Enable", 1);
     g_cfg.worldScale = IniF("WorldScale", 1.0f);
     g_cfg.cullMargin = IniF("CullMargin", 1.25f);
     g_cfg.adaptiveDetail = 0;   /* v201: removed - it swung distant detail on and off around its target (pop-in at 150% + DLAA) and never saved frame time */ g_cfg.adaptiveTarget = IniF("AdaptiveDetailTargetMs", 10.0f); g_cfg.adaptiveMax = IniF("AdaptiveDetailMax", 1.0f);
     g_cfg.renderScale = IniF("RenderScale", 1.0f); g_cfg.shadowSnap = (int)IniF("ShadowSnap", 1);
-    g_cfg.steadyCam = (int)IniF("SteadyCamera", 1);
+    g_cfg.steadyCam = (int)IniF("SteadyCamera", 0);
     g_cfg.monoForward = IniF("MonocularForward", 0.30f);
     g_cfg.flashForward = IniF("FlashlightForward", 0.10f);
     xr::SetMonoViewScale(IniF("MonocularViewScale", 1.15f));
@@ -179,18 +338,26 @@ static void LoadConfig() {
     g_cfg.skipRedundantReset = (int)IniF("SkipRedundantReset", 1);
     g_treeCache = IniF("TreeCache", 0) != 0;     // experimental; unnecessary once DpiAware stops the resize loop
     g_cfg.profile = (int)IniF("Profile", 0);
-    g_cfg.devKeys = (int)IniF("DevKeys", 0); g_diagLog = IniF("DiagLog", 0) != 0;
+    // Retired Pala stage capture (4) and unknown modes must remain inactive.
+    if (g_cfg.profile < 0 || g_cfg.profile > 3) g_cfg.profile = 0;
+    g_cfg.devKeys = (int)IniF("DevKeys", 0);
     g_cfg.vehicleViewSmooth = IniF("VehicleViewSmoothing", 0.2f); g_cfg.vehicleViewPrev = (int)IniF("VehicleViewPrevious", 1);
+    g_cfg.autoVehicleTrace = (int)IniF("AutoVehicleTrace", 0);
+    g_cfg.onFootTrace = (int)IniF("OnFootTrace", 0);
+    g_cfg.vehicleViewMatchNative = (int)IniF("VehicleViewMatchNative", 1);
     g_cfg.hudSnap = (int)IniF("HudSnap", 0);
     g_cfg.dpiAware = (int)IniF("DpiAware", 1);
     g_cfg.heightAdapt = IniF("HeightAdapt", 15.0f);
     g_cfg.heightOffset = IniF("HeightOffset", 0.0f);
-    g_cfg.menuDistance = IniF("MenuDistance", 3.0f);
+    g_cfg.menuDistance = IniF("MenuDistance", 2.5f);
     g_cfg.fixNearPass = (int)IniF("FixNearPass", 1);
     g_cfg.hudLayer = (int)IniF("HudLayer", 1);
     g_cfg.hudDistance = IniF("HudDistance", 3.0f);
     g_cfg.hudFov = IniF("HudFov", 60.0f);
-    g_cfg.menuWidth = IniF("MenuWidth", 2.4f);
+    g_cfg.menuWidth = IniF("MenuWidth", 2.2f);
+    g_cfg.worldPanels = (int)IniF("WorldPanels", 1);
+    g_cfg.cinematicPanels = (int)IniF("CinematicPanels", 0);
+    g_cfg.sceneViewMatchNative = (int)IniF("SceneViewMatchNative", 1);
     g_cfg.uiMode = (int)IniF("UiMode", 2);
     g_cfg.uiDepth = IniF("UiDepth", 6.0f);
     g_cfg.uiScale = IniF("UiScale", 0.7f);
@@ -199,21 +366,24 @@ static void LoadConfig() {
     g_cfg.hudScale = IniF("HudScale", 0.8f);
     g_cfg.pauseMenuScale = IniF("PauseMenuScale", 0.75f);
     g_cfg.fixBouncingNpcs = (int)IniF("FixBouncingNpcs", 1);
-    g_cfg.hangWatch = (int)IniF("HangWatch", 1);
+    g_cfg.hangWatch = (int)IniF("HangWatch", 0);
     g_cfg.symmetricFov = (int)IniF("SymmetricFov", 1);
     g_cfg.shadowFix = (int)IniF("ShadowFix", 1);
+    g_cfg.shadowExpanded = IniF("ShadowExpanded", 0) != 0;
     g_cfg.shadowRadial = IniF("ShadowRadialScale", 7.0f); if (g_cfg.shadowRadial < 0) g_cfg.shadowRadial = 0; if (g_cfg.shadowRadial > 10) g_cfg.shadowRadial = 10;
     g_cfg.shadowFarScale = IniF("ShadowFarScale", 3.0f); if (g_cfg.shadowFarScale < 1.0f) g_cfg.shadowFarScale = 1.0f; if (g_cfg.shadowFarScale > 5.0f) g_cfg.shadowFarScale = 5.0f;
     g_cfg.shadowMapSize = (int)IniF("ShadowMapSize", 2720); if (g_cfg.shadowMapSize > 2730) g_cfg.shadowMapSize = 2730; if (g_cfg.shadowMapSize < 0) g_cfg.shadowMapSize = 0; g_cfg.shadowMapSize &= ~15;
     g_cfg.overscanH = fmaxf(0.0f, fminf(1.0f, IniF("OverscanH", 0.15f)));
     g_cfg.overscanV = fmaxf(0.0f, fminf(1.0f, IniF("OverscanV", 0.25f)));
-    g_cfg.devConsole = (int)IniF("DevConsole", 1);
+    g_cfg.devConsole = (int)IniF("DevConsole", 0);
     g_cfg.scopeMode = (int)IniF("ScopeMode", 1);
     g_cfg.scopeFovRatio = IniF("ScopeFovRatio", 0.6f);
     g_cfg.scopeDistance = IniF("ScopeDistance", 1.5f);
     g_cfg.scopeWidth = IniF("ScopeWidth", 1.2f);
     g_cfg.scopeFollowHead = (int)IniF("ScopeFollowHead", 0);
     g_cfg.npcFixThreads = (int)IniF("NpcFixThreads", 1); g_cfg.npcFixJobThreads = (int)IniF("NpcFixJobThreads", 1);
+    g_cfg.visibilityReuse = IniF("VisibilityReuse", 1) != 0;
+    g_cfg.stereoOcclusion = IniF("StereoOcclusion",0)!=0;
     g_cfg.lodScaleMul = IniF("LodScaleMul", 2.0f);
     { extern bool g_lodOn; g_lodOn = IniF("LodBoost", 1.0f) != 0.0f; }   // ini only (the F4 keys are gone)
     { extern float g_lodLevelIni; g_lodLevelIni = 1.0f;   /* v199: the game's own graphics menu decides LOD (LodLevel > 1 raised LodScale, which lowers detail) */ extern int g_noAntiPortals, g_noVisTest; g_noAntiPortals = (int)IniF("DisableAntiPortals", 1); g_noVisTest = (int)IniF("DisableVisibilityTest", 1); }
@@ -233,6 +403,7 @@ static void LoadConfig() {
     { dlssfc2::Config dc; dc.enable = (int)IniF("Dlss", 0); dc.preset = (int)IniF("DlssPreset", 11); dc.jitter = (int)IniF("DlssJitter", 1);
       dc.phases = (int)IniF("DlssJitterPhases", 16); dc.mask = (int)IniF("DlssMask", 1); dc.guideHandover = (int)IniF("DlssGuideHandover", 1); dc.sharpness = IniF("DlssSharpness", 0.0f); dc.autoExposure = (int)IniF("DlssAutoExposure", 0);
       dc.quality = (int)IniF("DlssQuality", 0); if (dc.quality < 0 || dc.quality > 5) dc.quality = 0;
+      dlss_skin::Configure(dc.enable && IniF("DlssCharacterMotion",1)!=0);
       dlssfc2::Configure(dc, g_dir); }
     { afw::Config ac; ac.enable = (int)IniF("Afw", 0); ac.gridStep = (int)IniF("AfwGridStep", 2); ac.handDepth = IniF("AfwHandDepth", 0.3f);
       ac.handMin = IniF("AfwHandMinDepth", 0.30f); ac.debug = (int)IniF("AfwDebug", 0); ac.hands = (int)IniF("AfwHands", 0); ac.handMotion = (int)IniF("AfwHandMotion", 2); afw::Configure(ac); }
@@ -244,6 +415,44 @@ static int g_capState = 0;       // F7 capture: 0 idle, 1 armed (next frame), 2 
 static ID3D10Texture2D* g_eyeTex = nullptr;  // the D3D10 texture inside the engine eye colour target
 static inline uintptr_t A(uintptr_t va) { uint32_t v = gameaddr::Xlate((uint32_t)va); return v ? g_base + (v - 0x10000000) : 0; }   // Steam VA -> loaded address (GOG translated)
 static inline uint32_t V(uint32_t va) { return gameaddr::Xlate(va); }   // Steam VA -> this build's VA (for compares against reverse-mapped addresses)
+
+static uint32_t g_nativeLoadingGlobal=0,g_nativeLoadingVtable=0;
+static bool LoadingRead(uint32_t address,void* out,size_t size) {
+    return fc2vr::diagnostics::CopyReadable(address,out,size)==size;
+}
+static uint32_t NativeLoadingOwner() {
+    const auto owner=fc2vr::presentation::ReadActiveLoadingOwnerWithInactiveProbe(
+        fc2vr::presentation::ReadLoadingProbeBytes,LoadingRead,g_nativeLoadingGlobal,g_nativeLoadingVtable);
+    arms::ManualPumpLoading(owner!=0);
+    return owner;
+}
+static void InitNativeLoading() {
+    if(!gameaddr::Verified()) return;
+    const bool steam=gameaddr::Detect()==gameaddr::Steam;
+    if(!g_base || g_base>UINT32_MAX-(steam?0x01649EF4u:0x015992D4u)) return;
+    const auto address=[&](uint32_t va)->uint32_t {
+        const uint32_t rva=va-0x10000000u;
+        return g_base && g_base<=UINT32_MAX-rva ? uint32_t(g_base)+rva : 0;
+    };
+    const uint32_t table=address(steam?0x10E8DA80:0x10E05618);
+    const uint32_t getter=address(steam?0x1006B570:0x10C47740);
+    const uint32_t show=address(steam?0x100D0BC0:0x100CFC60);
+    const uint32_t hide=address(steam?0x100D0C10:0x100CFCB0);
+    const auto matches=[&](uint32_t at,const uint8_t* expected,size_t n) {
+        uint8_t bytes[8]{};return at && n<=sizeof bytes && LoadingRead(at,bytes,n) && !memcmp(bytes,expected,n);
+    };
+    const uint8_t activeGetter[]={0x8A,0x41,0x20,0xC3};
+    const uint8_t lifetimeEntry[]={0x56,0x8B,0xF1,0x80,0x7E,0x20,0x00};
+    const uint8_t showFlag[]={0xC6,0x46,0x20,0x01},hideFlag[]={0xC6,0x46,0x20,0x00};
+    uint32_t virtualGetter=0;
+    if(table && LoadingRead(table+0x14,&virtualGetter,sizeof virtualGetter) && virtualGetter==getter
+        && matches(getter,activeGetter,sizeof activeGetter)
+        && matches(show,lifetimeEntry,sizeof lifetimeEntry) && matches(show+0x16,showFlag,sizeof showFlag)
+        && matches(hide,lifetimeEntry,sizeof lifetimeEntry) && matches(hide+0x16,hideFlag,sizeof hideFlag)) {
+        g_nativeLoadingGlobal=address(steam?0x11649EF4:0x115992D4);g_nativeLoadingVtable=table;
+    }
+    LOG("native loading presentation: exact %s lifecycle verified=%d",gameaddr::Name(),g_nativeLoadingGlobal!=0);
+}
 
 namespace eng {
 constexpr uintptr_t RenderViewport   = 0x1033F6F0; // __thiscall, 13 stack args, ret 34h
@@ -260,7 +469,7 @@ const uint8_t RenderViewportPrologue[5] = { 0x83, 0xEC, 0x24, 0x53, 0x56 };
 const uint8_t PresentPrologue[5]        = { 0x53, 0x55, 0x56, 0x8B, 0xF1 };
 }
 namespace cam { // SceneCamera field offsets (0x3D0 bytes), verified live
-constexpr int Aspect = 0x18, ProjType = 0x20, View = 0x30, World = 0xB0, Proj = 0xF0, InvProj = 0x130,
+constexpr int Aspect = 0x18, View = 0x30, World = 0xB0, Proj = 0xF0, InvProj = 0x130,
               ViewProj = 0x170, InvViewProj = 0x1B0, Pos = 0x1F0, Near = 0x220, Far = 0x224, Fov = 0x228,
               Frustum = 0x22C, InDir = 0x3B8, InUp = 0x3C4;
 }
@@ -273,7 +482,9 @@ typedef void* (__cdecl *CreateDepthTarget_t)(int, int, int, int, int, int, int);
 
 // ============================================================ inline patching
 static void* MakeTrampoline(uintptr_t target, const uint8_t* prologue, size_t n) {
+    if(!target || !prologue || n>59) return nullptr;
     uint8_t* t = (uint8_t*)VirtualAlloc(nullptr, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    if(!t) return nullptr;
     memcpy(t, prologue, n);
     t[n] = 0xE9; *(int32_t*)(t + n + 1) = (int32_t)((target + n) - ((uintptr_t)t + n + 5));
     FlushInstructionCache(GetCurrentProcess(), t, 64);
@@ -281,13 +492,19 @@ static void* MakeTrampoline(uintptr_t target, const uint8_t* prologue, size_t n)
 }
 static bool PatchJmpN(uintptr_t target, const uint8_t* expect, size_t n, void* hook, void** tramp) {
     if (!target) { LOG("patch: no address on this game version, not applied"); return false; }
+    if(!expect || !hook || !tramp || n<5 || n>16) return false;
     if (memcmp((void*)target, expect, n) != 0) {
         const uint8_t* b = (const uint8_t*)target;
         LOG("patch %08x: unexpected bytes %02x %02x %02x %02x %02x", (unsigned)target, b[0], b[1], b[2], b[3], b[4]);
         return false;
     }
-    *tramp = MakeTrampoline(target, expect, n);
-    DWORD old; VirtualProtect((void*)target, n, PAGE_EXECUTE_READWRITE, &old);
+    void* prepared=MakeTrampoline(target, expect, n);
+    if(!prepared) { LOG("patch %08x: trampoline allocation failed",(unsigned)target);return false; }
+    DWORD old=0;
+    if(!VirtualProtect((void*)target, n, PAGE_EXECUTE_READWRITE, &old)) {
+        VirtualFree(prepared,0,MEM_RELEASE);LOG("patch %08x: protection change failed",(unsigned)target);return false;
+    }
+    *tramp = prepared;
     uint8_t j[16]; memset(j, 0x90, sizeof(j));
     j[0] = 0xE9; *(int32_t*)(j + 1) = (int32_t)((uintptr_t)hook - (target + 5));
     memcpy((void*)target, j, n);
@@ -395,20 +612,28 @@ static void PoseCamera(uint8_t* c, V3 pos, V3 dir, V3 up, float tl, float tr, fl
 // ============================================================ head tracking -> game space
 static double g_refYTime = 0;
 static int g_rsDelay = 1; static bool g_rsOn = false;
+static V3 g_rsTraceTaken{}, g_rsTraceApplied{}; // render-thread observations only
+static V3 g_rsApplied{},g_rsPending[4]{};static uint64_t g_rsEpoch=0;static int g_rsPendingCount=0;
 static int g_motionTrace = 0;
-static int g_motionDiag = 0; static int g_camBodyClock = 1; static long g_camBodyUsed = 0;   // v231 CameraOnBodyClock   // v231: frames left to trace camera / bone / player positions (F4)   // v231 room-scale (see arms RoomScaleUpdate)
+static int g_motionDiag = 0; static int g_camBodyClock = 1;   // v231 CameraOnBodyClock   // v231: frames left to trace camera / bone / player positions (F4)   // v231 room-scale (see arms RoomScaleUpdate)
 struct Recenter { bool valid = false; V3 pos{}; V3 fwdH{ 0, 0, -1 }; V3 rightH{ 1, 0, 0 }; } g_ref;
+static fc2vr::tracking::RoomScalePivot g_roomPivot;
 
 static void DoRecenter(const XrPosef& head) {
     if (!fc2vr::authority::FinitePosition(head) || !fc2vr::authority::FiniteOrientation(head)) return;
     arms::ResetBodyYaw();
     V3 f = QRot(head.orientation, { 0, 0, -1 });
-    V3 fh = Norm({ f.x, 0, f.z });
+    const V3 up=QRot(head.orientation,{0,1,0});
+    g_roomPivot.Calibrate({f.x,f.y,f.z},{up.x,up.y,up.z});
+    float yaw=0;
+    if(fc2vr::body_yaw::HeadYaw(f.x,f.z,yaw)) g_ref.fwdH=Norm({f.x,0,f.z});
     g_ref.pos = ToV3(head.position);
-    g_ref.fwdH = fh;
-    g_ref.rightH = { -fh.z, 0, fh.x };
+    g_ref.rightH = {-g_ref.fwdH.z,0,g_ref.fwdH.x};
     g_ref.valid = true;
+    g_rsEpoch=arms::ResetRoomScale();g_rsApplied={};
+    for(auto& pending:g_rsPending) pending={};g_rsPendingCount=0;
     xr::InvalidateForRecenter();
+    xr::ResetPanelAnchor();
     g_refYTime = 0;   // set by caller via NowMs when available
     LOG("recentered (head y=%.3f)", head.position.y);
 }
@@ -421,6 +646,7 @@ static void UpdateHeightRef(float headY, double nowMs) {
     if (startMs == 0) startMs = nowMs;
     double dt = last > 0 ? (nowMs - last) * 0.001 : 0; last = nowMs;
     if (nowMs - startMs < 1000.0 || nowMs - g_refYTime < 1000.0) { g_ref.pos.y = headY; return; }
+    if(controls::MortarControls() && arms::MortarPhysicalMode())return;
     if (g_cfg.heightAdapt > 0 && dt > 0 && dt < 0.5) {
         float k = (float)(1.0 - exp(-dt / g_cfg.heightAdapt));
         g_ref.pos.y += (headY - g_ref.pos.y) * k;
@@ -447,43 +673,58 @@ static GameBasis BasisFromGameCam(uint8_t* c) {
 // Bypass in vehicles, mounted guns and special controls. Prepare once, then share.
 static inline double NowMs();
 static bool g_riding = false;
-static bool g_vehViewUsed = false;
 static bool g_handSmooth = true;
-static PoseFrame PreparePoseFrame(uint32_t sequence, uint8_t* rc, bool stabilize) {
+static bool g_runtimePalmAnchor=true;
+static fc2vr::controllers::QuestPreset g_handAlignment;
+static PoseFrame PreparePoseFrame(uint32_t sequence, uint8_t* rc, bool stabilize,float headY) {
     static fc2vr::tracking::PoseFrameBuilder builder;
+    static fc2vr::tracking::PoseFrameBuilder gameplayBuilder;
     fc2vr::tracking::SteadyInput input;
     input.nowMs = NowMs();
     float pos[3]{}, heading = 0;
     const bool havePlayer = arms::PlayerState(pos, &heading);   // v232: always read (the ride check needs it in every mode)
-    input.eligible = stabilize && g_cfg.steadyCam && controls::NormalControls() && controls::VehicleMode() == 0
+    input.eligible = stabilize && g_cfg.steadyCam && controls::HandPresentationControls() && controls::VehicleMode() == 0
         && !controls::MountedWeapon() && havePlayer;
+    if(arms::Swimming()) input.eligible=false;
     input.playerPosition = {pos[0],pos[1],pos[2]};
-    input.turning = fabsf(xr::Hand(1).stick.x) > 0.15f;
-    {   // v232: riding (the intro taxi, a bus, any vehicle the controls don't report): the player moves without the stick.
-        // SteadyCamera would smooth the view while the body and the car interior move with the vehicle - they judder
-        // in the view. Not eligible while riding.
-        static float lp[3]; static double lt = 0, still = 0; static bool riding = false;
-        double tn = input.nowMs; float dt = lt > 0 ? (float)((tn - lt) * 0.001) : 0; lt = tn;
-        float dx = pos[0] - lp[0], dy = pos[1] - lp[1]; lp[0] = pos[0]; lp[1] = pos[1]; lp[2] = pos[2];
-        float spd = dt > 0.0005f && dt < 0.1f ? sqrtf(dx * dx + dy * dy) / dt : 0;
+    static fc2vr::tracking::TurnIntent turnIntent;
+    input.turning = turnIntent.Update(input.nowMs,fabsf(xr::Hand(1).stick.x)>0.15f,input.eligible);
+    const auto body = arms::ReadBodyPoses();
+    // Timestamp after the copy: a worker can publish between input.nowMs and
+    // this snapshot. Its rig identity is still current, not a future sample.
+    const auto bodyOwner=fc2vr::tracking::OwnerFor(body.latest,NowMs());
+    {   // The intro uses the default action map. A passive ride is still a ride
+        // while stopped; require an input/posture/owner transition to leave it.
+        static fc2vr::tracking::RideDetector detector;
         const xr::HandState& L = xr::Hand(0); bool stick = fabsf(L.stick.x) > 0.2f || fabsf(L.stick.y) > 0.2f;
-        if (!havePlayer) spd = 0;
-        static double slow = 0;   // a single odd frame (a hitch, a skipped position update) doesn't end a ride
-        if (!stick && spd > 2.5f && spd < 60.0f) { still += dt * 1000.0; slow = 0; }
-        else if (stick) still = slow = 0;
-        else if (spd < 1.0f) { slow += dt * 1000.0; if (slow > 500.0) still = 0; }
-        bool r = still > 400.0;
-        if (r != riding) { riding = r; LOG("steady camera: %s", r ? "riding (off)" : "on foot"); }
-        g_riding = riding;
-        if (riding) input.eligible = false;
+        const bool riding=detector.Update(input.nowMs,input.playerPosition,body.latest.skeleton,body.latest.graphics,
+            havePlayer && body.latest.valid,stick,controls::VehicleMode()!=0,
+            controls::MenuControls() || controls::LoadingControls() || (controls::VehicleMode()==0
+                && (arms::SwimmingOrShoreTransition() || arms::PhysicalLocomotion() || arms::TurretExitTransition() || arms::VehicleRepairOwnsHands()
+                    || arms::CurrentWeapon()!=nullptr || !controls::NormalControls())),
+            body.latest.camera.z-body.latest.root[14]);
+        if (riding!=g_riding) LOG("steady camera: %s (ride continuity)",riding ? "riding (off)" : "on foot");
+        g_riding=riding;
+        controls::SetPassiveRide(riding && controls::VehicleMode()==0);
+        if (g_riding) input.eligible=false;
     }
     GameBasis gb = BasisFromGameCam(rc);
     {
         float corrected=0,transferred=0;uint64_t reference=0;
-        const bool onFoot=controls::NormalControls() && controls::VehicleMode()==0 && !controls::MountedWeapon() && !g_riding;
+        const bool onFoot=controls::LocomotionControls() && controls::VehicleMode()==0 && !controls::MountedWeapon() && !g_riding;
         if(arms::BodyYawBasis(atan2f(gb.F.y,gb.F.x),onFoot,corrected,transferred,reference)){
             gb.F={cosf(corrected),sinf(corrected),0};gb.R={gb.F.y,-gb.F.x,0};
         }
+    }
+    const V3 nativeOrigin = gb.P;
+    V3 mortarViewOrigin{};
+    const bool plantedMortar=controls::MortarControls() && arms::MortarPlantRequested(&mortarViewOrigin,
+        (headY-g_ref.pos.y+g_cfg.heightOffset)*g_cfg.worldScale,g_cfg.worldScale);
+    fc2vr::tracking::BodyPose nativeBody;
+    auto anchor = fc2vr::tracking::AnchorFor(body.latest, false);
+    if (g_cfg.sceneViewMatchNative) {
+        nativeBody=body.MatchCamera(nativeOrigin,input.nowMs);
+        anchor=fc2vr::tracking::SceneAnchor(nativeBody,nativeOrigin,input);
     }
     {   // v231 camera on the body clock: the game's camera is one game frame behind the player's body (it moves by the
         // body's previous step), so the body, arms and weapon jitter by the frame-to-frame step difference. The body's
@@ -493,10 +734,10 @@ static PoseFrame PreparePoseFrame(uint32_t sequence, uint8_t* rc, bool stabilize
         // v234 CameraOnBodyClock=2: the Camera bone of the skeleton update this frame DRAWS (the one before the latest).
         // With the latest update (1) the view led the drawn body by one game step - while strafing at 5 m/s ~5 cm, so
         // the body, arms, hands and weapon trailed sideways behind the view (the same fix as VehicleViewPrevious).
-        if (g_camBodyClock == 2 && arms::CamBoneRoot(bp, bw, true)) {
+        if (!g_cfg.sceneViewMatchNative && g_camBodyClock == 2 && arms::CamBoneRoot(bp, bw, true)) {
             float dx = bp[0] - gb.P.x, dy = bp[1] - gb.P.y, dz = bp[2] - gb.P.z;
             if (dx * dx + dy * dy + dz * dz < 0.6f * 0.6f) {
-                gb.P = { bp[0], bp[1], bp[2] }; ++g_camBodyUsed;
+                gb.P = { bp[0], bp[1], bp[2] };
                 // test 3: SteadyCamera works on the camera's offset from the player. Take the player's position from the SAME
                 // update (its skeleton world matrix), not the entity's newest position: mixing the two put a whole game step
                 // (or none, depending on thread timing) into the offset - the forward part passes straight through, so the
@@ -517,41 +758,121 @@ static PoseFrame PreparePoseFrame(uint32_t sequence, uint8_t* rc, bool stabilize
                     }
                 }
             }
-        } else if (g_camBodyClock == 1 && seq != lastSeq && arms::CamBonePos(bp)) {
+        } else if (!g_cfg.sceneViewMatchNative && g_camBodyClock == 1 && seq != lastSeq && arms::CamBonePos(bp)) {
             float dx = bp[0] - gb.P.x, dy = bp[1] - gb.P.y, dz = bp[2] - gb.P.z;
-            if (dx * dx + dy * dy + dz * dz < 0.6f * 0.6f) { gb.P = { bp[0], bp[1], bp[2] }; ++g_camBodyUsed; }
+            if (dx * dx + dy * dy + dz * dz < 0.6f * 0.6f) { gb.P = { bp[0], bp[1], bp[2] }; }
         }
         lastSeq = seq;
         // v232 vehicles and rides: the Camera bone moves against the seated body (driver / passenger animation, ~10 mm
         // of jerk per frame), so the view shook against the car. The view rides on the skeleton's world matrix (the
         // seat) plus the Camera bone's offset from it, low-passed in the seat's frame (VehicleViewSmoothing, seconds).
-        g_vehViewUsed = false;
         {   static float ls[3]; static bool have = false; static double lt = 0;
-            float cp[3], Wm[16]; double tn = input.nowMs; float dt = lt > 0 ? (float)((tn - lt) * 0.001) : 1.0f; lt = tn;
+            const auto seat = g_cfg.vehicleViewMatchNative
+                ? body.MatchCamera({nativeOrigin.x,nativeOrigin.y,nativeOrigin.z},input.nowMs)
+                : body.Select(g_cfg.vehicleViewPrev != 0);
+            const float cp[3] = {seat.camera.x,seat.camera.y,seat.camera.z}; const float* Wm = seat.root.data();
+            double tn = input.nowMs; float dt = lt > 0 ? (float)((tn - lt) * 0.001) : 1.0f; lt = tn;
             bool veh = g_cfg.vehicleViewSmooth > 0 && (controls::VehicleMode() != 0 || g_riding);
-            if (veh && arms::CamBoneRoot(cp, Wm, g_cfg.vehicleViewPrev != 0)) {
+            if (veh && g_cfg.vehicleViewMatchNative) {
+                // The CPU worker may be ahead of the queued draw. Latest/previous
+                // is a scheduling accident, not a render-state identity. On a
+                // missing/ambiguous match, preserve the native camera and rebase
+                // hands from that camera instead of guessing a seat transform.
+                gb.P=nativeOrigin;
+                anchor={{nativeOrigin.x,nativeOrigin.y,nativeOrigin.z},0,true,false};
+            }
+            if (veh && seat.valid) {
                 float d[3] = { cp[0] - Wm[12], cp[1] - Wm[13], cp[2] - Wm[14] }, l[3];
                 for (int r = 0; r < 3; ++r) { float n2 = Wm[r * 4] * Wm[r * 4] + Wm[r * 4 + 1] * Wm[r * 4 + 1] + Wm[r * 4 + 2] * Wm[r * 4 + 2]; l[r] = n2 > 1e-8f ? (d[0] * Wm[r * 4] + d[1] * Wm[r * 4 + 1] + d[2] * Wm[r * 4 + 2]) / n2 : 0; }
                 if (!have || dt > 0.25f || l[0] * l[0] + l[1] * l[1] + l[2] * l[2] > 9.0f) { memcpy(ls, l, 12); have = true; }
                 else { float k = 1.0f - expf(-dt / g_cfg.vehicleViewSmooth); for (int r = 0; r < 3; ++r) ls[r] += (l[r] - ls[r]) * k; }
                 float p[3]; for (int c = 0; c < 3; ++c) p[c] = Wm[12 + c] + ls[0] * Wm[c] + ls[1] * Wm[4 + c] + ls[2] * Wm[8 + c];
                 float ex = p[0] - gb.P.x, ey = p[1] - gb.P.y, ez = p[2] - gb.P.z;
-                if (ex * ex + ey * ey + ez * ez < 0.5f * 0.5f) { gb.P = { p[0], p[1], p[2] }; g_vehViewUsed = true; }
+                if (ex * ex + ey * ey + ez * ez < 0.5f * 0.5f) { gb.P = { p[0], p[1], p[2] }; anchor = fc2vr::tracking::AnchorFor(seat,true,true); }
             } else have = false;
+            if (veh && g_cfg.vehicleViewMatchNative) {
+                static unsigned matched=0,missed=0;
+                if (anchor.root) ++matched; else ++missed;
+                if ((matched+missed)%900==0) LOG("vehicle camera match: %u matched, %u native fallbacks",matched,missed);
+            }
         }
     }
-    PoseFrame frame = builder.Build(sequence, gb, TrackingReference(), g_cfg.worldScale, input);
+    if(plantedMortar) {
+        gb.P=mortarViewOrigin;
+        input.eligible=false;
+        anchor={gb.P,0,true,false};
+    }
+    const GameBasis beforeComfort=gb;
+    static fc2vr::tracking::ShotViewComfort shotComfort;
+    const auto comfort=shotComfort.Update(gb,nativeBody,input.eligible);
+    PoseFrame frame = builder.Build(sequence, comfort.basis, TrackingReference(), g_cfg.worldScale, input);
+    frame.gameplay=gameplayBuilder.Build(sequence,beforeComfort,TrackingReference(),g_cfg.worldScale,input).game;
+    frame.raw=beforeComfort;frame.comfortActive=comfort.active;
+    frame.bodyAnchor = anchor; frame.nativeOrigin = nativeOrigin;
+    frame.bodyOwner=bodyOwner;
     {   // v232: when SteadyCamera stops applying (riding, a vehicle), its offset fades out instead of jumping
-        static V3 carry{ 0, 0, 0 }, lastOff{ 0, 0, 0 }; static bool wasSmoothed = false; static double lt = 0; static uint64_t lastSeq = ~0ull;
+        static V3 carry[2]{},lastOff[2]{};static bool wasSmoothed=false;static double lt=0;static uint64_t lastSeq=~0ull;
+        GameBasis* bases[2]={&frame.game,&frame.gameplay};
         if (sequence != lastSeq) {
             lastSeq = sequence; double tn = input.nowMs; float dt = lt > 0 ? (float)((tn - lt) * 0.001) : 1; lt = tn;
-            V3 off = frame.game.P - frame.raw.P;
             bool smoothed = input.eligible;
-            if (wasSmoothed && !smoothed && Dot(lastOff, lastOff) < 0.25f) carry = lastOff;
-            wasSmoothed = smoothed; lastOff = off;
-            if (!smoothed) { carry = carry * (dt < 1 ? expf(-dt / 0.3f) : 0.0f); frame.game.P = frame.raw.P + carry; }
-            else carry = { 0, 0, 0 };
-        } else if (!input.eligible) frame.game.P = frame.raw.P + carry;
+            for(int i=0;i<2;++i) {
+                V3 off=bases[i]->P-frame.raw.P;
+                if(wasSmoothed && !smoothed && Dot(lastOff[i],lastOff[i])<0.25f) carry[i]=lastOff[i];
+                lastOff[i]=off;
+                if(plantedMortar)carry[i]={};
+                else if(!smoothed) { carry[i]=carry[i]*(dt<1?expf(-dt/0.3f):0.0f);bases[i]->P=frame.raw.P+carry[i]; }
+                else carry[i]={0,0,0};
+            }
+            wasSmoothed=smoothed;
+        } else if(!input.eligible) for(int i=0;i<2;++i) bases[i]->P=frame.raw.P+carry[i];
+    }
+    {   // Keep the mounted view's standing height out of barrel-pitch animation.
+        // Apply after comfort carry, to presentation only. The native gun camera
+        // still supplies SetMountedCamera, CameraRay and all mounted shots.
+        static fc2vr::tracking::MountedViewHeight mountedHeight;
+        const bool mounted=g_cfg.steadyCam && controls::MountedWeapon();
+        const bool paused=g_cfg.steadyCam && controls::MenuControls();
+        const auto matched=mounted || paused ? body.MatchCamera(nativeOrigin,input.nowMs) : fc2vr::tracking::BodyPose{};
+        // Firing adds recoil to the render camera, so it no longer identifies
+        // a Camera bone within 1 mm. Root translation is still authoritative:
+        // continue with the fresh native root instead of dropping the height
+        // correction and relearning the gun's current elevation.
+        const auto& rootSample=matched.valid ? matched : body.latest;
+        const bool active=mountedHeight.Update(frame.game,rootSample,input.nowMs,mounted,paused,(uintptr_t)arms::CurrentWeapon());
+        if(active && matched.valid) frame.bodyAnchor=fc2vr::tracking::AnchorFor(matched,true);
+        static bool wasActive=false;static double lastLog=0;
+        if(active!=wasActive || (active && input.nowMs-lastLog>2000)) {
+            LOG("motion-112 mounted height: active=%d matched=%d nativeZ=%.3f viewZ=%.3f rootZ=%.3f",active,matched.valid,nativeOrigin.z,frame.game.P.z,rootSample.root[14]);
+            wasActive=active;lastLog=input.nowMs;
+        }
+    }
+    {
+        static fc2vr::tracking::MountedHandoffView handoff;
+        const bool allowed=stabilize && !controls::MenuControls() && !arms::LoadingTransition()
+            && (controls::VehicleMode()==0 || controls::MountedWeapon());
+        const auto& handoffBody=nativeBody.valid ? nativeBody : body.latest;
+        frame.mountHandoff=handoff.Update(frame.game,NowMs(),handoffBody,allowed,controls::MountedWeapon(),
+            controls::CinematicControls(),controls::TurretMountViewPending());
+        if(frame.mountHandoff) {
+            // Keep headset and hands in that same reference while the native
+            // body animates. Gameplay view, camera ray and shot stay native.
+            frame.bodyAnchor={frame.game.P,0,false,false};
+        }
+    }
+    if(stabilize && !g_riding && !controls::MountedWeapon()) {
+        static V3 reach{};
+        static double last=0;
+        static uint64_t lastSequence=~0ull;
+        if(arms::LoadingTransition() || controls::VehicleMode() || controls::MenuControls()) reach={};
+        if(lastSequence!=sequence) {
+            const double dt=(input.nowMs-last)*.001;
+            const auto desired=arms::VehicleRepairReach();
+            reach=dt>0 && dt<.10 ? reach+(desired-reach)*(1.f-expf(-float(dt)/.18f)) : V3{};
+            last=input.nowMs;lastSequence=sequence;
+        }
+        frame.repairReach=reach;
+        frame.game.P=frame.game.P+reach;
     }
     if (sequence % 900 == 0) DLOG("pose frame shared-camera-1 seq=%llu steadyEligible=%d rawP=%.3f,%.3f,%.3f effectiveP=%.3f,%.3f,%.3f rawF=%.4f,%.4f effectiveF=%.4f,%.4f",
         (unsigned long long)frame.sequence, input.eligible, frame.raw.P.x, frame.raw.P.y, frame.raw.P.z,
@@ -601,7 +922,7 @@ static bool g_profArmed = false;   // log resource creation only once VR frames 
 static CreateTexture2D_t o_CreateTexture2D = nullptr;
 typedef HRESULT (STDMETHODCALLTYPE *CreateBuffer_t)(ID3D10Device*, const D3D10_BUFFER_DESC*, const D3D10_SUBRESOURCE_DATA*, ID3D10Buffer**);
 static CreateBuffer_t o_CreateBuffer = nullptr;
-static volatile LONG g_bufCreates = 0; static LONG g_bufLogged = 0; static LONGLONG g_bufBytes = 0;
+static volatile LONG g_bufCreates = 0; static LONGLONG g_bufBytes = 0;
 static void ModOff(uintptr_t a, char* out, size_t n);
 struct BufSite { uint32_t c[4]; int usage, bind; uint32_t n; uint64_t bytes; };
 static BufSite g_bufSites[128];
@@ -688,7 +1009,11 @@ static HRESULT STDMETHODCALLTYPE Hook_CreateBuffer(ID3D10Device* d, const D3D10_
         }
     }
     HRESULT hr = o_CreateBuffer(d, bd, init, out);
-    if (SUCCEEDED(hr) && bd && (bd->BindFlags & D3D10_BIND_CONSTANT_BUFFER) && out && *out) { grass_facing::Created(*out);cbcap::NoteBuffer(*out); }
+    if (SUCCEEDED(hr) && bd && out && *out) {
+        grass_facing::Created(*out,*bd); // also invalidate a recycled non-CB pointer
+        if(bd->BindFlags & D3D10_BIND_CONSTANT_BUFFER) cbcap::NoteBuffer(*out);
+        dlss_skin::RegisterBuffer(*out, *bd, init ? init->pSysMem : nullptr);
+    }
     return hr;
 }
 static CreateRTV_t o_CreateRTV = nullptr;
@@ -932,12 +1257,21 @@ static void PatchCachedPointers(uint8_t* drv) {
 // vtable as pipeline state changes, so every variant that appears there gets its own inline thunk.
 static int g_drawPolicy(uintptr_t* sp, int slot);
 static volatile LONG g_drawSkipFlag = 0;
-extern "C" int __cdecl OnDrawThunk(uintptr_t* sp, int slot) {
-    NoteDraw(sp, g_vtDev);
-    cbcap::OnDraw(0x200 | slot, (uint32_t)sp[2], (uint32_t)sp[3], slot == 9 ? 0 : (uint32_t)sp[4], slot >= 14 ? (uint32_t)sp[5] : 0, slot == 14 ? (uint32_t)sp[6] : 0, g_capRTV0, g_inEye ? g_capEye : 3);
-    int skip = g_drawPolicy(sp, slot);
-    g_drawSkipFlag = skip;
-    return skip;
+static bool DrawCleanupPending();
+namespace cbcap { bool CaptureActive(); }
+#include "draw_dispatch.inl"
+static void __cdecl IndexedMotionThunk(uintptr_t* sp, int slot) {
+    if (OnDrawThunk(sp, slot) || !dlss_skin::InEye() || g_uiShift) return;
+    // The verified native call uses the D3D10-on-11 driver's current indexed-draw variant.
+    static const uint8_t call[]{0x8b,0x42,0x20,0x51,0xff,0xd0,0x5f,0x5e,0x5b};
+    static const uintptr_t opaqueIndexed = []{
+        if(!gameaddr::Verified()) return uintptr_t(0);
+        const uintptr_t site=g_base+(gameaddr::Detect()==gameaddr::GOG?0x412986:0x4207c6);
+        return memcmp(reinterpret_cast<const void*>(site),call,sizeof call)==0 ? site+6 : uintptr_t(0);
+    }();
+    if (sp[0] == opaqueIndexed &&
+        dlss_skin::WriteDraw(reinterpret_cast<ID3D10Device*>(sp[1]), UINT(sp[2]), UINT(sp[3]), INT(sp[4])))
+        g_drawSkipFlag = 1;  // the draw already executed with its motion output
 }
 struct DrawVariant { uintptr_t fn; int slot; };
 static DrawVariant g_variants[64]; static int g_nVariants = 0;
@@ -955,15 +1289,19 @@ static void HookDrawVariant(uintptr_t fn, int slot) {
     }
     int argBytes = slot == 8 ? 16 : slot == 9 ? 12 : slot == 14 ? 24 : 20;
     uint8_t* tr = (uint8_t*)MakeTrampoline(fn, hot, 5);
+    if(!tr) return;
     uint8_t* t = (uint8_t*)VirtualAlloc(nullptr, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    if(!t) { VirtualFree(tr,0,MEM_RELEASE);return; }
     size_t k = 0;
     t[k++] = 0x60;                                   // pushad
     t[k++] = 0x9C;                                   // pushfd
+    const bool motion = slot == 8 && dlss_skin::Enabled();
     t[k++] = 0x6A; t[k++] = (uint8_t)slot;           // push slot
-    t[k++] = 0x8D; t[k++] = 0x44; t[k++] = 0x24; t[k++] = 40;   // lea eax,[esp+40] (return address)
+    t[k++] = 0x8D; t[k++] = 0x44; t[k++] = 0x24; t[k++] = 40;   // original return address
     t[k++] = 0x50;                                   // push eax
-    t[k++] = 0xE8; *(int32_t*)(t + k) = (int32_t)((uintptr_t)&OnDrawThunk - ((uintptr_t)t + k + 4)); k += 4;
-    t[k++] = 0x83; t[k++] = 0xC4; t[k++] = 0x08;     // add esp,8
+    const auto dispatch = motion ? uintptr_t(&IndexedMotionThunk) : uintptr_t(&OnDrawThunk);
+    t[k++] = 0xE8; *(int32_t*)(t + k) = (int32_t)(dispatch - ((uintptr_t)t + k + 4)); k += 4;
+    t[k++] = 0x83; t[k++] = 0xC4; t[k++] = 8;
     t[k++] = 0x9D;                                   // popfd
     t[k++] = 0x61;                                   // popad
     t[k++] = 0x83; t[k++] = 0x3D; *(uint32_t*)(t + k) = (uint32_t)(uintptr_t)&g_drawSkipFlag; k += 4; t[k++] = 0x00;   // cmp dword [flag],0
@@ -1019,6 +1357,9 @@ static CensusEntry g_census[256]; static int g_nCensus = 0;
 static double g_snapAt = 0, g_snapLast = -1e9; static int g_snaps = 0; static bool g_snapGame = false;
 static void SnapRequest(double now) { if (g_cfg.hudSnap && g_snapGame && g_snaps < 12 && !g_snapAt && now - g_snapLast > 4000.0) g_snapAt = now + 700.0; }
 static double g_loadPicMs = -1e9;   // v229: the loading screen's picture (1280x800 A8 draw) last drawn
+static fc2vr::presentation::LoadingPresentation g_loadingPresentation;
+static fc2vr::tracking::LoadingReference g_loadingReference;
+static void ObserveLoadingReference(bool loading);
 static void UiCensus(const char* key) {
     double now = NowMs();
     if (!strncmp(key, "1280x800x65", 11)) g_loadPicMs = now;
@@ -1204,7 +1545,7 @@ static int g_drawPolicy(uintptr_t* sp, int slot) {
         if (!g_uiShift || !g_uiOnEye || !g_uiLayerRTV) return 0;
         uint32_t c[2] = { 0, 0 }; int found = 0;
         for (int i = 0; i < 300 && found < 2; ++i) { uintptr_t v = sp[i]; if (v > g_base + 0x1000 && v < g_base + 0xE00000) c[found++] = (uint32_t)(v - g_base + 0x10000000); }
-        if (c[1] == V(0x10379C36)) return 0;                 // full-screen scene composite
+        if (c[1] == V(0x10379C36)) return g_loadingPresentation.FilterScene(controls::LoadingControls()) ? 1 : 0;
         int ord = g_uiDrawOrd++;
         if (g_traceDraws && g_uiCurEye == g_uiPrimary) {
             ID3D10ShaderResourceView* srv = nullptr; g_vtDev->PSGetShaderResources(0, 1, &srv);
@@ -1225,6 +1566,15 @@ static int g_drawPolicy(uintptr_t* sp, int slot) {
             if (srv) { ID3D10Resource* r = nullptr; srv->GetResource(&r); ID3D10Texture2D* t = nullptr;
                 if (r && SUCCEEDED(r->QueryInterface(__uuidof(ID3D10Texture2D), (void**)&t))) {
                     D3D10_TEXTURE2D_DESC td; t->GetDesc(&td); ret = !g_scopeBBres && g_uiRetRTV && (int)(td.Width * td.Height) <= g_cfg.reticleTexMax;   // in the scope view the reticle stays with the UI
+                    if(g_loadingPresentation.ObserveTexture(td.Width,td.Height,(uint32_t)td.Format)) {
+                        // The first picture can follow a scene copy in this UI
+                        // pass before the native loading action map is active.
+                        const float black[4]={0,0,0,0};g_dev10->ClearRenderTargetView(g_uiLayerRTV,black);
+                    }
+                    if(g_loadingPresentation.Active(false))ObserveLoadingReference(true);
+                    const bool scene=fc2vr::presentation::LoadingSceneTexture(td.Width,td.Height,(uint32_t)td.Format,
+                        td.BindFlags,(uint32_t)sp[2],g_eyeSize[0],g_eyeSize[1]);
+                    if(scene && g_loadingPresentation.SkipSceneDraw(controls::LoadingControls())) skip=true;
                     char key[48]; snprintf(key, sizeof key, "%ux%ux%dv%u,", td.Width, td.Height, (int)td.Format, (unsigned)sp[2]);
                     uint32_t th = (td.Width * td.Height <= 512 * 512) ? UiTexHash(t, td) : 0;
                     char keyH[64]; snprintf(keyH, sizeof keyH, "%ux%ux%dv%u#%08x%s", td.Width, td.Height, (int)td.Format, (unsigned)sp[2], th, g_reticleOnUi ? " (reticle on)" : "");
@@ -1243,7 +1593,7 @@ static int g_drawPolicy(uintptr_t* sp, int slot) {
                 if (r) r->Release(); srv->Release(); }
         }
         if (skip) return 1;     // draws that only put an opaque black box into the transparent layer
-        if (ret && g_cfg.reticleDot && controls::Active()) return 1;   // the game's crosshair is replaced by the aiming dot
+        if (ret && (g_cfg.reticleDot || g_liveAlignment) && controls::Active()) return 1;   // the game's crosshair is replaced by the aiming dot
         ID3D10RenderTargetView* want = ret ? g_uiRetRTV : g_uiLayerRTV;
         if (!g_uiRedirect) {
             if (g_uiSavedEyeRTV) { g_uiSavedEyeRTV->Release(); g_uiSavedEyeRTV = nullptr; }
@@ -1296,6 +1646,11 @@ static int g_drawPolicy(uintptr_t* sp, int slot) {
     }
     return 0;
 }
+static bool DrawCleanupPending() {
+    // Cleanup precedes the UI-active guard in g_drawPolicy. Retain that work
+    // even if a transition has already cleared g_uiShift.
+    return g_pIconRestore || g_pIconMeasure == 1 || g_bbPend;
+}
 static void InlineHookImpl(void* fn, void* hook, void** tramp, const char* name) {
     static const uint8_t hot[5] = { 0x8B, 0xFF, 0x55, 0x8B, 0xEC };
     uint8_t* p = (uint8_t*)fn;
@@ -1326,22 +1681,31 @@ static void Put(char type, const void* a, uint32_t na, const void* b = nullptr, 
     if (out.size() > (64u << 20)) return;
     uint32_t len = na + nb; out.push_back(type); out.append((const char*)&len, 4); out.append((const char*)a, na); if (b && nb) out.append((const char*)b, nb);
 }
+bool CaptureActive() { return state==2; }
+void CaptureRecord(char type,const void* data,uint32_t size) {
+    if (!CaptureActive()) return;
+    EnterCriticalSection(&cs);
+    if (CaptureActive()) Put(type,data,size);
+    LeaveCriticalSection(&cs);
+}
 static bool lite = false;   // Ctrl+Shift+F4 motion capture: per-frame poses + skeleton only (540 frames)
 static bool On() { return state == 2 && !lite; }
 float mx[96]; bool mxValid = false;   // this frame's 'X' record (render thread)
 static void STDMETHODCALLTYPE I_VSSetCB(ID3D10Device* d, UINT start, UINT n, ID3D10Buffer* const* b) {
     if (b) for (UINT i = 0; i < n && start + i < 16; ++i) cb[start + i] = b[i];
+    if (dlss_skin::Enabled()) dlss_skin::BindConstants(start, n, b);
+    grass_facing::Bound(curVS,start,n,b);
     if (On()) { EnterCriticalSection(&cs); uint32_t h[2 + 16] = { start, n }; for (UINT i = 0; i < n && i < 16; ++i) h[2 + i] = (uint32_t)(uintptr_t)(b ? b[i] : nullptr); Put('S', h, 8 + 4 * (n < 16 ? n : 16)); LeaveCriticalSection(&cs); }
     t_VSSetCB(d, start, n, b);
 }
-static void STDMETHODCALLTYPE I_VSSetShader(ID3D10Device* d, ID3D10VertexShader* vs) { curVS = vs; t_VSSetShader(d, vs); }
+static void STDMETHODCALLTYPE I_VSSetShader(ID3D10Device* d, ID3D10VertexShader* vs) { curVS = vs; if (dlss_skin::Enabled()) dlss_skin::BindVertex(vs); grass_facing::Bound(curVS,0,16,cb); t_VSSetShader(d, vs); }
 static void BufData(ID3D10Buffer* b, const void* data,char kind='B') {
     D3D10_BUFFER_DESC bd; b->GetDesc(&bd); if (!(bd.BindFlags & D3D10_BIND_CONSTANT_BUFFER) || bd.ByteWidth > 65536) return;
     uint32_t h[2] = { (uint32_t)(uintptr_t)b, bd.ByteWidth }; EnterCriticalSection(&cs); Put(kind, h, 8, data, bd.ByteWidth); LeaveCriticalSection(&cs);
 }
 static void STDMETHODCALLTYPE I_UpdSub(ID3D10Device* d, ID3D10Resource* r, UINT sub, const D3D10_BOX* box, const void* data, UINT rp, UINT dp) {
     alignas(16) BYTE corrected[1008];
-    if ((On() || grass_facing::Enabled()) && !box && data && r) {
+    if (!box && data && r && (On() || grass_facing::Qualified(r) || dlss_skin::TracksBuffer(reinterpret_cast<ID3D10Buffer*>(r)))) {
         D3D10_RESOURCE_DIMENSION dim;r->GetType(&dim);
         if(dim==D3D10_RESOURCE_DIMENSION_BUFFER){
             auto* b=(ID3D10Buffer*)r;D3D10_BUFFER_DESC desc{};b->GetDesc(&desc);
@@ -1350,6 +1714,7 @@ static void STDMETHODCALLTYPE I_UpdSub(ID3D10Device* d, ID3D10Resource* r, UINT 
 #endif
             if(grass_facing::Enabled() && desc.ByteWidth==sizeof corrected){memcpy(corrected,data,sizeof corrected);if(grass_facing::Patch(b,corrected))data=corrected;}
             if(On())BufData(b,data);
+            dlss_skin::Upload(b, data);
         }
     }
     t_UpdSub(d, r, sub, box, data, rp, dp);
@@ -1357,18 +1722,19 @@ static void STDMETHODCALLTYPE I_UpdSub(ID3D10Device* d, ID3D10Resource* r, UINT 
 static HRESULT STDMETHODCALLTYPE I_Map(ID3D10Buffer* b, D3D10_MAP t, UINT f, void** pp) {
     HRESULT hr = t_Map(b, t, f, pp);
     if (SUCCEEDED(hr) && pp && t != D3D10_MAP_READ) *pp = VbOnMap(b, (int)t, *pp);   // v234: followed HUD buffers -> write-watched copy
-    if ((On() || grass_facing::Enabled()) && csInit && SUCCEEDED(hr) && pp && *pp && t != D3D10_MAP_READ) { EnterCriticalSection(&cs); for (auto& m : maps) if (!m.b || m.b == b) { m = { b, *pp, t }; break; } LeaveCriticalSection(&cs); }
+    if ((On() || grass_facing::Candidate(b) || dlss_skin::TracksBuffer(b)) && csInit && SUCCEEDED(hr) && pp && *pp && t != D3D10_MAP_READ) { EnterCriticalSection(&cs); for (auto& m : maps) if (!m.b || m.b == b) { m = { b, *pp, t }; break; } LeaveCriticalSection(&cs); }
     return hr;
 }
 static void STDMETHODCALLTYPE I_Unmap(ID3D10Buffer* b) {
     void* p=nullptr;D3D10_MAP type=D3D10_MAP_READ;
-    if ((On() || grass_facing::Enabled()) && csInit) {
+    if ((On() || grass_facing::Candidate(b) || dlss_skin::TracksBuffer(b)) && csInit) {
         EnterCriticalSection(&cs);for(auto& m:maps)if(m.b==b){p=m.p;type=m.type;m.b=nullptr;break;}LeaveCriticalSection(&cs);
         if(p){
 #if defined(FC2VR_BODY_YAW_TESTING)
             if(On() && grass_facing::Enabled())BufData(b,p,'N');
 #endif
             if(type==D3D10_MAP_WRITE_DISCARD)grass_facing::Patch(b,p);   // before VbOnUnmap forwards a redirected copy
+            if(type==D3D10_MAP_WRITE_DISCARD || type==D3D10_MAP_WRITE) dlss_skin::Upload(b, p);
         }
     }
     VbOnUnmap(b);
@@ -1378,6 +1744,7 @@ static void STDMETHODCALLTYPE I_Unmap(ID3D10Buffer* b) {
 static HRESULT STDMETHODCALLTYPE H_CreateVS(ID3D10Device* d, const void* code, SIZE_T n, ID3D10VertexShader** out_) {
     HRESULT hr = o_CreateVS(d, code, n, out_);
     if(SUCCEEDED(hr) && out_ && *out_ && code)grass_facing::ShaderCreated(*out_,code,n);
+    if (SUCCEEDED(hr) && out_ && *out_) dlss_skin::RegisterVertex(d, *out_, code, n);
     if (SUCCEEDED(hr) && out_ && *out_ && code && n < 262144) { if (!vsInit) { InitializeCriticalSection(&vsCs); vsInit = true; } EnterCriticalSection(&vsCs); vsCodes.push_back({ *out_, std::string((const char*)code, n) }); LeaveCriticalSection(&vsCs); }
     return hr;
 }
@@ -1413,9 +1780,22 @@ void Install(void** vt) {
     InlineHookImpl(vt[31], (void*)&I_RSSetSc, (void**)&t_RSSetSc, "RSSetScissorRects");
 }
 void HookCreateVS(void** vt) { DWORD o; VirtualProtect(&vt[79], 4, PAGE_EXECUTE_READWRITE, &o); o_CreateVS = (CreateVS_t)vt[79]; vt[79] = (void*)&H_CreateVS; VirtualProtect(&vt[79], 4, o, &o); }
+using CreatePS = HRESULT (STDMETHODCALLTYPE*)(ID3D10Device*, const void*, SIZE_T, ID3D10PixelShader**);
+static CreatePS originalCreatePS = nullptr;
+static HRESULT STDMETHODCALLTYPE HookCreatePixel(ID3D10Device* d, const void* code, SIZE_T n, ID3D10PixelShader** out) {
+    const HRESULT hr = originalCreatePS(d, code, n, out);
+    if (SUCCEEDED(hr) && out && *out) dlss_skin::RegisterPixel(d, *out, code, n);
+    return hr;
+}
+void HookCreatePS(void** vt) {
+    DWORD old = 0;
+    if (!dlss_skin::Enabled() || !VirtualProtect(&vt[82], 4, PAGE_EXECUTE_READWRITE, &old)) return;
+    originalCreatePS = reinterpret_cast<CreatePS>(vt[82]);
+    vt[82] = reinterpret_cast<void*>(&HookCreatePixel);
+    VirtualProtect(&vt[82], 4, old, &old);
+}
 static long drawCalls[2];
 void OnDraw(uint32_t kind, uint32_t a, uint32_t b, uint32_t c, uint32_t e, uint32_t f, void* rtv, int eye) {
-    grass_facing::Bound(curVS,0,16,cb);
     if (!On()) return;
     InterlockedIncrement(&drawCalls[(kind & 0x300) ? 1 : 0]);
     uint32_t h[8 + 8] = { kind, a, b, c, e, f, (uint32_t)(uintptr_t)curVS, (uint32_t)(uintptr_t)rtv | ((uint32_t)(eye & 3) << 30) };
@@ -1481,30 +1861,30 @@ void Present(const char* iniDir) {   // render thread, each present
 // +0x50 time scale, +0x60 fixed-step mode (left alone).
 typedef void (__fastcall *TimerUpdate_t)(uint8_t*, void*);
 static TimerUpdate_t o_TimerUpdate = nullptr;
-static int g_framePacing = 1; static double g_paceDebt = 0; static long g_paceFrames = 0, g_paceSkipped = 0;
+static int g_framePacing = 1; static fc2vr::frame_pacing::Clock g_paceClock; static long g_paceFrames = 0, g_paceSkipped = 0;
 static void __fastcall Hook_TimerUpdate(uint8_t* t, void* edx) {
     o_TimerUpdate(t, edx);
     uintptr_t gp = A(0x11606360);
-    if (!g_framePacing || !gp || t != *(uint8_t**)gp || t[0x60]) return;
+    if (!gp || t != *(uint8_t**)gp) return;
+    if (!g_framePacing || t[0x60]) { g_paceClock={}; return; }
     double P = xr::DisplayPeriod();
-    if (P < 0.004 || P > 0.05) return;
     double& dtRaw = *(double*)(t + 0x40); double& dtScaled = *(double*)(t + 0x38);
-    double raw = dtRaw, n = floor(raw / P + 0.5); if (n < 1) n = 1;
-    if (raw <= 0 || raw > 0.25 || fabs(raw - n * P) > 0.3 * P) { g_paceDebt = 0; ++g_paceSkipped; return; }   // irregular frame: as measured
-    double dt = n * P; g_paceDebt += raw - dt;
-    double pay = g_paceDebt * 0.05; if (pay > 0.0003) pay = 0.0003; if (pay < -0.0003) pay = -0.0003;
-    if (fabs(g_paceDebt) > 0.03) pay = g_paceDebt;   // far off (a hitch): settle at once
-    dt += pay; g_paceDebt -= pay;
+    double dt;
+    if (!g_paceClock.Step(dtRaw,P,dt)) { ++g_paceSkipped; return; }
     double scale = *(double*)(t + 0x50), ns = dt * scale, d = ns - dtScaled;
     *(double*)(t + 0x28) += d; if (!t[0x48]) *(double*)(t + 0x30) += d;
     dtScaled = ns; dtRaw = dt; ++g_paceFrames;
     static double lastL = 0; double tn = NowMs();
-    if (tn - lastL > 30000.0) { lastL = tn; LOG("frame pacing: %ld frames paced, %ld left as measured, debt %.2f ms, period %.3f ms", g_paceFrames, g_paceSkipped, g_paceDebt * 1000.0, P * 1000.0); g_paceFrames = g_paceSkipped = 0; }
+    if (tn - lastL > 30000.0) { lastL = tn; LOG("frame pacing: %ld frames paced, %ld left as measured, debt %.2f ms, period %.3f ms", g_paceFrames, g_paceSkipped, g_paceClock.debt * 1000.0, P * 1000.0); g_paceFrames = g_paceSkipped = 0; }
 }
 static void InstallFramePacing() {
     static const uint8_t pro[6] = { 0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF8 };
-    bool ok = PatchJmpN(A(0x1029B290), pro, 6, (void*)&Hook_TimerUpdate, (void**)&o_TimerUpdate);
+    // Both mappings are required: without the singleton the hook would install
+    // successfully but Hook_TimerUpdate would silently leave every step alone.
+    const uintptr_t update = A(0x1029B290), timer = A(0x11606360);
+    bool ok = update && timer && PatchJmpN(update, pro, 6, (void*)&Hook_TimerUpdate, (void**)&o_TimerUpdate);
     LOG("frame pacing hook (game timer update): %s, FramePacing=%d", ok ? "ok" : "FAILED", g_framePacing);
+    LOG("frame pacing mappings (gog-pacing-1): update=%08x timer=%08x", (unsigned)update, (unsigned)timer);
 }
 static void HookStateCounters(void** vt);
 static void InstallInlineDrawHooks() {
@@ -1518,6 +1898,7 @@ static void InstallInlineDrawHooks() {
     if (g_vtDev) cbcap::Install(*(void***)g_vtDev);
     if (g_vtDev && g_cfg.profile) HookStateCounters(*(void***)g_vtDev);
     arms::SetBoneSink(&cbcap::NoteBones);
+    arms::SetDiagnosticSink(&cbcap::CaptureActive,&cbcap::CaptureRecord);
 }
 // DLSS upscaling: the eyes render smaller than shown, so texture detail is picked one or more mip levels too blurry.
 // While an eye renders, every pixel-shader sampler is swapped for a copy with MipLODBias += log2(render / output)
@@ -1634,6 +2015,7 @@ static void HookDeviceVtable(ID3D10Device* dev) {
     DWORD old; VirtualProtect(&vt[71], 6 * 4, PAGE_EXECUTE_READWRITE, &old);
     o_CreateBuffer = (CreateBuffer_t)vt[71]; vt[71] = (void*)&Hook_CreateBuffer;
     cbcap::HookCreateVS(vt);
+    cbcap::HookCreatePS(vt);
     { DWORD o2; VirtualProtect(&vt[8], 17 * 4, PAGE_EXECUTE_READWRITE, &o2);
       o_DrawIndexed = (DrawIndexed_t)vt[8]; vt[8] = (void*)&Hook_DrawIndexed;
       o_Draw = (Draw_t)vt[9]; vt[9] = (void*)&Hook_Draw;
@@ -1709,8 +2091,40 @@ static RenderFrame_t o_RenderFrame = nullptr;
 // result for every entity library (DLC included). It also limits the physics and job thread counts to 1.
 typedef int (__fastcall *IdealThreads_t)(void*, void*, const char*);
 static IdealThreads_t o_IdealThreads = nullptr;
+static bool g_stereoOcclusionInstalled=false;
+static bool g_geometryJobsInstalled=false;
+static uintptr_t g_sceneSchedulerReturn=0;
+static std::atomic<unsigned> g_sceneJobWorkers{0};
+static uintptr_t VerifySceneSchedulerReturn() {
+    namespace jobs=fc2vr::scene_jobs;
+    if(!gameaddr::Verified())return 0;
+    const auto layout=gameaddr::Detect()==gameaddr::Steam ? jobs::Steam : jobs::Gog;
+    if(!g_base || g_base>UINT32_MAX-layout.nameRva)return 0;
+    uint8_t code[14]{};char name[sizeof jobs::GeneralName]{};
+    if(fc2vr::diagnostics::CopyReadable(g_base+layout.pushRva,code,sizeof code)!=sizeof code ||
+       fc2vr::diagnostics::CopyReadable(g_base+layout.nameRva,name,sizeof name)!=sizeof name)return 0;
+    return jobs::ConstructorReturn(g_base,layout,code,name);
+}
 static int __fastcall Hook_IdealThreads(void* self, void* edx, const char* name) {
     int n = o_IdealThreads(self, edx, name);
+    if (g_cfg.npcFixJobThreads && g_sceneSchedulerReturn && name && !strcmp(name,fc2vr::scene_jobs::GeneralName)
+        && reinterpret_cast<uintptr_t>(__builtin_return_address(0))==g_sceneSchedulerReturn) {
+        if (!g_stereoOcclusionInstalled) {
+            g_sceneJobWorkers.store(1,std::memory_order_relaxed);
+            LOG("thread count %s: %d -> 1 (NPC fix)",name,n);
+            return 1;
+        }
+        SYSTEM_INFO system{};
+        GetSystemInfo(&system);
+        unsigned available=system.dwNumberOfProcessors;
+        DWORD_PTR processMask=0,systemMask=0;
+        if (GetProcessAffinityMask(GetCurrentProcess(),&processMask,&systemMask) && processMask)
+            available=unsigned(__builtin_popcountll(processMask));
+        const unsigned workers=available>4 ? 4 : (std::max)(1u,available/2);
+        g_sceneJobWorkers.store(workers,std::memory_order_relaxed);
+        LOG("stereo occlusion: native scheduler created with %u general workers",workers);
+        return static_cast<int>(workers);
+    }
     // the physics threads are what the bouncing-NPC fix needs limited; the job threads run the scene culling (shadow
     // cascades, visibility) - with one job thread the render thread ends up doing most of it itself (NpcFixJobThreads)
     if (name && (!strcmp(name, "PHYSIC_THREADS") || (g_cfg.npcFixJobThreads && !strcmp(name, "JOB_THREADS")))) { LOG("thread count %s: %d -> 1 (NPC fix)", name, n); return 1; }
@@ -1729,6 +2143,8 @@ static char __fastcall Hook_ConsoleCmd(void* self, void* edx, uint8_t* str) {
             if (!_stricmp(s, "devmodeon")) { *((uint8_t*)self + 0x68) = 1; LOG("console: dev mode on"); }
             else if (!_stricmp(s, "devmodeoff")) { *((uint8_t*)self + 0x68) = 0; LOG("console: dev mode off"); }
             else if (g_cfg.devConsole >= 2) *((uint8_t*)self + 0x68) = 1;
+            char reply[160];
+            if(arms::WeaponTestCommand(s,*((uint8_t*)self+0x68)!=0,reply,sizeof reply)) {ShowToast(reply);return 1;}
         }
     }
     return o_ConsoleCmd(self, edx, str);
@@ -1773,7 +2189,8 @@ static bool PatchByte(uintptr_t at, const uint8_t* expect, size_t n, size_t inde
 // MalariaAttacks=0 holds that clock at 0 between attacks, so no timed attack (or its warning) ever starts; scripted
 // story attacks are left alone. UnlimitedPills=1 keeps the pill count in the unlimited mode.
 typedef void (__fastcall *MalariaUpd_t)(uint8_t* comp, void* edx, float dt);
-static MalariaUpd_t o_MalariaUpd = nullptr; static bool s_noMalaria = false, s_pillsUnlimited = false;
+static MalariaUpd_t o_MalariaUpd = nullptr;
+static std::atomic<bool> s_noMalaria{false},s_pillsUnlimited{false};
 static void __fastcall Hook_MalariaUpd(uint8_t* comp, void* edx, float dt) {
     if (comp && !IsBadWritePtr(comp + 0xE8, 0x10)) {
         static int nl = 0;
@@ -1782,7 +2199,8 @@ static void __fastcall Hook_MalariaUpd(uint8_t* comp, void* edx, float dt) {
             if (since != 0.0f && nl < 3) { ++nl; LOG("game fixes: malaria clock held at 0 (was %.0f s; first attack at %.0f s, later every %.0f s)", since, *(float*)(comp + 0x104), *(float*)(comp + 0x10C)); }
             since = 0.0f;
         }
-        if (s_pillsUnlimited) *(int*)(comp + 0xF0) = 4;
+        static fc2vr::SettingLease<int,1> pills;
+        pills.Apply(reinterpret_cast<uintptr_t>(comp),(int*)(comp+0xF0),s_pillsUnlimited.load(),{4});
     }
     o_MalariaUpd(comp, edx, dt);
 }
@@ -1821,6 +2239,8 @@ static bool DxvkLoad() {
     return g_dxvkDxgi && g_dxvkD3d11;
 }
 static HRESULT WINAPI Hook_CreateDXGIFactory(REFIID riid, void** out) {
+    const ULONGLONG started=GetTickCount64();
+    LOG("startup-148: entered game DXGI factory creation");
     if (g_dxvkWanted && DxvkLoad()) {
         CreateFactory_t f = (CreateFactory_t)GetProcAddress(g_dxvkDxgi, "CreateDXGIFactory1");
         HRESULT hr = f ? f(riid, out) : E_NOINTERFACE;
@@ -1830,7 +2250,7 @@ static HRESULT WINAPI Hook_CreateDXGIFactory(REFIID riid, void** out) {
     IDXGIFactory1* f1 = nullptr;
     HRESULT hr = CreateDXGIFactory1(__uuidof(IDXGIFactory1), (void**)&f1);
     if (SUCCEEDED(hr) && f1) { hr = f1->QueryInterface(riid, out); f1->Release(); }
-    LOG("DXGI: game factory made as DXGI 1.1 (for the GPU frame handover) hr=%08lx", (unsigned long)hr);
+    LOG("DXGI: game factory made as DXGI 1.1 (for the GPU frame handover) hr=%08lx elapsed=%llu ms", (unsigned long)hr,GetTickCount64()-started);
     if (SUCCEEDED(hr)) return hr;
     return (g_gameCreateFactory && *g_gameCreateFactory) ? (*g_gameCreateFactory)(riid, out) : hr;
 }
@@ -1900,7 +2320,7 @@ static void PatchMapCheck() {
 // death 0x10107B00. For a protected vehicle these return at once. Vehicle: entity -> CVehicle (0x1007F440, ecx = entity);
 // CVehicle+0x14 vehicle type (2 = paraglider); buggy = colour index (Implementation +0x1DC) 1-4, 27 or 34.
 typedef void* (__fastcall *GetVehicle_t)(void* ent, void* edx);
-static bool s_protBuggy = false, s_protGlider = false, s_protAtv = false; static float g_vehMaxHealth = -1;
+static std::atomic<bool> s_protBuggy{false},s_protGlider{false},s_protAtv{false}; static float g_vehMaxHealth = -1;
 static uint8_t* VehEntFromPhys(uint8_t* phys) {
     if (!phys || IsBadReadPtr(phys + 8, 4)) return nullptr; uint8_t* h = *(uint8_t**)(phys + 8);
     if (!h || IsBadReadPtr(h + 0xC, 4)) return nullptr; return *(uint8_t**)(h + 0xC);
@@ -1960,18 +2380,20 @@ static void InstallGameFixes() {
         LOG("game fixes: Jackal tape fix %s", ok ? "on" : "not applied");
     } else LOG("game fixes: Jackal tape fix off (JackalTapeFix=0)");
     s_noMalaria = IniF("MalariaAttacks", 1) == 0; s_pillsUnlimited = IniF("UnlimitedPills", 0) != 0;
-    if (s_noMalaria || s_pillsUnlimited) {
+    if (gameaddr::Verified()) {
         bool ok = RedirectCall(A(0x106A94B0), A(0x106A9130), (void*)&Hook_MalariaUpd, (void**)&o_MalariaUpd);
+        g_notebookMalariaReady.store(ok);
         LOG("game fixes: malaria - timed attacks %s, unlimited pills %s (%s)", s_noMalaria ? "off" : "on", s_pillsUnlimited ? "on" : "off", ok ? "applied" : "not applied");
     }
     s_protBuggy = IniF("IndestructibleBuggy", 0) != 0; s_protGlider = IniF("IndestructibleGlider", 0) != 0; s_protAtv = IniF("IndestructibleATV", 0) != 0;
-    if (s_protBuggy || s_protGlider || s_protAtv) {
+    if (gameaddr::Verified()) {
         static const uint8_t pDmg[7] = { 0x80, 0xB9, 0x02, 0x01, 0x00, 0x00, 0x00 }, pBoom[6] = { 0x83, 0xEC, 0x54, 0x56, 0x8B, 0xF1 },
                              pExp[6] = { 0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF0 }, pKill[9] = { 0x56, 0x8B, 0xF1, 0x8B, 0x86, 0x18, 0x01, 0x00, 0x00 };
         bool a = PatchJmpN(A(0x10067170), pDmg, 7, (void*)&Hook_VehDmg, (void**)&o_VehDmg);
         bool b = PatchJmpN(A(0x10107BF0), pBoom, 6, (void*)&Hook_VehBoom, (void**)&o_VehBoom);
         bool c = PatchJmpN(A(0x101075F0), pExp, 6, (void*)&Hook_VehExplode, (void**)&o_VehExplode);
         bool d = PatchJmpN(A(0x10107B00), pKill, 9, (void*)&Hook_VehKill, (void**)&o_VehKill);
+        g_notebookVehicleReady.store(a && b && c && d);
         LOG("game fixes: indestructible buggy %s, hang glider %s, ATV %s (damage %d, explosion %d/%d, engine kill %d)", s_protBuggy ? "on" : "off", s_protGlider ? "on" : "off", s_protAtv ? "on" : "off", a, b, c, d);
     }
 }
@@ -2008,9 +2430,30 @@ static void* __fastcall Hook_ReflCamCopy(void* self, void* edx, void* src) {
 // at the side of the wide VR view is still inside the last cascade but drops out of it once it is looked at directly:
 // distant shadows (cliffs, rocks) came and went while turning the head. The last cascade's range is stretched by
 // ShadowFarScale (about 1 / cos of the half view angle) so it reaches as far straight ahead as it does at the edges.
-static bool g_shadowFarOn = true;   // F2 toggles (comparison)
+static bool g_shadowFarOn = false;  // initialized from ShadowExpanded at graphics setup
+static V3 g_reloadSun{};
+static void ToggleShadowCoverage(const char* source) {
+    if (!g_cfg.shadowFix) { ShowToast("Shadow test unavailable: fix disabled"); LOG("shadow-test-8: rejected (%s), ShadowFix=0", source); return; }
+    g_shadowFarOn = !g_shadowFarOn;
+    g_cfg.shadowExpanded=g_shadowFarOn?1:0;
+    ObserveNotebookSetting(notebook::Id::ShadowExpanded,float(g_cfg.shadowExpanded));
+    LOG("shadow-test-8: mode=%s source=%s farScale=%.2f radialScale=%.2f mapSize=%d shared=%d (shadows remain enabled)",
+        g_shadowFarOn ? "EXPANDED" : "REDUCED", source,
+        g_shadowFarOn ? g_cfg.shadowFarScale : 1.0f, g_shadowFarOn ? g_cfg.shadowRadial : 0.0f,
+        g_cfg.shadowMapSize, g_cfg.shareShadows);
+    ShowToast(g_shadowFarOn ? "Shadows: EXPANDED range" : "Shadows: REDUCED range");
+    xr::Haptic(0, 0.65f, 0.18f);
+}
 typedef void (__cdecl *CascadeFit_t)(float*, float*, int, int, float*, float*, int, void*);
 static void __cdecl Hook_CascadeFit(float* a1, float* a2, int a3, int cam, float* fov, float* ranges, int a7, void* a8) {
+    // The shadow renderer supplies the sun vector in its caller frame.
+    const uint8_t* caller=(const uint8_t*)&a1+32;
+    if(!IsBadReadPtr(caller+0x3c,12)) {
+        V3 light;memcpy(&light,caller+0x3c,12);
+        const float length=Dot(light,light);
+        if(length>.81f && length<1.21f && fabsf(light.z)<.999f)
+            g_reloadSun=light*(light.z<0?-1.f:1.f);
+    }
     if (!g_reflWide || g_reflFov <= 0 || !cam) { ((CascadeFit_t)A(0x103AD0D0))(a1, a2, a3, cam, fov, ranges, a7, a8); return; }
     static int logged = 0;
     float r[4] = { 0, 0, 0, 0 }; float* useR = ranges;
@@ -2147,8 +2590,8 @@ static void __fastcall Hook_ShGather(void* self, void* edx, void* view, uint32_t
     double t0 = NowMs(); Hook_ShGatherImpl(self, edx, view, pass); g_pwShT[PwEye()][1] += NowMs() - t0;
 }
 static void __fastcall Hook_ShGatherImpl(void* self, void* edx, void* view, uint32_t pass) {
-    ID3D10Texture2D* t = ShPassDepth(self, pass);
     if (g_renderEye == 0) {
+        ID3D10Texture2D* t = ShPassDepth(self, pass);
         if (g_shLeftDone) { g_shLeftDone = false; g_shLeftN = 0; g_shAtlas = nullptr; }   // a new left eye: record afresh
         if (g_shLeftN < 64) { g_shLeftId[g_shLeftN] = pass; g_shLeftTex[g_shLeftN++] = t; }
     } else if (ShRightShares() && [&] { for (int i = 0; i < g_shLeftN; ++i) if (g_shLeftId[i] == pass && g_shLeftTex[i] == g_shAtlas) return true; return false; }()) {
@@ -2188,7 +2631,9 @@ static void __fastcall Hook_ShDrawImpl(void* self) {   // executes the shadow pa
 static void __fastcall Hook_PassExec(void* pass) {   // 0x1039D900: execute (clear + draw) and reset a render pass
     if (g_shInDraw) {
         bool kept = false; for (int i = 0; i < g_shKeptN; ++i) kept |= g_shKept[i] == (uint8_t*)pass;
-        void* o = *(void**)((uint8_t*)pass + 0x38);
+        // A pass recorded by the gather hook already has an authoritative
+        // sharing decision. Texture discovery cannot change that decision.
+        void* o = kept ? nullptr : *(void**)((uint8_t*)pass + 0x38);
         ID3D10Texture2D* t = o ? ShTex(o) : nullptr;
         if (kept || (t && t == g_shAtlas)) {   // a right-eye sun pass: nothing gathered; no clears, so it only resets
             uint8_t* p = (uint8_t*)pass;
@@ -2200,24 +2645,7 @@ static void __fastcall Hook_PassExec(void* pass) {   // 0x1039D900: execute (cle
     o_PassExec(pass);
 }
 // the casters' culling: skipped for the sun in the right eye (the caller's light at its [esp+2Ch], 7 args pushed)
-typedef void (__fastcall *CullSetup_t)(void* self, void* edx, uint32_t a, uint32_t b, uint32_t c, uint32_t d, uint32_t e, uint32_t f, uint32_t g);
-typedef void (__fastcall *CullRun_t)(void* self, void* edx, uint32_t a, uint32_t b);
-static double g_pwCull0 = 0;
-static void __fastcall ShCullSetup(void* self, void* edx, uint32_t a, uint32_t b, uint32_t c, uint32_t d, uint32_t e, uint32_t f, uint32_t g) {
-    g_pwCull0 = NowMs();
-    g_shSkipCull = false;
-    if (ShRightShares()) {
-        uint8_t* args = (uint8_t*)__builtin_frame_address(0) + 8;   // our first stack argument = the caller's esp
-        uint8_t* light = *(uint8_t**)(args + 0x1C + 0x2C);
-        if (light && Readable(light + 4, 4) && *(int*)(light + 4) == 0) { g_shSkipCull = true; InterlockedIncrement(&g_shCullSkipped); return; }
-    }
-    ((CullSetup_t)A(0x103766A0))(self, edx, a, b, c, d, e, f, g);
-}
-static void __fastcall ShCullRun(void* self, void* edx, uint32_t a, uint32_t b) {
-    if (g_shSkipCull) { g_shSkipCull = false; if (g_renderEye >= 0) g_pwShT[PwEye()][0] += NowMs() - g_pwCull0; return; }
-    ((CullRun_t)A(0x10375260))(self, edx, a, b);
-    if (g_renderEye >= 0) g_pwShT[PwEye()][0] += NowMs() - g_pwCull0;   // setup + traversal
-}
+#include "shadow_cull.inl"
 static void InstallShadowShare() {
     static const uint8_t proG[8] = { 0x83, 0xEC, 0x10, 0x53, 0x8B, 0x5C, 0x24, 0x1C };   // sub esp,10h; push ebx; mov ebx,[esp+1Ch]
     static const uint8_t pro[6] = { 0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF0 };                 // push ebp; mov ebp,esp; and esp,-16
@@ -2225,15 +2653,22 @@ static void InstallShadowShare() {
     bool a = PatchJmpN(A(0x103A9140), proG, 8, (void*)&Hook_ShGather, (void**)&o_ShGather);
     bool b = a && PatchJmpN(A(0x103A9950), pro, 6, (void*)&Hook_ShDraw, (void**)&o_ShDraw);
     bool x = b && PatchJmpN(A(0x1039D900), proX, 6, (void*)&Hook_PassExec, (void**)&o_PassExec);
-    bool c = x && PatchCall(0x103AEB82, 0x103766A0, (void*)&ShCullSetup, "shared shadow maps: caster culling setup");
+    o_ShCullSetup = (CullSetup_t)A(0x103766A0);
+    o_ShCullRun = (CullRun_t)A(0x10375260);
+    g_shNativeLightVerified = gameaddr::Verified();
+    bool c = x && o_ShCullSetup && o_ShCullRun && PatchCall(0x103AEB82, 0x103766A0, (void*)&ShCullSetup, "shared shadow maps: caster culling setup");
     bool d = c && PatchCall(0x103AEB93, 0x10375260, (void*)&ShCullRun, "shared shadow maps: caster culling run");
+    g_notebookShadowShareReady.store(d);
     LOG("shared sun shadows: hooks %d %d %d %d %d (%s)", a, b, x, c, d, g_cfg.shareShadows ? "on" : "off");
+    LOG("pala-124 shadow hotpath: native light lifetime verified=%d",g_shNativeLightVerified);
 }
 static void InstallReflFix() {
+    g_shadowFarOn = g_cfg.shadowExpanded != 0;
+    LOG("shadow coverage startup: %s (ShadowExpanded=%d)",g_shadowFarOn ? "EXPANDED" : "REDUCED",g_cfg.shadowExpanded);
     PatchCall(0x103A8B9D, 0x1039FEA0, (void*)&Hook_ReflCamCopy, "water reflection fix");      // call camera copy (water reflection)
     if (g_cfg.shadowFix) {
         PatchCall(0x103AE098, 0x1039FEA0, (void*)&Hook_ReflCamCopy, "shadow caster camera fix"); // call camera copy (sun shadows)
-        PatchCall(0x103AE5BC, 0x103AD0D0, (void*)&Hook_CascadeFit, "shadow cascade fix");        // call cascade fit
+        g_notebookShadowFitReady.store(PatchCall(0x103AE5BC, 0x103AD0D0, (void*)&Hook_CascadeFit, "shadow cascade fix"));        // call cascade fit
     }
     if (g_cfg.shadowMapSize > 0) {
         static const uint8_t pro[5] = { 0x83, 0xEC, 0x14, 0x53, 0x56 };   // sub esp,14h; push ebx; push esi
@@ -2241,17 +2676,53 @@ static void InstallReflFix() {
     }
 }
 static void InstallAmmoHook();
-// The game's bullet counter (HUD): CBulletCounter vtable slot 6, 0x1086A1F0 (thiscall, clip, pouch; ret 8) sets the
+// The game's bullet counter (HUD): CBulletCounter vtable slot 6, 0x1086A1F0 (thiscall, clip, pouch, mode; ret 12) sets the
 // "AmmoInClipText" / "AmmoInPouchText" numbers. Its values are drawn by the mod in the scope view.
-typedef void (__fastcall *SetAmmo_t)(void* self, void* edx, uint32_t clip, uint32_t pouch);
+typedef void (__fastcall *SetAmmo_t)(void* self, void* edx, uint32_t clip, uint32_t pouch, uint32_t mode);
 static SetAmmo_t o_SetAmmo = nullptr;
 static volatile LONG g_hudClip = -1, g_hudPouch = -1, g_hudAmmoSeq = 0;
-static void __fastcall Hook_SetAmmo(void* self, void* edx, uint32_t clip, uint32_t pouch) {
+static void __fastcall Hook_SetAmmo(void* self, void* edx, uint32_t clip, uint32_t pouch, uint32_t mode) {
     if (clip != (uint32_t)g_hudClip || pouch != (uint32_t)g_hudPouch) { g_hudClip = (LONG)clip; g_hudPouch = (LONG)pouch; InterlockedIncrement(&g_hudAmmoSeq); arms::NotifyClip((int)clip, (int)pouch); }
-    o_SetAmmo(self, edx, clip, pouch);
+    o_SetAmmo(self, edx, clip, pouch, mode);
+}
+// These methods update Magma before it queues the HUD draw list. Masking
+// already queued geometry in the D3D callback misses the first equip fade.
+namespace stock_ammo {
+using Visible=void (__fastcall*)(void*,void*,int);
+using Fade=void (__fastcall*)(void*,void*);
+static Visible visible=nullptr;
+static Fade fadeIn=nullptr,fadeOut=nullptr;
+static bool WristMode() {return g_cfg.enable && g_cfg.hideStatusHud && controls::Active();}
+static void __fastcall Show(void* counter,void* edx,int show) {
+    visible(counter,edx,WristMode()?0:show);
+}
+static void __fastcall In(void* counter,void* edx) {
+    fadeIn(counter,edx);
+    if(WristMode()) visible(counter,edx,0);
+}
+static void __fastcall Out(void* counter,void* edx) {
+    fadeOut(counter,edx);
+    if(WristMode()) visible(counter,edx,0);
+}
+static bool Install() {
+    if(!gameaddr::Verified())return false;
+    const bool gog=gameaddr::Detect()==gameaddr::GOG;
+    auto** table=reinterpret_cast<void**>(g_base+(gog?0xe2a0f0:0xeb2580));
+    const uintptr_t expected[]={g_base+(gog?0x85cd90:0x8698e0),g_base+(gog?0x85cef0:0x869a40),
+        g_base+(gog?0x85cfe0:0x869b30),A(0x1086A1F0)};
+    if(memcmp(table+3,expected,sizeof expected)!=0) return false;
+    DWORD old;
+    if(!VirtualProtect(table+3,3*sizeof(void*),PAGE_READWRITE,&old))return false;
+    visible=reinterpret_cast<Visible>(table[3]);
+    fadeIn=reinterpret_cast<Fade>(table[4]);fadeOut=reinterpret_cast<Fade>(table[5]);
+    table[3]=reinterpret_cast<void*>(&Show);table[4]=reinterpret_cast<void*>(&In);table[5]=reinterpret_cast<void*>(&Out);
+    DWORD ignored;VirtualProtect(table+3,3*sizeof(void*),old,&ignored);
+    return true;
+}
 }
 static void InstallAmmoHook() {
     static const uint8_t pro[5] = { 0x83, 0xEC, 0x08, 0x33, 0xC0 };   // sub esp,8; xor eax,eax
+    LOG("HUD: native ammo visibility and fades %d",stock_ammo::Install());
     LOG("bullet counter hook %d", PatchJmpN(A(0x1086A1F0), pro, 5, (void*)&Hook_SetAmmo, (void**)&o_SetAmmo));
 }
 // ---- HUD elements. The main HUD's setup (0x1080BB30, thiscall(hud, root), ret 4) hands us the root UI element.
@@ -2261,8 +2732,10 @@ static void InstallAmmoHook() {
 typedef void (__fastcall *HudSetup_t)(void* hud, void* edx, void* root);
 static HudSetup_t o_HudSetup = nullptr;
 static uint8_t* volatile g_hudRoot = nullptr; static uint8_t* volatile g_hudObj = nullptr;
+namespace damage_hud { static void ResetOwner(); }
 static void __fastcall Hook_HudSetup(void* hud, void* edx, void* root) {
     o_HudSetup(hud, edx, root);
+    damage_hud::ResetOwner();
     g_hudObj = (uint8_t*)hud; g_hudRoot = (uint8_t*)root; LOG("HUD %p root element %p page root %p", hud, root, *(void**)((uint8_t*)hud + 0x11C));
 }
 static uint32_t UiHash(const char* name) { typedef void (__cdecl *H_t)(uint32_t* out, const char* s); uint32_t h = 0; ((H_t)A(0x10AA7150))(&h, name); return h; }
@@ -2279,28 +2752,80 @@ static uint8_t* UiFind(uint8_t* e, uint32_t h, int depth) {
     for (uint8_t** c = b; c < en; ++c) if (uint8_t* r = UiFind(*c, h, depth + 1)) return r;
     return nullptr;
 }
-static volatile bool g_gameReticle = false; static volatile bool g_hudOk = false;
+// Mask only while the native UI draws. Restore exactly the visibility bits
+// observed at entry so a live toggle never forces a stale prompt/damage icon on.
+static uint8_t* g_hudElements[24]{};
+static uint8_t* g_hudElementRoot=nullptr;
+static uint8_t* g_hudMasked[56]{};
+static int g_hudMaskCount=0,g_hudMaskDepth=0;
+static uint8_t* g_hudCross=nullptr;
+static void HudVisibilityBegin(bool inEye) {
+    if(!g_notebookUiMaskReady.load()) return;
+    if(g_hudMaskDepth++) return;
+    g_hudMaskCount=0;
+    if(g_hudElementRoot!=g_hudRoot || !inEye || controls::MenuControls() || controls::LoadingControls()) return;
+    auto mask=[](uint8_t* e) {
+        if(e && !IsBadWritePtr(e+0x48,1) && (e[0x48]&1) && g_hudMaskCount<int(std::size(g_hudMasked))) {
+            g_hudMasked[g_hudMaskCount++]=e;e[0x48]&=~1;
+        }
+    };
+    for(int i=0;i<24;++i) {
+        if(i>=7?(g_cfg.hideHurt || g_cfg.hideStatusHud):(i<6 && g_cfg.hidePrompts)) mask(g_hudElements[i]);
+    }
+    if(g_cfg.reticleDot || g_liveAlignment) mask(g_hudCross);
+    auto* hud=g_hudObj;
+    if(!gameaddr::Verified() || !hud || IsBadReadPtr(hud,0x2B4)) return;
+    auto widget=[&](unsigned offset){return *reinterpret_cast<uint8_t**>(hud+offset);};
+    if(g_cfg.hidePrompts) {
+        // Only the interaction icons. Keep the shared text and tutorial pages.
+        for(unsigned offset:{0x140,0x144,0x148,0x14C,0x150}) mask(widget(offset));
+    }
+    if(g_cfg.hideHurt || g_cfg.hideStatusHud) mask(widget(0x210));
+    if(!g_cfg.hideStatusHud) return;
+    // Live native bindings for grenade groups, health, infamy and the diamond
+    // balance. Leave objectives, reload warnings, phone, pills and awards live.
+    for(unsigned offset:{0x124,0x128,0x134,0x160,0x164,0x1F0}) mask(widget(offset));
+    auto** syrettes=*reinterpret_cast<uint8_t***>(hud+0x2AC);
+    const unsigned count=*reinterpret_cast<const unsigned*>(hud+0x2B0);
+    if(syrettes && count<=8 && !IsBadReadPtr(syrettes,count*sizeof(void*)))
+        for(unsigned i=0;i<count;++i) mask(syrettes[i]);
+    const auto setAmmo=A(0x1086A1F0);
+    for(unsigned offset:{0x154,0x158}) {
+        const auto* counter=widget(offset);
+        if(!setAmmo || !counter || IsBadReadPtr(counter,0x34)) continue;
+        auto* const* table=*reinterpret_cast<void* const* const*>(counter);
+        if(!table || IsBadReadPtr(table,7*sizeof(void*)) || reinterpret_cast<uintptr_t>(table[6])!=setAmmo)
+            continue;
+        for(unsigned part:{0x4,0x24,0x28,0x2C,0x30})
+            mask(*reinterpret_cast<uint8_t* const*>(counter+part));
+    }
+}
+static void HudVisibilityEnd() {
+    if(!g_notebookUiMaskReady.load() || !g_hudMaskDepth || --g_hudMaskDepth) return;
+    if(g_hudElementRoot==g_hudRoot)
+        for(int i=0;i<g_hudMaskCount;++i) if(!IsBadReadPtr(g_hudMasked[i],0x4c)) g_hudMasked[i][0x48]|=1;
+    g_hudMaskCount=0;
+}
 static void HudTick() {   // every frame
-    static uint8_t* root = nullptr; static uint8_t* hide[24] = {}; static int nHide = 0; static uint8_t* cross = nullptr;
+    static uint8_t* root = nullptr; static int nHide = 0; static uint8_t* cross = nullptr;
     static double nextScan = 0; static int scans = 0; static bool found[24] = {};
     static const char* names[] = { "InteractionSwitchGroup", "CurrentInteractionIcon", "TargetInteractionIcon", "CurrentInteractionIconFade", "TargetInteractionIconFade",
                                    "interact", "hudprompt", "Hit_Borders", "HitIndicator_0", "HitIndicator_1", "HitIndicator_2", "HitIndicator_3",
                                    "HitIndicator_4", "HitIndicator_5", "HitIndicator_6", "HitIndicator_7" };
     const int nNames = (int)(sizeof names / sizeof names[0]);
     uint8_t* r = g_hudRoot; uint8_t* hud = g_hudObj;
-    if (!r || !hud) { g_hudOk = false; return; }
-    if (r != root) { root = r; nHide = 0; cross = nullptr; nextScan = 0; scans = 0; memset(found, 0, sizeof found); }
+    if (!r || !hud) return;
+    if (r != root) { root = r; nHide = 0; cross = nullptr; nextScan = 0; scans = 0; memset(found, 0, sizeof found); memset(g_hudElements,0,sizeof g_hudElements); g_hudCross=nullptr; g_hudElementRoot=r; }
     double now = NowMs();
     if (now >= nextScan && scans < 30) {   // elements can be added after the HUD setup: look again for a while
         ++scans; nextScan = now + 2000.0;
         for (int i = 0; i < nNames; ++i) {
             if (found[i]) continue;
-            bool hurt = i >= 7;
-            if (hurt ? !g_cfg.hideHurt : !g_cfg.hidePrompts) continue;
             uint8_t* e = UiFind(root, UiHash(names[i]), 0);
-            if (e && nHide < 24) { hide[nHide++] = e; found[i] = true; LOG("HUD: hiding %s (%p)", names[i], (void*)e); }
+            if (e && nHide < 24) { g_hudElements[i] = e; ++nHide; found[i] = true; LOG("HUD: cached %s (%p)", names[i], (void*)e); }
         }
         if (!cross) cross = UiFind(root, UiHash("a_crosshair"), 0);
+        g_hudCross=cross;
         if (scans == 1 || scans == 30) LOG("HUD: scan %d: %d elements hidden, reticle group %p", scans, nHide, (void*)cross);
         if (scans == 15) {   // the element tree (name hashes), to find what to hide
             struct D { static void Dump(uint8_t* e, int depth, int& cnt) {
@@ -2313,7 +2838,6 @@ static void HudTick() {   // every frame
             int cnt = 0; D::Dump(root, 0, cnt);
         }
     }
-    for (int i = 0; i < nHide; ++i) if (!IsBadReadPtr(hide[i], 0x4C)) hide[i][0x48] &= ~1;
     if (g_cfg.uiBoxProbe2) {   // v234 test 21: dump the prompt / ammo elements (to find their position fields), when found and when shown
         static const char* dn[] = { "hudprompt", "interact", "InteractionSwitchGroup", "CurrentInteractionIcon", "TargetInteractionIcon",
                                     "CurrentInteractionIconFade", "TargetInteractionIconFade", "GrenadeGroup", "AmmoCount", "ReloadPrompt", "GrenadeCountGroup" };
@@ -2341,8 +2865,7 @@ static void HudTick() {   // every frame
     // the HUD's reticle update (0x1080AF10) keeps the current weapon's reticle at +0x188 (0 = this weapon has none)
     bool req = !IsBadReadPtr(hud + 0x188, 4) && *(uint32_t*)(hud + 0x188) != 0;
     static bool lastReq = false; if (req != lastReq) { lastReq = req; LOG("HUD: game reticle %s", req ? "on" : "off"); }
-    if (cross && !IsBadReadPtr(cross, 0x4C) && g_cfg.reticleDot) cross[0x48] &= ~1;   // the dot replaces every game reticle
-    g_gameReticle = req; g_reticleOnUi = req; g_hudOk = true;
+    g_reticleOnUi = req;
     {   // the current weapon's type for the saved weapon holds: the reticle element's name id
         uint32_t v = req ? *(uint32_t*)(hud + 0x188) : 0, key = 0;
         if (v && !IsBadReadPtr((void*)(uintptr_t)v, 0x0C)) key = *(uint32_t*)((uint8_t*)(uintptr_t)v + 8); else key = v;
@@ -2355,7 +2878,58 @@ static void HudTick() {   // every frame
       if (UiChildren(root, b, en) && en - b <= 64) { for (int i = 0; i < en - b; ++i) { uint8_t* e = b[i]; if (!e || IsBadReadPtr(e, 0x4C)) continue;
           uint8_t v = e[0x48] & 1; if (init && v != lastVis[i]) LOG("HUD page %08x %s", *(uint32_t*)(e + 8), v ? "shown" : "hidden"); lastVis[i] = v; } init = true; } }
 }
+// The retail HUD animates one parent movie for the health bar and syringes.
+// Its child bindings have different names in the shipped movie. Apply the
+// preference to the parent immediately after the native HUD updates its fades.
+#include "hud_damage.inl"
+namespace stock_health {
+using Tick=void (__fastcall*)(uint8_t*,void*,float);
+static Tick tick=nullptr;
+static uint8_t* hiddenOwner=nullptr;
+static uint8_t* hiddenMovie=nullptr;
+
+static uint8_t* HealthMovie(uint8_t* groups) {
+    auto* entries=*reinterpret_cast<uint8_t**>(groups);
+    const auto count=*reinterpret_cast<uint32_t*>(groups+4);
+    for(uint32_t i=0;entries && i<count;++i) {
+        auto* entry=entries+0x60*i;
+        if(*reinterpret_cast<uint32_t*>(entry+4)==fc2vr::dunia::Crc("healthbar"))
+            return *reinterpret_cast<uint8_t**>(entry+0x0c);
+    }
+    return nullptr;
+}
+static void __fastcall Update(uint8_t* groups,void* edx,float dt) {
+    auto* hud=g_hudObj;
+    const bool hide=hud && groups==hud+0x244 && g_cfg.enable && g_cfg.hideStatusHud
+        && controls::Active() && !controls::MenuControls() && !controls::LoadingControls();
+    const bool restore=hiddenMovie && groups==hiddenOwner;
+    auto* movie=(hide || restore)?HealthMovie(groups):nullptr;
+    // Restore just the flag we suppressed for this same live owner. The native
+    // update observes its true previous state, including either end of a fade.
+    if(restore) {
+        if(movie==hiddenMovie) movie[0x48]|=1;
+        hiddenMovie=nullptr;
+        hiddenOwner=nullptr;
+    }
+    tick(groups,edx,dt);
+    if(hud && groups==hud+0x244) damage_hud::ObserveHealth(hud,hide && !g_cfg.hideHurt);
+    if(hide && movie && (movie[0x48]&1)) {
+        movie[0x48]&=~1;
+        hiddenMovie=movie;
+        hiddenOwner=groups;
+        if(g_diagLog) {
+            static unsigned reports=0;
+            if(reports++<2) DLOG("HUD: suppressed native health group after fade");
+        }
+    }
+}
+}
 static void InstallHudHook() {
+    LOG("HUD: native headset damage feedback %d",damage_hud::Install());
+    if(gameaddr::Verified()) {
+        stock_health::tick=reinterpret_cast<stock_health::Tick>(A(0x1086B0B0));
+        PatchCall(0x1080DF9B,0x1086B0B0,reinterpret_cast<void*>(&stock_health::Update),"HUD health fade");
+    }
     static const uint8_t pro[5] = { 0x83, 0xEC, 0x7C, 0x53, 0x55 };   // sub esp,7Ch; push ebx; push ebp
     LOG("HUD setup hook %d", PatchJmpN(A(0x1080BB30), pro, 5, (void*)&Hook_HudSetup, (void**)&o_HudSetup));
 }
@@ -2370,6 +2944,7 @@ static void InstallNpcFix() {
         } else LOG("NPC fix: unexpected bytes at 0x10493CB2, not applied");
     }
     if (g_cfg.npcFixThreads) {
+        g_sceneSchedulerReturn=VerifySceneSchedulerReturn();
         static const uint8_t pro[5] = { 0x83, 0xEC, 0x24, 0x53, 0x56 };   // sub esp,24h; push ebx; push esi
         bool ok = PatchJmpN(A(0x102B3E80), pro, 5, (void*)&Hook_IdealThreads, (void**)&o_IdealThreads);
         LOG("NPC fix: thread-count hook %d", ok);
@@ -2398,15 +2973,17 @@ static LodField g_lod[] = {
 };
 bool g_lodOn = false; static volatile double g_macheteCalAt = 0; static XrPosef g_menuPoseX{};   // set from LodBoost at startup
 static void ShowToast(const char* t);
+#include "binocular_occlusion.inl"
 static void ApplyLod(void* self) {
     KeepShadowSize();
     { static bool prev = false; bool k = (DevKey(VK_F2) & 0x8000) != 0; bool sh = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0, ct = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
       if (k && !prev && (sh || ct)) {   // Shift+F2 / Ctrl+F2: sharp-shadow reach up / down (live; ini ShadowRadialScale)
           g_cfg.shadowRadial += sh ? 0.5f : -0.5f; if (g_cfg.shadowRadial < 1.0f) g_cfg.shadowRadial = 1.0f; if (g_cfg.shadowRadial > 10.0f) g_cfg.shadowRadial = 10.0f;
           { float farR = 240.0f * g_cfg.shadowFarScale, medR = 60.0f * g_cfg.shadowRadial; if (medR > farR * 0.8f) { g_cfg.shadowFarScale = medR / 0.8f / 240.0f; if (g_cfg.shadowFarScale > 5.0f) g_cfg.shadowFarScale = 5.0f; } }
+          ObserveNotebookSetting(notebook::Id::ShadowReach,g_cfg.shadowRadial);
           LOG("sun shadows: radial x%.1f -> sharp shadows reach %.0f m, medium %.0f m", g_cfg.shadowRadial, 20.0f * g_cfg.shadowRadial, 60.0f * g_cfg.shadowRadial);
           prev = k; } else
-      if (k && !prev) { g_shadowFarOn = !g_shadowFarOn; LOG("sun shadows: VR cascade fix (far x%.2f, radial x%.2f) %s", g_cfg.shadowFarScale, g_cfg.shadowRadial, g_shadowFarOn ? "on" : "off"); } prev = k; }
+      if (k && !prev) { ToggleShadowCoverage("F2"); } prev = k; }
     {   // occlusion culling tested from the flat culling camera: anti-portals (occluder volumes inside rocks / hills) and
         // the visibility tests (occlusion queries) can hide what the eyes do see. CRenderConfig (*0x11609560) +0x70
         // DisableAntiPortals, +0x84 DisableVisibilityTest (ini DisableAntiPortals / DisableVisibilityTest).
@@ -2417,12 +2994,23 @@ static void ApplyLod(void* self) {
             if (p && !prevP) { static int n = 0; ++n; LOG("===== MARK %d (Pause key) =====", n); char t[48]; snprintf(t, sizeof t, "Log mark %d", n); ShowToast(t); }
             prevP = p;
         }
-        uint8_t* rc = *(uint8_t**)A(0x11609560);
-        if (rc && !IsBadWritePtr(rc + 0x70, 0x18)) {
-            static int last = -1; uint8_t a = g_noAntiPortals ? 1 : 0, v = g_noVisTest ? 1 : 0;
-            if (rc[0x70] != a) rc[0x70] = a;
-            if (rc[0x84] != v) rc[0x84] = v;
-            if (last != a * 2 + v) { last = a * 2 + v; LOG("render config %p: DisableAntiPortals = %d, DisableVisibilityTest = %d", (void*)rc, a, v); }
+        if (gameaddr::Verified()) {
+            namespace vis=fc2vr::render_visibility;
+            const auto layout=gameaddr::Detect()==gameaddr::GOG ? vis::Gog : vis::Steam;
+            const uintptr_t address=A(0x11609560);
+            auto* defaults=address ? *reinterpret_cast<uint8_t**>(address) : nullptr;
+            const uint32_t anti=g_noAntiPortals!=0, visibility=g_noVisTest!=0;
+            // Dunia copies the template at construction and again on preset
+            // refresh. Existing cullers read the renderer-owned copy.
+            auto* live=self ? *reinterpret_cast<uint8_t**>(static_cast<uint8_t*>(self)+0x2c) : nullptr;
+            if (vis::Matches(defaults,g_base,layout)) vis::Apply(defaults,anti,visibility);
+            if (live!=defaults && vis::Matches(live,g_base,layout)) vis::Apply(live,anti,visibility);
+            static uint8_t* lastLive=nullptr;
+            if (live!=lastLive) {
+                lastLive=live;
+                LOG("render config %p: DisableAntiPortals = %u, DisableVisibilityTest = %u (template %p, live type verified=%d)",
+                    live,anti,visibility,defaults,int(vis::Matches(live,g_base,layout)));
+            }
         }
     }
     if (g_lodLevel < 0) { g_lodLevel = g_lodLevelIni; if (g_lodLevel < 1.0f) g_lodLevel = 1.0f; if (g_lodLevel > 8.0f) g_lodLevel = 8.0f; }
@@ -2491,13 +3079,14 @@ static bool g_xrFailed = false;
 static bool g_eyesThisFrame = false;
 static bool g_vpThisPresent = false;
 static int g_fovMode = 2;   // 0 = headset's own frustums, 1 = symmetric, 2 = symmetric + hidden overscan border (F3 cycles)
-static bool g_vpEyes = false, g_screenFrame = false; static xr::FrameViews g_screenFv;
+static bool g_vpEyes = false, g_screenFrame = false, g_screenNativeLoading = false; static xr::FrameViews g_screenFv;
 // Frame-path recorder: one letter per presented frame, logged as runs when the pattern changes.
 // E = stereo eyes, Z = scope screen, Q = flat screen inside a VP frame, S = flat screen (menu/loading), x = backbuffer
 // size mismatch (nothing submitted), - = no backbuffer.
 static char g_pathLast = 0; static int g_pathRun = 0; static char g_pathLine[256]; static int g_pathLen = 0; static DWORD g_pathT = 0;
 static void PathFlush() { if (g_pathLen) { LogWrite("frames: %.*s", g_pathLen, g_pathLine); g_pathLen = 0; } }
 static void PathNote(char c) {
+    if (!g_log) return;
     if (g_pathLen && GetTickCount() - g_pathT > 1000) { g_pathT = GetTickCount(); if (g_pathLast) g_pathLen += snprintf(g_pathLine + g_pathLen, sizeof g_pathLine - g_pathLen, "(%c%d...) ", g_pathLast, g_pathRun); PathFlush(); }
     if (c == g_pathLast) { ++g_pathRun; return; }
     if (g_pathLast) { g_pathLen += snprintf(g_pathLine + g_pathLen, sizeof g_pathLine - g_pathLen, "%c%d ", g_pathLast, g_pathRun); }
@@ -2509,6 +3098,18 @@ static void PathNote(char c) {
 // Scope / binocular mode: while the game zooms (camera FOV well below its normal value) the frame is rendered flat,
 // as the game does, and shown as a single screen in front of the player with black around it (as CrysisVR does).
 static bool g_scopeOn = false, g_scopeFrame = false; static volatile bool g_twoHandGrip = false;
+static fc2vr::presentation::ScopeRelease g_scopeRelease;
+static void ObserveLoadingReference(bool loading) {
+    if(!loading)return;
+    arms::SetLoadingTransition(true);
+    if(!g_loadingReference.Observe(NowMs()))return;
+    g_ref.valid=false;g_scopeOn=false;g_twoHandGrip=false;g_scopeRelease.Reset();
+    arms::SubmitFrame({});controls::SetLeftGripClaimed(false);
+    controls::SetBodyForward(0,-1,false,false);
+    g_rsEpoch=arms::ResetRoomScale();g_rsApplied={};
+    for(auto& pending:g_rsPending)pending={};g_rsPendingCount=0;
+    LOG("tracking-162: loading invalidated world poses and room-scale reference");
+}
 static float g_fovBase = 0.0f;
 static XrPosef g_scopePose{};
 static xr::FrameViews g_scopeFv;
@@ -2532,10 +3133,17 @@ static ID3D10Texture2D* AcquireBackbuffer(D3D10_TEXTURE2D_DESC* desc = nullptr) 
 
 
 // ---- off-screen eye targets (headset resolution, independent of the desktop backbuffer)
+static bool HideDesktopMirror() {
+    return desktop_mirror::Hidden(g_cfg.desktopMirror != 0, g_cfg.enable,
+                                 xr::Ready(), xr::SessionRunning());
+}
+
 static void* g_eyeRT = nullptr;              // engine colour target object
 static void* g_eyeDepth = nullptr;           // engine depth target object
 static ID3D10Texture2D* g_eyeDepthTex = nullptr;   // its D3D10 texture (DLSS reads depth from it)
 static ID3D10Texture2D* g_eyeLinTex = nullptr;     // the engine's linear depth target (metres), found by the census
+#include "reload_round_draw.inl"
+#include "wrist_ammo.inl"
 static int g_eyePos[2] = { 0, 0 };
 
 static bool Readable(const void* p, size_t n) {
@@ -2638,7 +3246,7 @@ static bool EnsureXr() {
             if (engDev && *(void**)engDev != *(void**)g_dev10) HookDrawTable(*(void***)engDev, "engine");
             InstallInlineDrawHooks();
         }
-        if (g_cfg.profile) { perf::GpuInit(g_dev10); perf::StartSampler(GetCurrentThreadId()); }
+        if (g_cfg.profile) { perf::GpuInit(g_dev10); if (g_cfg.profile==1) perf::StartSampler(GetCurrentThreadId()); }
     }
     static DWORD nextTry = 0;
     if (GetTickCount() < nextTry) return false;
@@ -2701,17 +3309,18 @@ static void Hotkeys(const XrPosef* head) {
     if (t && !prevT) { g_stereoOn = !g_stereoOn; LOG("stereo %s", g_stereoOn ? "on" : "off"); }
     { static bool prevF4 = false; bool f4 = (DevKey(VK_F4) & 0x8000) != 0 && !(GetAsyncKeyState(VK_MENU) & 0x8000);   // v231: 3 s motion trace
       bool sh = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
-      if (f4 && !prevF4 && sh && !(GetAsyncKeyState(VK_CONTROL) & 0x8000)) { g_framePacing = !g_framePacing; g_paceDebt = 0; LOG("frame pacing %d (Shift+F4)", g_framePacing); ShowToast(g_framePacing ? "Frame pacing: ON" : "Frame pacing: OFF"); }
+      if (f4 && !prevF4 && sh && !(GetAsyncKeyState(VK_CONTROL) & 0x8000)) { g_framePacing = !g_framePacing; g_paceClock = {}; LOG("frame pacing %d (Shift+F4)", g_framePacing); ShowToast(g_framePacing ? "Frame pacing: ON" : "Frame pacing: OFF"); }
       if (f4 && !prevF4 && (GetAsyncKeyState(VK_CONTROL) & 0x8000)) cbcap::Arm(sh); else
       if (f4 && !prevF4 && !sh && !(GetAsyncKeyState(VK_CONTROL) & 0x8000)) { bool on = arms::ClavFix(true); LOG("shoulder fix %d (F4)", on); ShowToast(on ? "Shoulder fix: ON" : "Shoulder fix: OFF (old arms)"); }
 
       prevF4 = f4; }
-    { static bool p7 = false; static float keep = 0.2f; bool k7 = (DevKey(VK_F7) & 0x8000) && (GetAsyncKeyState(VK_CONTROL) & 0x8000); if (k7 && !p7) {   // cycle: seat (drawn update) -> seat (latest update) -> off
-        if (g_cfg.vehicleViewSmooth > 0 && g_cfg.vehicleViewPrev) g_cfg.vehicleViewPrev = 0;
+    { static bool p7 = false; static float keep = 0.2f; bool k7 = (DevKey(VK_F7) & 0x8000) && (GetAsyncKeyState(VK_CONTROL) & 0x8000); if (k7 && !p7) {   // matched scene -> previous -> latest -> off
+        if (g_cfg.vehicleViewSmooth > 0 && g_cfg.vehicleViewMatchNative) { g_cfg.vehicleViewMatchNative=0; g_cfg.vehicleViewPrev=1; }
+        else if (g_cfg.vehicleViewSmooth > 0 && g_cfg.vehicleViewPrev) g_cfg.vehicleViewPrev = 0;
         else if (g_cfg.vehicleViewSmooth > 0) { keep = g_cfg.vehicleViewSmooth; g_cfg.vehicleViewSmooth = 0; }
-        else { g_cfg.vehicleViewSmooth = keep; g_cfg.vehicleViewPrev = 1; }
-        LOG("vehicle view smoothing %.2f previous %d (Ctrl+F7)", g_cfg.vehicleViewSmooth, g_cfg.vehicleViewPrev);
-        ShowToast(g_cfg.vehicleViewSmooth <= 0 ? "Vehicle view: 3 OFF (head bone)" : g_cfg.vehicleViewPrev ? "Vehicle view: 1 seat, drawn update" : "Vehicle view: 2 seat, latest update"); } p7 = k7; }
+        else { g_cfg.vehicleViewSmooth = keep; g_cfg.vehicleViewPrev = 1; g_cfg.vehicleViewMatchNative=1; }
+        LOG("vehicle view smoothing %.2f match %d previous %d (Ctrl+F7)", g_cfg.vehicleViewSmooth,g_cfg.vehicleViewMatchNative,g_cfg.vehicleViewPrev);
+        ShowToast(g_cfg.vehicleViewSmooth <= 0 ? "Vehicle view: OFF (head bone)" : g_cfg.vehicleViewMatchNative ? "Vehicle view: matched scene" : g_cfg.vehicleViewPrev ? "Vehicle view: previous update" : "Vehicle view: latest update"); } p7 = k7; }
     {   // v234 test 54: Ctrl+F11 switches the end-of-frame handover (GPU / render thread waits) for a before/after measurement
         static bool p = false; bool k = (DevKey(VK_F11) & 0x8000) && (GetAsyncKeyState(VK_CONTROL) & 0x8000);   // 1.0.4: dev key
         if (k && !p) { bool on = !xr::GpuHandover(); xr::SetGpuHandover(on); ShowToast(!xr::GpuHandoverAvailable() ? "Frame handover: GPU mode unavailable (see log)" : xr::GpuHandover() ? "Frame handover: GPU (new)" : "Frame handover: CPU waits (old)"); }
@@ -2729,7 +3338,7 @@ static void Hotkeys(const XrPosef* head) {
     { static bool prevF10 = false; bool f10 = (DevKey(VK_F10) & 0x8000) != 0; if (f10 && !prevF10) g_traceLeft = 4; prevF10 = f10; }
     { static bool prevF3 = false; bool f3 = (DevKey(VK_F3) & 0x8000) != 0; if (f3 && !prevF3) { g_fovMode = (g_fovMode + 1) % 3; static const char* nm[3] = { "headset frustums", "symmetric", "symmetric + overscan" }; LOG("eye frustum mode %d: %s", g_fovMode, nm[g_fovMode]); } prevF3 = f3; }
     { static bool prevF5 = false; bool f5 = (DevKey(VK_F5) & 0x8000) != 0; if (f5 && !prevF5) { g_cfg.uiScope = (g_cfg.uiScope + 1) % 4; LOG("UI scope %d", g_cfg.uiScope); } prevF5 = f5; }
-    { static bool prevF6 = false; bool f6 = (DevKey(VK_F6) & 0x8000) != 0; if (f6 && !prevF6 && !(GetAsyncKeyState(VK_CONTROL) & 0x8000)) { g_cullMode = (g_cullMode + 1) % 4; static const char* cn[4] = { "wide VR camera", "wide planes + flat FOV/projection, wide water reflection (default)", "game's own camera", "wide planes/projection + flat FOV (water-safe)" }; LOG("cull mode %d: %s", g_cullMode, cn[g_cullMode]); } prevF6 = f6; }
+    { static bool prevF6 = false; bool f6 = (DevKey(VK_F6) & 0x8000) != 0; if (f6 && !prevF6 && !(GetAsyncKeyState(VK_CONTROL) & 0x8000)) { g_cullMode = (g_cullMode + 1) % 4; static const char* cn[4] = { "wide VR camera", "wide planes + flat FOV/projection, wide water reflection (default)", "game's own camera", "wide planes/projection + flat FOV (water-safe)" }; LOG("cull mode %d: %s", g_cullMode, cn[g_cullMode]);ObserveNotebookSetting(notebook::Id::CullMode,float(g_cullMode)); } prevF6 = f6; }
     { static bool prevF7 = false; bool f7 = (DevKey(VK_F7) & 0x8000) != 0; if (f7 && !prevF7) dlssfc2::ArmCapture(); if (f7 && !prevF7 && g_capState == 0) { g_capState = 1; LOG("capture armed"); } prevF7 = f7; }
     // test cheats (temporary): the game's own GodMode / UnlimitedAmmo switches in its game config
     // ([0x10FDECC4] = CGameConfig, DefaultGameConfig.xml: +0x94 GodMode, +0x98 UnlimitedAmmo; read by the game as dwords)
@@ -2811,16 +3420,12 @@ static void __fastcall Hook_Render2DView(void* self, void* edx, uint32_t a1, uin
 // patches bracket that tail: in eye 0 the UI is redirected into an eye-sized transparent HUD texture, in eye 1 it
 // is discarded (no render target bound). The HUD is then shown as a quad along the gun's aim direction.
 static int g_uiEye = -1;                          // eye being dispatched (-1 = not an eye pass)
-static ID3D10RenderTargetView* g_uiSavedRTV = nullptr; static ID3D10DepthStencilView* g_uiSavedDSV = nullptr;
-static bool g_uiRedirected = false;
 static bool g_uiActive = false;
 static bool g_hudFresh = false;
 static DXGI_FORMAT TypelessFamily10(DXGI_FORMAT f) {
     switch (f) { case DXGI_FORMAT_R8G8B8A8_UNORM: case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB: case DXGI_FORMAT_R8G8B8A8_TYPELESS: return DXGI_FORMAT_R8G8B8A8_TYPELESS;
     case DXGI_FORMAT_B8G8R8A8_UNORM: case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB: case DXGI_FORMAT_B8G8R8A8_TYPELESS: return DXGI_FORMAT_B8G8R8A8_TYPELESS; default: return f; }
 }
-static ID3D10Texture2D* g_uiScene = nullptr;      // the scene texture the UI composite draws as its background
-static ID3D10RenderTargetView* g_uiSceneRTV = nullptr;
 // Find the finished-scene texture: the eye-sized shader resource bound to the pixel shader stage when the UI
 // starts, or failing that the currently bound eye-sized render target that is not the eye target.
 // The game renders with MSAA: when the UI starts, the bound target is the multisampled scene buffer. The UI is
@@ -2986,6 +3591,7 @@ static void ScopeAmmoKey(ID3D10Texture2D* frame, const D3D10_BOX& box) {
     g_dev10->CopySubresourceRegion(g_scopeComp, 0, box.left, box.top, 0, g_akOut, 0, nullptr);
 }
 extern "C" void __cdecl OnUiBegin() {
+    HudVisibilityBegin(g_uiEye>=0);
     if (g_capState == 2) TraceMark("UI tail begin (after 2DPostFx)");
     if (g_scopeBBres && ScopeUiBegin()) return;   // scope view: the UI stays in the flat frame; the scene without it is kept
     if (g_cfg.uiMode == 2 && g_uiEye >= 0 && g_dev10 && g_uiLayerRTV && t_OMSetRT) {
@@ -2995,7 +3601,7 @@ extern "C" void __cdecl OnUiBegin() {
         if (rtv) { ID3D10Resource* r = nullptr; rtv->GetResource(&r); isEye = r && ((void*)r == (void*)g_eyeTex || ScopeUiTarget(r)); if (r) r->Release(); rtv->Release(); }
         if (dsv) dsv->Release();
         g_uiShift = true; g_uiOnEye = isEye; g_uiRedirect = false; g_uiCurEye = g_uiEye; g_uiDrawOrd = 0;
-        if (g_uiEye == g_uiPrimary) { const float z[4] = { 0, 0, 0, 0 }; g_dev10->ClearRenderTargetView(g_uiLayerRTV, z); if (g_uiRetRTV) g_dev10->ClearRenderTargetView(g_uiRetRTV, z); g_uiRetFresh = false; }
+        if (g_uiEye == g_uiPrimary) { const float z[4] = { 0, 0, 0, 0 }; g_dev10->ClearRenderTargetView(g_uiLayerRTV, z); if (g_uiRetRTV) g_dev10->ClearRenderTargetView(g_uiRetRTV, z); g_uiRetFresh = false;g_loadingPresentation.BeginUiPass(); }
         g_uiBoundLayer = nullptr; g_blendSetFixed = nullptr;
         InterlockedIncrement(&g_uiBegins);
         return;
@@ -3055,6 +3661,7 @@ extern "C" void __cdecl OnUiBegin() {
     g_uiActive = true;
 }
 extern "C" void __cdecl OnUiEnd() {
+    HudVisibilityEnd();
     if (g_capState == 2) TraceMark("UI tail end (before 0x1037F860)");
     if (g_uiShift && g_cfg.uiMode == 2) {
         if (g_pIconRestore || g_pIconMeasure == 1) PromptIconAfter();
@@ -3127,6 +3734,7 @@ static void InstallUiPatches() {
     static const uint8_t b[8] = { 0x8B, 0x4E, 0x38, 0xE8, 0x00, 0x00, 0x00, 0x00 };     // mov ecx,[esi+38h]; call 1037F860 (displacement set in the stub)
     bool ok1 = PatchMidCall(A(0x10356B5B), a, 8, (void(*)())&OnUiBegin, a, 8, 0, 0);
     bool ok2 = PatchMidCall(A(0x10356BAE), b, 8, (void(*)())&OnUiEnd, b, 8, A(0x1037F860), 3);
+    g_notebookUiMaskReady.store(ok1 && ok2);
     LOG("UI layer patches: begin=%d end=%d", ok1, ok2);
 }
 // Quaternion from an orthonormal basis (columns x, y, z).
@@ -3209,7 +3817,41 @@ static void DrawWeaponAmmo(int clip, int pouch) {
         int cr = r * a / 255, cg = g * a / 255, cb = b * a / 255;
         out[i] = ((uint32_t)aa << 24) | ((uint32_t)cb << 16) | ((uint32_t)cg << 8) | (uint32_t)cr;
     }
-    xr::SetWeaponAmmoImage(out);
+    wrist_ammo::firearm.Update(out);
+}
+static wrist_ammo::Panel WristAmmoPanel(const PoseFrame& frame) {
+    if (g_cfg.hideStatusHud && g_cfg.ammoPanel && arms::WeaponVisibleForHud() && controls::Active() && !controls::MacheteSelected() && !controls::MapOpen()
+        && !controls::MountedWeapon() && !controls::MenuControls() && g_hudClip >= 0) {
+        const xr::HandState& rh = xr::Hand(1);
+        float so[3], sd[3], su[3];
+        if (rh.gripValid && rh.poseAuthority) {
+            V3 fw=QRot(rh.grip.orientation,{0,0,-1}),up=QRot(rh.grip.orientation,{0,1,0});
+            // In a cease-fire area and during a draw the gun may have no current sight ray.
+            if (arms::SightFrame(so, sd, su)) {
+                fw=frame.LocalDirection({sd[0],sd[1],sd[2]});
+                up=frame.LocalDirection({su[0],su[1],su[2]});
+            }
+            fw = Norm(fw); up = Norm(up - fw * Dot(up, fw));
+            V3 rt = Norm(Cross(fw, up));
+            static LONG drawn = -1; if (drawn != g_hudAmmoSeq) { drawn = g_hudAmmoSeq; DrawWeaponAmmo(g_hudClip, g_hudPouch); }
+            // secondary weapons (hip slot, or held one-handed) sit closer to the hand: their own gap
+            // (decided once per weapon drawn, so a rifle's support hand leaving the gun for a moment can't move it)
+            static void* latchW = nullptr; static bool latchSecond = false; static double latchAt = 0;
+            void* cw = arms::CurrentWeapon();
+            if (cw != latchW) { latchW = cw; latchAt = NowMs(); latchSecond = controls::SecondarySelected(); }
+            else if (NowMs() - latchAt < 2000.0) { float fgx[3]; bool oneH = false; if (arms::Foregrip(cw,fgx,oneH) && oneH && NowMs() - latchAt > 1000.0) latchSecond = true; }   // held one-handed once the draw animation settled
+            const bool second = latchSecond;
+            V3 p = ToV3(rh.grip.position) + rt * (second ? g_cfg.ammoPanelRight2 : g_cfg.ammoPanelRight) + up * g_cfg.ammoPanelUp + fw * g_cfg.ammoPanelFwd;
+            const float yw = g_cfg.ammoPanelYaw * 0.0174533f, tl = g_cfg.ammoPanelTilt * 0.0174533f;
+            V3 back = fw * -1.0f;
+            V3 zq = Norm(back * cosf(yw) - rt * sinf(yw));           // the panel's face: back toward you, turned inward
+            zq = Norm(zq * cosf(tl) + up * sinf(tl));                 // and tilted up
+            V3 xq = Norm(Cross(up, zq)), yq = Cross(zq, xq);
+            return {frame.WorldPosition(p),frame.WorldDirection(xq),frame.WorldDirection(yq),
+                    g_cfg.ammoPanelWidth*frame.worldScale};
+        }
+    }
+    return {};
 }
 // v234: grenade / molotov counter (one framed box, same colours as the ammo panel)
 static void DrawGrenades(int count) {
@@ -3236,8 +3878,47 @@ static void DrawGrenades(int count) {
         int inside = i / W >= box.top && i / W < box.bottom; int aa = a > (inside ? 70 : 0) ? a : (inside ? 70 : 0);
         out[i] = ((uint32_t)aa << 24) | ((uint32_t)(0x48 * a / 255) << 16) | ((uint32_t)(0xAA * a / 255) << 8) | (uint32_t)(0xFD * a / 255);
     }
-    xr::SetGrenadeImage(out);
+    wrist_ammo::grenade.Update(out);
 }
+// Physical grabs and timed arc aim share the native inventory count and wrist artwork.
+static wrist_ammo::Panel GrenadePanel(const PoseFrame& frame) {
+    static double arcUntil=0;
+    static int arcHand=-1,drawnCount=-1;
+    const bool enabled=g_cfg.hideStatusHud && g_cfg.grenPanel && controls::Active() && controls::NormalControls()
+        && !controls::MapOpen() && !controls::MenuControls() && !controls::PhoneOut()
+        && !controls::VehicleMode() && !controls::PassiveRide() && xr::InputCurrent();
+    int hand=-1,count=-1;
+    if(!enabled) {
+        arcUntil=0;arcHand=-1;
+    } else if(controls::ReadHeldThrowableHud(hand,count)) {
+        arcUntil=0;arcHand=-1;
+    } else {
+        const double now=NowMs();
+        const int aiming=controls::ThrowAimHand();
+        if(aiming>=0) {arcHand=aiming;arcUntil=now+g_cfg.grenPanelSecs*1000.0;}
+        const auto hud=g_hudObj;
+        if(arcHand>=0 && (aiming>=0 || now<arcUntil) && hud && !IsBadReadPtr(hud+0x10C,4)) {
+            hand=arcHand;
+            count=*reinterpret_cast<const int*>(hud+0x10C);
+        }
+    }
+    const auto& wrist=xr::Hand(hand>=0?hand:0);
+    if(hand>=0 && count>=0 && wrist.active && wrist.gripValid && wrist.poseAuthority) {
+        if(drawnCount!=count) {drawnCount=count;DrawGrenades(count);}
+        const XrPosef& ap0=wrist.grip;
+        V3 fw = QRot(ap0.orientation, { 0, 0, -1 }), up = QRot(ap0.orientation, { 0, 1, 0 }), rt = QRot(ap0.orientation, { 1, 0, 0 });
+        const float side=hand==0?-1.0f:1.0f;
+        V3 p=ToV3(wrist.grip.position)+rt*(side*g_cfg.grenPanelLeft)+up*g_cfg.grenPanelUp+fw*g_cfg.grenPanelFwd;
+        const float yw = g_cfg.ammoPanelYaw * 0.0174533f, tl = g_cfg.grenPanelTilt * 0.0174533f;   // more = top edge leans further away
+        V3 zq=Norm(fw*-cosf(yw)-rt*(side*sinf(yw)));
+        zq = Norm(zq * cosf(tl) + up * sinf(tl));
+        V3 xq = Norm(Cross(up, zq)), yq = Cross(zq, xq);
+        return {frame.WorldPosition(p),frame.WorldDirection(xq),frame.WorldDirection(yq),
+                g_cfg.grenPanelWidth*frame.worldScale};
+    }
+    return {};
+}
+
 // v234: the clock under the map: h:mm AM/PM (or HH:MM with MapClock24h=1) in one wide framed light orange box
 static void DrawClock(int hh, int mm) {
     static HDC dc = nullptr; static HBITMAP bmp = nullptr; static uint32_t* bits = nullptr; static HFONT fBig = nullptr, fSmall = nullptr;
@@ -3279,7 +3960,7 @@ static void DrawClock(int hh, int mm) {
 // matrix read from the game (held map, GPS) is from the newest one - move it with the body from the newest update to the drawn one
 static void DrawnBodyFix(float Mc[16]) {
     float cl[3], Wl[16], cd[3], Wd[16];
-    if (g_camBodyClock != 2 || !arms::CamBoneRoot(cl, Wl, false) || !arms::CamBoneRoot(cd, Wd, true)) return;
+    if (g_cfg.sceneViewMatchNative || g_camBodyClock != 2 || !arms::CamBoneRoot(cl, Wl, false) || !arms::CamBoneRoot(cd, Wd, true)) return;
     auto mul = [](const float* a, const float* b, float* o) { for (int r = 0; r < 4; ++r) for (int c = 0; c < 4; ++c) { float v = 0; for (int k = 0; k < 4; ++k) v += a[r * 4 + k] * b[k * 4 + c]; o[r * 4 + c] = v; } };
     float iW[16] = { Wl[0], Wl[4], Wl[8], 0, Wl[1], Wl[5], Wl[9], 0, Wl[2], Wl[6], Wl[10], 0, 0, 0, 0, 1 };
     float sx = Wl[0] * Wl[0] + Wl[1] * Wl[1] + Wl[2] * Wl[2];
@@ -3348,6 +4029,8 @@ static void DrawToast() {
     xr::SetMenu(out, g_toastPose, 0.6f);
 }
 static void ToastTick(const xr::FrameViews& fv) {
+    char weaponTestMessage[160];
+    if(arms::PollWeaponTestMessage(weaponTestMessage,sizeof weaponTestMessage))ShowToast(weaponTestMessage);
     if (!g_toast[0] || NowMs() > g_toastUntil) return;
     if (g_toastNew) {
         g_toastNew = false;
@@ -3384,6 +4067,13 @@ static void TurnMenu() {
 }
 // v234 test 83: F1 weapon alignment menu - a tick box that hands the right stick to turning the held gun onto the dot
 static int g_alignKeyVk = VK_F1;
+static std::atomic<bool> g_notebookAlignPending{false};
+static bool QueueNotebookAlignment() {
+    const bool next=!g_notebookAlignPending.load();
+    g_notebookAlignPending=next;
+    LOG("notebook: live alignment %s",next?"queued":"canceled");
+    return next;
+}
 static void DrawAlignMenu(int mode, int sel, int st, uint32_t key, const float adj[4]) {
     static HDC dc = nullptr; static HBITMAP bmp = nullptr; static uint32_t* bits = nullptr; static HFONT big = nullptr, mid = nullptr, small_ = nullptr;
     const int W = xr::MenuW, H = xr::MenuH;
@@ -3424,15 +4114,13 @@ static void DrawAlignMenu(int mode, int sel, int st, uint32_t key, const float a
     SelectObject(dc, small_); SetTextColor(dc, RGB(185, 185, 185));
     RECT r{ 22, 156, W - 18, H - 6 };
     DrawTextA(dc,
-        "Up / Down: choose. Enter (or right stick click): tick, and again to untick.\n"
-        "Turn gun: sights on a far target, tick, hold still 1 s, then steer the gun's sights onto the dot.\n"
-        "Move dot: steer the dot to where the sights point.\n"
-        "Unticking saves, per gun. F1 closes. Nothing ticked: normal right stick.",
+        "Left stick up/down: choose. A: edit. Right stick: adjust. A again: save for this gun. B: cancel and close.\n"
+        "Turn gun: look along the sights and hold still for one second. Move dot: steer it onto the sights.",
         -1, &r, DT_LEFT | DT_WORDBREAK);
     GdiFlush();
     static uint32_t out[xr::MenuW * xr::MenuH];
     for (int i = 0; i < W * H; ++i) { uint32_t p = bits[i]; out[i] = 0xF0000000u | ((p & 0xFF) << 16) | (p & 0xFF00) | ((p >> 16) & 0xFF); }
-    xr::SetMenu(out, g_menuPoseX, 0.6f);
+    xr::SetMenu(out, g_menuPoseX, 0.50f);
 }
 static bool AlignMenu(const xr::FrameViews& fv) {   // true while the menu is up
     static bool open = false, prevKey = false, prevUp = false, prevDn = false, prevEnter = false, prevClick = false; static double lastDraw = 0;
@@ -3440,37 +4128,53 @@ static bool AlignMenu(const xr::FrameViews& fv) {   // true while the menu is up
     static bool keyRead = false; if (!keyRead) { keyRead = true; int vk = (int)IniF("WeaponAlignKey", (float)VK_F1); if (vk > 0 && vk < 256) g_alignKeyVk = vk; LOG("weapon alignment menu key 0x%02X (WeaponAlignKey)", g_alignKeyVk); }
     const bool k = (GetAsyncKeyState(g_alignKeyVk) & 0x8000) != 0 && !(GetAsyncKeyState(VK_CONTROL) & 0x8000);
     bool redraw = false;
-    if (k && !prevKey) {
-        open = !open;
+    const bool play=controls::NormalControls() && !controls::MenuControls() && !controls::LoadingControls()
+        && !controls::MapOpen() && !controls::PhoneOut() && controls::VehicleMode()==0;
+    if(controls::LoadingControls()) g_notebookAlignPending=false;
+    const bool requested=play && g_notebookAlignPending.exchange(false);
+    const auto left=xr::Hand(0),right=xr::Hand(1);
+    static bool prevBack=false,controllerReady=false;
+    const bool back=right.active && right.btn2;
+    const bool cancel=open && (!play || (controllerReady && back && !prevBack));
+    prevBack=back;
+    if ((k && !prevKey && (play || open)) || requested || cancel) {
+        open=!open && !cancel;
         if (open) {
             const XrPosef& h = fv.views[0].pose;
             V3 mid = (ToV3(fv.views[0].pose.position) + ToV3(fv.views[1].pose.position)) * 0.5f;
             V3 fwd = QRot(h.orientation, { 0, 0, -1 }); fwd.y = 0; fwd = Norm(fwd);
             V3 zq = fwd * -1.0f, xq = Norm(Cross(V3{ 0, 1, 0 }, zq)), yq = Cross(zq, xq);
             g_menuPoseX.orientation = QuatFromBasis(xq, yq, zq);
-            V3 right = xq; V3 p = mid + fwd * 0.75f + right * 0.28f + V3{ 0, 0.05f, 0 }; g_menuPoseX.position = { p.x, p.y, p.z };   // up and to the right: the gun stays in view
-            controls::SetRightClickBlocked(true); redraw = true; LOG("weapon alignment menu open");
+            V3 p = mid + fwd * 0.82f - xq * 0.34f + V3{ 0, 0.13f, 0 }; g_menuPoseX.position = { p.x, p.y, p.z };   // leave the gun and centre aim line visible
+            g_liveAlignment=true;controls::CaptureAlignmentInput(true);controllerReady=false;sel=0;mode=0;
+            lastDraw=0;redraw=true;LOG("weapon alignment menu open");
         } else {
-            if (mode) { mode = 0; arms::SetAlignMode(0); controls::SetMenuMode(false); }
-            controls::SetRightClickBlocked(false); LOG("weapon alignment menu closed");
+            if(mode) {mode=0;if(cancel) arms::CancelAlignMode();else arms::SetAlignMode(0);}
+            g_liveAlignment=false;controls::CaptureAlignmentInput(false); LOG("weapon alignment menu closed");
         }
     }
     prevKey = k;
     if (!open) return false;
     const bool enter = (GetAsyncKeyState(VK_RETURN) & 0x8000) != 0;
-    const bool click = xr::Hand(1).stickClick;
-    const bool up = (GetAsyncKeyState(VK_UP) & 0x8000) != 0, dn = (GetAsyncKeyState(VK_DOWN) & 0x8000) != 0;
-    if ((up && !prevUp) || (dn && !prevDn)) { const int ns = up ? 0 : 1; if (ns != sel) { sel = ns; redraw = true; } }   // v234 test 86: Up / Down choose the row
+    if(!controllerReady && right.active && left.active && !back && !right.btn1 && !right.stickClick
+        && fabsf(left.stick.y)<.25f && fabsf(right.stick.x)<.25f && fabsf(right.stick.y)<.25f) controllerReady=true;
+    const bool click=controllerReady && right.active && (right.btn1 || right.stickClick);
+    const bool up=(GetAsyncKeyState(VK_UP)&0x8000) || (controllerReady && left.active && left.stick.y>.65f);
+    const bool dn=(GetAsyncKeyState(VK_DOWN)&0x8000) || (controllerReady && left.active && left.stick.y<-.65f);
+    if (!mode && ((up && !prevUp) || (dn && !prevDn))) { const int ns = up ? 0 : 1; if (ns != sel) { sel = ns; redraw = true; } }   // v234 test 86: Up / Down choose the row
     prevUp = up; prevDn = dn;
     if ((enter && !prevEnter) || (click && !prevClick)) {   // Enter ticks the chosen row, again unticks (saves)
-        mode = mode == sel + 1 ? 0 : sel + 1; arms::SetAlignMode(mode); controls::SetMenuMode(mode != 0); xr::Haptic(1, 0.25f, 0.03f); redraw = true;
+        if(mode || arms::AlignStatus(nullptr,nullptr)>0) {
+            mode=mode?0:sel+1; arms::SetAlignMode(mode);
+            xr::Haptic(1,.25f,.03f); redraw=true;
+        }
     }
     prevEnter = enter; prevClick = click;
     uint32_t key = 0; float adj[4] = { 0, 0, 0, 0 }; const int st = arms::AlignStatus(&key, adj);
     if (st != lastSt || mode != lastMode || sel != lastSel) redraw = true; for (int i = 0; i < 4; ++i) if (fabsf(adj[i] - lastAdj[i]) > 0.05f) redraw = true;
     const double now = NowMs();
     if (redraw && now - lastDraw > 50) { DrawAlignMenu(mode, sel, st, key, adj); lastDraw = now; lastSt = st; lastMode = mode; lastSel = sel; memcpy(lastAdj, adj, 16); }
-    else xr::SetMenu(nullptr, g_menuPoseX, 0.6f);
+    else xr::SetMenu(nullptr, g_menuPoseX, 0.50f);
     return true;
 }
 // v232 micro-stabilisation: a One Euro filter on the controller poses the arms and the weapon are built from.
@@ -3497,43 +4201,252 @@ static void EuroUpdate(EuroPose& e, XrPosef& pose, float dt, bool valid) {
     e.q = r;
     pose.position = { e.p.x, e.p.y, e.p.z }; pose.orientation = e.q;
 }
-static xr::HandState SmoothHand(int side, XrTime t) {
+static xr::HandState SmoothHand(int side, XrTime t,bool palmAnchor,const xr::InputStamp& stamp,
+                                const XrPosef* trackedHead) {
     static EuroPose eg[2], ea[2]; static XrTime last[2] = { 0, 0 };
+    static uint64_t generation[2]{},handGeneration[2]{};
+    static XrPosef oldHead[2]{};
+    static bool hadHead[2]{};
+    const auto current=stamp.generation;
+    if (generation[side]!=current || handGeneration[side]!=stamp.handGeneration[side]) {
+        // A new controller/reference frame must not interpolate from old hardware.
+        eg[side].have=ea[side].have=hadHead[side]=false; last[side]=0;
+        generation[side]=current;handGeneration[side]=stamp.handGeneration[side];
+    }
     xr::HandState h = xr::Hand(side);
     float dt = last[side] ? (float)((double)(t - last[side]) * 1e-9) : 0; last[side] = t;
+    if(trackedHead && hadHead[side] && eg[side].have && g_handSmooth && dt>0 && dt<=.1f)
+        fc2vr::controllers::CarryHandMotion(eg[side].p,eg[side].q,oldHead[side],*trackedHead,h.grip);
+    hadHead[side]=trackedHead!=nullptr;
+    if(trackedHead)oldHead[side]=*trackedHead;
     // the aim pose is rigid with the grip: filter the grip, carry the same correction to the aim
     XrPosef g0 = h.grip; EuroUpdate(eg[side], h.grip, dt, h.gripValid);
     if (h.gripValid && h.aimValid && g_handSmooth) {
         // aim = grip * offset: offset in the grip frame from the raw poses, re-applied to the filtered grip
-        XrQuaternionf gi{ -g0.orientation.x, -g0.orientation.y, -g0.orientation.z, g0.orientation.w };
-        auto qm = [](XrQuaternionf a, XrQuaternionf b) { return XrQuaternionf{ a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y, a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x, a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w, a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z }; };
-        XrQuaternionf ro = qm(gi, h.aim.orientation);
+        const auto gi=fc2vr::controllers::Conjugate(g0.orientation);
+        const auto ro=fc2vr::controllers::Compose(gi,h.aim.orientation);
         V3 po = QRot(gi, ToV3(h.aim.position) - ToV3(g0.position));
-        h.aim.orientation = qm(h.grip.orientation, ro);
+        h.aim.orientation = fc2vr::controllers::Compose(h.grip.orientation,ro);
         V3 p = ToV3(h.grip.position) + QRot(h.grip.orientation, po); h.aim.position = { p.x, p.y, p.z };
         ea[side].have = false;
     } else EuroUpdate(ea[side], h.aim, dt, h.aimValid);
+    // Raw action poses and their authority stay in xr. Apply the runtime's
+    // static calibration to the filtered hand contact point, in metres, before
+    // reference/world scaling. Saved weapon rotations and aim axes are intact.
+    fc2vr::tracking::Vec3 palm{};
+    h.usingRuntimePalm=palmAnchor && h.questTouch && h.palmOffsetValid && h.gripValid
+        && fc2vr::controllers::PalmPosition(h.grip,h.palmOffset,palm);
+    if(h.usingRuntimePalm) h.grip.position={palm.x,palm.y,palm.z};
+    static int lastAnchor[2]={-1,-1};static uint64_t anchorGeneration[2]{};
+    if(h.gripValid && (lastAnchor[side]!=(int)h.usingRuntimePalm || anchorGeneration[side]!=current)) {
+        lastAnchor[side]=(int)h.usingRuntimePalm;anchorGeneration[side]=current;
+        LOG("alignment-16: %s contact anchor=%s requested=%d quest=%d runtimeOffset=%d offset %.1f %.1f %.1f mm",
+            side?"right":"left",h.usingRuntimePalm?"runtime palm":"grip",palmAnchor,h.questTouch,h.palmOffsetValid,
+            h.palmOffset.x*1000,h.palmOffset.y*1000,h.palmOffset.z*1000);
+    }
     return h;
 }
+// Opt-in observation at viewport/eye boundaries. The sample IDs here describe
+// CPU state; the paired short CB capture is needed to identify actual GPU data.
+static double g_armedDiagnosticMs=0;
+static bool g_autoTraceComplete=false;
+// Bounded observation only: no synchronous GPU capture and no physics queries.
+// Starts on movement after half a second of normal gameplay, including empty
+// hands. Retain missing body matches rather than hiding them from the trace.
+static void OnFootTrace(const PoseFrame& frame, const xr::FrameViews& views, bool stereo) {
+    if (!g_cfg.onFootTrace) return;
+    static bool active=false,done=false,haveHead=false,gpuCaptured=false;
+    static bool mapGpuCaptured=false;static unsigned mapStable=0,mapMotion=0;
+    static unsigned physicalFrames=0;static V3 previousForward{};
+    static unsigned stable=0,frames=0;
+    static V3 previousHead{};
+    static std::string rows;
+    const bool playable=stereo && controls::NormalControls() && !controls::MenuControls()
+        && !controls::LoadingControls() && !controls::MountedWeapon() && controls::VehicleMode()==0 && !g_riding;
+    const V3 head=(ToV3(views.views[0].pose.position)+ToV3(views.views[1].pose.position))*.5f;
+    const V3 headStep=head-previousHead;
+    const V3 headForward=QRot(views.views[0].pose.orientation,{0,0,-1});
+    const bool physical=haveHead && (Dot(headStep,headStep)>.000016f || Dot(headForward,previousForward)<.99995f);
+    previousForward=headForward;
+    const auto& left=xr::Hand(0);
+    const bool moving=fabsf(left.stick.x)>.2f || fabsf(left.stick.y)>.2f
+        || (haveHead && Dot(headStep,headStep)>.000004f);
+    previousHead=head;haveHead=true;
+    // The ordinary movement sample can finish before the map is opened. Keep
+    // one additional six-frame sample tied to the actual display mode, even
+    // after the bounded CPU trace ends. It replaces the earlier GPU sample.
+    const bool mapSample=stereo && controls::MapOpen() && controls::MapControls() && !controls::PhoneOut()
+        && !controls::MenuControls() && !controls::LoadingControls() && controls::VehicleMode()==0 && !g_riding;
+    mapStable=mapSample ? mapStable+1 : 0;
+    mapMotion=mapSample && (physical || fabsf(xr::Hand(1).stick.x)>.2f) ? mapMotion+1 : 0;
+    if(!mapGpuCaptured && mapStable>=90 && mapMotion>=8 && cbcap::state==0) {
+        cbcap::Arm(false);mapGpuCaptured=true;gpuCaptured=true;
+        LOG("overlay-18 trace: map-motion GPU sample armed at frame %llu",(unsigned long long)frame.sequence);
+    }
+    if(done) return;
+    if(!active) {
+        stable=playable ? stable+1 : 0;
+        if(stable<45 || !moving) return;
+        rows.reserve(8u<<20);
+        rows="frame,time_ms,anchor_seq,anchor_root,latest_seq,applied_frame,applied_body_seq,applied_anchor_seq,kick_seq,kick_time_ms,kick_component,kick_weapon,kick_sighted,native_x,native_y,native_z,view_x,view_y,view_z,anchor_x,anchor_y,anchor_z,live_x,live_y,live_z,latest_root_x,latest_root_y,latest_root_z,head_x,head_y,head_z,ref_x,ref_y,ref_z,room_taken_x,room_taken_y,room_taken_z,room_applied_x,room_applied_y,room_applied_z,hand_correction_x,hand_correction_y,hand_correction_z,stick_x,stick_y,right_trigger,raw_forward_x,raw_forward_y,view_forward_x,view_forward_y,passive_ride,normal_controls,kick_base_x,kick_base_y,kick_base_z,kick_x,kick_y,kick_z,root_axis_xx,root_axis_xy,root_axis_yx,root_axis_yy,head_forward_x,head_forward_y,head_forward_z,turn_stick,room_total_x,room_total_y,room_total_z,room_ack_x,room_ack_y,room_ack_z,applied_forward_x,applied_forward_y,applied_forward_z,applied_target_x,applied_target_y,applied_target_z,applied_palm_x,applied_palm_y,applied_palm_z,ref_right_x,ref_right_z,ref_forward_x,ref_forward_z,right_grip_x,right_grip_y,right_grip_z,matched_native_valid,matched_shot_seq,matched_shot_time_ms,matched_native_read_ms,matched_pawn_data,desired_stance_raw,effective_stance_raw,desired_look_x,desired_look_y,desired_look_z,desired_aim_x,desired_aim_y,desired_aim_z,effective_look_x,effective_look_y,effective_look_z,effective_aim_x,effective_aim_y,effective_aim_z,comfort_active,matched_weapon,matched_body_ms,gameplay_x,gameplay_y,gameplay_z,gameplay_forward_x,gameplay_forward_y,gameplay_forward_z\n";
+        active=true;LOG("onfoot-15 trace: started at movement, up to 5400 frames; one 6-frame GPU sample on sustained physical motion after 10 s");
+    }
+    const bool sticksQuiet=fabsf(left.stick.x)<.2f && fabsf(left.stick.y)<.2f && fabsf(xr::Hand(1).stick.x)<.2f;
+    physicalFrames=playable && physical && sticksQuiet ? physicalFrames+1 : 0;
+    if(!gpuCaptured && frames>=900 && physicalFrames>=8) {
+        cbcap::Arm(false);gpuCaptured=true;
+        LOG("onfoot-15 trace: physical-motion GPU sample armed at frame %llu",(unsigned long long)frame.sequence);
+    }
+    const bool leaving=!stereo || controls::MenuControls() || controls::LoadingControls() || controls::VehicleMode()!=0;
+    if((leaving && frames>=90) || frames>=5400 || rows.size()>(8u<<20)-4096) {
+        char path[MAX_PATH];snprintf(path,sizeof path,"%sfc2vr_onfoot_trace.csv",g_dir);
+        FILE* fp=fopen(path,"wb");
+        if(fp) { const size_t written=fwrite(rows.data(),1,rows.size(),fp);fclose(fp);LOG("onfoot-15 trace: saved %u frames, %u/%u bytes to %s",frames,(unsigned)written,(unsigned)rows.size(),path); }
+        else LOG("onfoot-15 trace: could not open %s",path);
+        rows.clear();rows.shrink_to_fit();active=false;done=true;arms::SetCameraKickTrace(false);return;
+    }
+    const auto body=arms::ReadBodyPoses();arms::FrameUsage use{};arms::ReadFrameUsage(use);
+    const auto kick=arms::ReadCameraKickTrace();
+    float live[3]={NAN,NAN,NAN},heading=0;arms::PlayerState(live,&heading);
+    const auto native=frame.bodyAnchor.nativeView; // exact prepared scene sample; never re-match during tracing
+    const auto& grip=xr::Hand(1).grip.position;
+    char row[4096];int used=snprintf(row,sizeof row,"%llu,%.3f,%llu,%d,%llu,%llu,%llu,%llu,%llu,%.3f,%08x,%08x,%d",
+        (unsigned long long)frame.sequence,NowMs(),(unsigned long long)frame.bodyAnchor.sequence,frame.bodyAnchor.root,
+        (unsigned long long)body.latest.sequence,(unsigned long long)use.appliedSequence,
+        (unsigned long long)use.appliedBodySequence,(unsigned long long)use.anchorSequence,
+        (unsigned long long)kick.sequence,kick.timeMs,(unsigned)kick.component,(unsigned)kick.weapon,kick.sighted);
+    const float values[]={frame.nativeOrigin.x,frame.nativeOrigin.y,frame.nativeOrigin.z,
+        frame.game.P.x,frame.game.P.y,frame.game.P.z,
+        frame.bodyAnchor.position.x,frame.bodyAnchor.position.y,frame.bodyAnchor.position.z,
+        live[0],live[1],live[2],body.latest.root[12],body.latest.root[13],body.latest.root[14],
+        head.x,head.y,head.z,frame.reference.origin.x,frame.reference.origin.y,frame.reference.origin.z,
+        g_rsTraceTaken.x,g_rsTraceTaken.y,g_rsTraceTaken.z,g_rsTraceApplied.x,g_rsTraceApplied.y,g_rsTraceApplied.z,
+        use.bodyCorrection.x,use.bodyCorrection.y,use.bodyCorrection.z,left.stick.x,left.stick.y,xr::Hand(1).trigger,
+        frame.raw.F.x,frame.raw.F.y,frame.game.F.x,frame.game.F.y,g_riding?1.0f:0.0f,controls::NormalControls()?1.0f:0.0f,
+        kick.base[0],kick.base[1],kick.base[2],kick.kick[0],kick.kick[1],kick.kick[2],
+        frame.bodyAnchor.transform[0],frame.bodyAnchor.transform[1],frame.bodyAnchor.transform[4],frame.bodyAnchor.transform[5],
+        headForward.x,headForward.y,headForward.z,xr::Hand(1).stick.x,
+        use.roomTotal.x,use.roomTotal.y,use.roomTotal.z,g_rsApplied.x,g_rsApplied.y,g_rsApplied.z,
+        use.appliedForward.x,use.appliedForward.y,use.appliedForward.z,
+        use.appliedTarget.x,use.appliedTarget.y,use.appliedTarget.z,use.appliedPalm.x,use.appliedPalm.y,use.appliedPalm.z,
+        frame.reference.right.x,frame.reference.right.z,frame.reference.forward.x,frame.reference.forward.z,
+        grip.x,grip.y,grip.z};
+    for(float v:values) {
+        if(used<0 || used>=(int)sizeof row) return;
+        const int n=snprintf(row+used,sizeof row-used,",%.6f",v);
+        if(n<0 || n>=(int)sizeof row-used) return;
+        used+=n;
+    }
+    if(used<0 || used>=(int)sizeof row) return;
+    const int n=snprintf(row+used,sizeof row-used,",%d,%llu,%.3f,%.3f,%08x,%u,%u",native.valid,
+        (unsigned long long)native.shotSequence,native.shotTimeMs,native.timeMs,(unsigned)native.pawnData,
+        native.desiredStance,native.effectiveStance);
+    if(n<0 || n>=(int)sizeof row-used) return;used+=n;
+    for(float angle:native.angles) {
+        const int count=snprintf(row+used,sizeof row-used,",%.8f",angle);
+        if(count<0 || count>=(int)sizeof row-used) return;used+=count;
+    }
+    const int extra=snprintf(row+used,sizeof row-used,",%d,%08x,%.3f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f",frame.comfortActive,
+        (unsigned)native.weapon,frame.bodyAnchor.timeMs,frame.gameplay.P.x,frame.gameplay.P.y,frame.gameplay.P.z,
+        frame.gameplay.F.x,frame.gameplay.F.y,frame.gameplay.F.z);
+    if(extra<0 || extra>=(int)sizeof row-used) return;used+=extra;
+    if(used+1<(int)sizeof row) { row[used++]='\n';rows.append(row,(size_t)used);++frames; }
+}
+static void VehicleTrace(const PoseFrame& frame, int phase) {
+    if (!g_cfg.autoVehicleTrace) return;
+    static bool active = false, done = false;
+    static unsigned stable = 0, frames = 0;
+    static std::string rows;
+    if (done) return;
+    if (!active) {
+        if (phase != 0) return;
+        const bool ready=g_cfg.autoVehicleTrace>=3
+            ? (g_armedDiagnosticMs>=1500)
+            : (g_riding || controls::VehicleMode()!=0);
+        stable = ready && frame.bodyAnchor.valid && (g_cfg.autoVehicleTrace>=3 || frame.bodyAnchor.sequence) ? stable+1 : 0;
+        if (stable < 45) return;
+        active = true; rows.reserve(1u<<20);
+        rows = "frame,phase,time_ms,anchor_seq,anchor_root,native_x,native_y,native_z,view_x,view_y,view_z,anchor_x,anchor_y,anchor_z,latest_seq,previous_seq,body_time_ms,latest_root_x,latest_root_y,latest_root_z,previous_root_x,previous_root_y,previous_root_z,latest_camera_x,latest_camera_y,latest_camera_z,applied_frame,applied_body_seq,applied_anchor_seq,correction_x,correction_y,correction_z,hand_x,hand_y,hand_z,target_x,target_y,target_z,palm_x,palm_y,palm_z,palm_anchor\n";
+        LOG("panel-trace-7 trace: started, 360 frames; %s",(g_cfg.autoVehicleTrace==1 || g_cfg.autoVehicleTrace==4) ? "short GPU capture at frame 90" : "CPU only, no GPU capture");
+    }
+    if (phase == 0) {
+        if (++frames > 360) {
+            char path[MAX_PATH]; snprintf(path,sizeof path,"%sfc2vr_vehicle_trace.csv",g_dir);
+            FILE* fp = fopen(path,"wb");
+            if (fp) { const size_t wrote = fwrite(rows.data(),1,rows.size(),fp); fclose(fp); LOG("panel-trace-7 trace: saved %u/%u bytes to %s",(unsigned)wrote,(unsigned)rows.size(),path); }
+            else LOG("panel-trace-7 trace: could not open %s",path);
+            rows.clear(); rows.shrink_to_fit(); active=false; done=true; g_autoTraceComplete=true; return;
+        }
+        if (frames == 90 && (g_cfg.autoVehicleTrace==1 || g_cfg.autoVehicleTrace==4)) cbcap::Arm(false);
+    }
+    const auto body = arms::ReadBodyPoses();
+    arms::FrameUsage use{}; arms::ReadFrameUsage(use);
+    char row[1536];
+    const int n = snprintf(row,sizeof row,
+        "%llu,%d,%.3f,%llu,%d,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%llu,%llu,%.3f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%llu,%llu,%llu,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%d\n",
+        (unsigned long long)frame.sequence,phase,NowMs(),(unsigned long long)frame.bodyAnchor.sequence,frame.bodyAnchor.root,
+        frame.nativeOrigin.x,frame.nativeOrigin.y,frame.nativeOrigin.z,frame.game.P.x,frame.game.P.y,frame.game.P.z,
+        frame.bodyAnchor.position.x,frame.bodyAnchor.position.y,frame.bodyAnchor.position.z,
+        (unsigned long long)body.latest.sequence,(unsigned long long)body.previous.sequence,body.latest.timeMs,
+        body.latest.root[12],body.latest.root[13],body.latest.root[14],body.previous.root[12],body.previous.root[13],body.previous.root[14],
+        body.latest.camera.x,body.latest.camera.y,body.latest.camera.z,
+        (unsigned long long)use.appliedSequence,(unsigned long long)use.appliedBodySequence,(unsigned long long)use.anchorSequence,
+        use.bodyCorrection.x,use.bodyCorrection.y,use.bodyCorrection.z,use.appliedHand.x,use.appliedHand.y,use.appliedHand.z,
+        use.appliedTarget.x,use.appliedTarget.y,use.appliedTarget.z,
+        use.appliedPalm.x,use.appliedPalm.y,use.appliedPalm.z,use.palmAnchorUsed);
+    if (n > 0 && n < (int)sizeof row && rows.size()+(size_t)n <= (2u<<20)) rows.append(row,(size_t)n);
+}
+
+#include "weapon_test_menu.inl"
+#include "vr_tutorial.inl"
 static void SubmitArmsFrame(const xr::FrameViews& fv, uint8_t* rc, const PoseFrame& frame) {
     const float s = frame.worldScale;
     TurnMenu();
-    if (!AlignMenu(fv)) ToastTick(fv);   // v234 test 83: F1 weapon alignment; toasts again (they went with the End menu)
+    if (!DrawWeaponTestMenu(fv) && !AlignMenu(fv)) {
+        ToastTick(fv);
+        TutorialTick(fv);
+    } else SuspendTutorials();
     // v234 test 75: the End-key hand angle menu is gone (fixed hand angles; weapons follow the controller)
     {   // controller pose for the arms/weapon and shots (game thread reads it)
-        arms::Frame af; xr::HandState rh = SmoothHand(1, fv.displayTime);
+        arms::Frame af;
+        af.questAlignmentEnabled=g_handAlignment.automatic;
+        const auto equipped=arms::EquippedWeapon();
+        const bool palmEligible=g_runtimePalmAnchor && g_handAlignment.automatic && controls::HandPresentationControls()
+            && controls::VehicleMode()==0 && !controls::MapOpen() && !controls::PhoneOut();
         xr::HandState physical[2]; XrPosef inputHead; bool inputHeadValid = false;
         const bool inputCurrent = xr::InputSnapshot(physical,inputHead,inputHeadValid,&af.source);
         af.handAuthority = inputCurrent && physical[1].gripValid && physical[1].aimValid;
         af.leftAuthority = inputCurrent && physical[0].gripValid && physical[0].aimValid;
         af.headAuthority = inputCurrent && inputHeadValid;
-        af.weapon = arms::CurrentWeapon();
+        const bool onFootHands=(controls::HandPresentationControls() || controls::MapControls())
+            && !controls::VehicleMode() && !controls::MountedWeapon() && !g_riding
+            && !controls::LoadingControls() && !controls::MenuControls();
+        const XrPosef* trackedHead=onFootHands && fv.poseTracked && af.headAuthority ? &inputHead : nullptr;
+        xr::HandState rh=SmoothHand(1,fv.displayTime,palmEligible && (equipped.owner?g_handAlignment.weaponPalm:g_handAlignment.freePalm),
+                                    af.source,af.handAuthority?trackedHead:nullptr);
+        af.weapon = (void*)equipped.owner;
+        af.boatDriver = controls::BoatDriver();
+        af.machete = equipped.MeleeFor(equipped.owner);
         af.valid = true; af.handValid = rh.aimValid && rh.gripValid;
+        af.questTouch[1] = rh.questTouch;
+        af.runtimePalm[1]=rh.usingRuntimePalm;
         auto put = [](float* d, V3 v) { d[0] = v.x; d[1] = v.y; d[2] = v.z; };
         af.game = frame.game; af.frameSequence = frame.sequence;
-        af.bonePubValid = arms::CamBonePos(af.bonePub);   // v231 body clock
-        if (g_camBodyClock == 2) { float cp[3], Wm[16]; if (arms::CamBoneRoot(cp, Wm, true)) { memcpy(af.bonePub, cp, 12); af.bonePubValid = true; } }   // v234: the view's origin
-        if (g_vehViewUsed) { float cp[3], Wm[16]; if (arms::CamBoneRoot(cp, Wm, g_cfg.vehicleViewPrev != 0)) { af.bonePub[0] = Wm[12]; af.bonePub[1] = Wm[13]; af.bonePub[2] = Wm[14]; af.bonePubRoot = true; af.bonePubValid = true; } }
+        af.worldScale=frame.worldScale;
+        af.gameplay=frame.gameplay;
+        af.repairReach=frame.repairReach;
+        af.inputReference=frame.reference;
+        // Carry the camera's actual captured anchor. A second live read here
+        // can advance a skeleton update while keeping the older camera origin.
+        put(af.bonePub, frame.bodyAnchor.position);
+        af.bonePubValid = frame.bodyAnchor.valid; af.bonePubRoot = frame.bodyAnchor.root;
+        af.bonePubSeat = frame.bodyAnchor.followSeat;
+        af.nativeView=frame.bodyAnchor.nativeView;af.comfortActive=frame.comfortActive;
+        af.roomApplied=g_rsApplied;af.roomEpoch=g_rsEpoch;
+        af.bonePubSequence = frame.bodyAnchor.sequence;
+        af.bonePubTransform = frame.bodyAnchor.transform;
+        af.bonePubSkeleton = frame.bodyAnchor.skeleton; af.bonePubGraphics = frame.bodyAnchor.graphics;
+        af.bodyOwner=frame.bodyOwner;
         if (g_motionDiag) {   // v231 diagnostic (MotionDiag=1): does the skeleton (as the renderer will read it) still hold the hand the mod wrote?
             static int frames = 0, differ = 0; static float worst = 0; static double lastL = 0;
             float aw[3], lw[3], hd3[3], tg[3], lh[3]; long ds = 0;
@@ -3579,7 +4492,8 @@ static void SubmitArmsFrame(const xr::FrameViews& fv, uint8_t* rc, const PoseFra
             lastSeq = seq; lastRaw = raw; lastBone = bone; lastPl = pp;
             if (--g_motionTrace == 0) { LOG("motion trace: done"); }
         }
-        xr::HandState lh = SmoothHand(0, fv.displayTime);
+        xr::HandState lh=SmoothHand(0,fv.displayTime,palmEligible && g_handAlignment.freePalm,
+                                    af.source,af.leftAuthority?trackedHead:nullptr);
         {   // v234 two-handed grip through tracking dropouts. Holding the rifle puts the controllers right next to each
             // other, where the headset's cameras often lose one or both (tracked bit off, the pose only estimated) -
             // most of all while the hands are still. That revoked the hand's authority and the grip let go. While both
@@ -3629,9 +4543,16 @@ static void SubmitArmsFrame(const xr::FrameViews& fv, uint8_t* rc, const PoseFra
             put(af.aimB, frame.ReferenceDirection(QRot(rh.aim.orientation, { 0, 0, 1 })));
             put(af.gripO, frame.ReferencePosition(ToV3(rh.grip.position)));
         }
+        af.questTouch[0] = lh.questTouch;
+        af.runtimePalm[0]=lh.usingRuntimePalm;
         af.leftValid = lh.aimValid && lh.gripValid;
+        af.pumpTracked[0]=lh.poseAuthority && lh.gripEvidence.Tracked() && lh.aimEvidence.Tracked() && !af.leftSynth;
+        af.pumpTracked[1]=rh.poseAuthority && rh.gripEvidence.Tracked() && rh.aimEvidence.Tracked() && !af.handSynth;
         af.lSqueeze = (af.leftAuthority || af.leftSynth) ? lh.squeeze : 0; af.rSqueeze = (af.handAuthority || af.handSynth) ? rh.squeeze : 0;
-        af.machete = controls::MacheteSelected(); af.map = controls::MapOpen();
+        af.lTrigger = af.leftAuthority ? lh.trigger : 0;
+        af.rTrigger = af.handAuthority ? rh.trigger : 0;
+        af.map = controls::MapPresentation();
+        af.phone = controls::PhoneOut() && !af.map && !af.weapon;
         if (af.leftValid) {
             put(af.laimO, frame.ReferencePosition(ToV3(lh.aim.position)));
             put(af.laimR, frame.ReferenceDirection(QRot(lh.aim.orientation, { 1, 0, 0 })));
@@ -3643,11 +4564,28 @@ static void SubmitArmsFrame(const xr::FrameViews& fv, uint8_t* rc, const PoseFra
             const XrPosef& hv = fv.views[0].pose;
             V3 mid = (ToV3(fv.views[0].pose.position) + ToV3(fv.views[1].pose.position)) * 0.5f;
             put(af.headO, frame.ReferencePosition(mid)); put(af.eyeL, frame.ReferencePosition(ToV3(fv.views[0].pose.position))); put(af.eyeR, frame.ReferencePosition(ToV3(fv.views[1].pose.position))); put(af.headF, frame.ReferenceDirection(QRot(hv.orientation, { 0, 0, -1 }))); af.headValid = true;
+            put(af.headU, frame.ReferenceDirection(QRot(hv.orientation, { 0, 1, 0 })));
             float headYaw=0,corrected=0,transferred=0;uint64_t reference=0;
-            arms::BodyYawBasis(atan2f(frame.raw.F.y,frame.raw.F.x),false,corrected,transferred,reference);
+            arms::BodyYawBasis(atan2f(frame.raw.F.y,frame.raw.F.x),false,corrected,transferred,reference,&af.bodyHeadingValid);
+            af.transferredBodyYaw=transferred;
             af.bodyYaw={arms::BodyYawOwner(),reference,af.source.sequence,af.source.receivedMs,headYaw,false,false};
             af.bodyYaw.tracked=af.headAuthority && fc2vr::body_yaw::HeadYaw(af.headF[0],af.headF[2],af.bodyYaw.headYaw);
-            af.bodyYaw.onFoot=controls::NormalControls() && controls::VehicleMode()==0 && !controls::MountedWeapon() && !g_riding;
+            af.bodyYaw.headUp=af.headF[1];
+            af.bodyYaw.onFoot=controls::LocomotionControls() && controls::VehicleMode()==0 && !controls::MountedWeapon() && !g_riding;
+            af.bodyHeadingValid=af.bodyHeadingValid && af.bodyYaw.onFoot;
+            // One raw input publication for all three physical turn witnesses.
+            // Smoothed, synthesized or held controller poses cannot steer a body.
+            if(af.headAuthority && af.leftAuthority && af.handAuthority && s>0) {
+                const auto h=frame.ReferencePosition(ToV3(inputHead.position))*(1.f/s);
+                const auto l=frame.ReferencePosition(ToV3(physical[0].grip.position))*(1.f/s);
+                const auto r=frame.ReferencePosition(ToV3(physical[1].grip.position))*(1.f/s);
+                af.bodyYaw.handsRelaxed=fc2vr::body_yaw::RelaxedHands(h,l,r,af.bodyYaw.handsYaw,af.bodyYaw.leftYaw,af.bodyYaw.rightYaw);
+            }
+            if(af.headAuthority) {
+                const auto forward=frame.ReferenceDirection(QRot(inputHead.orientation,{0,0,-1}));
+                af.bodyYaw.tracked=fc2vr::body_yaw::HeadYaw(forward.x,forward.z,af.bodyYaw.headYaw);
+                af.bodyYaw.headUp=forward.y;
+            }
 #if defined(FC2VR_BODY_YAW_TESTING)
             if(body_yaw_fixture::current.configured){
                 const auto& test=body_yaw_fixture::current;
@@ -3683,36 +4621,126 @@ static void SubmitArmsFrame(const xr::FrameViews& fv, uint8_t* rc, const PoseFra
         {
             static bool gripDown = false, grabbing = false;
             static void* gripWeapon = nullptr; static xr::InputStamp gripSource;
+            static fc2vr::presentation::SupportGripIntent gripIntent;
             bool g = lh.squeeze > (gripDown ? 0.35f : 0.6f);
             if (gripWeapon != af.weapon || gripSource.generation != af.source.generation
                 || (gripSource.handGeneration[0] != af.source.handGeneration[0] && !(grabbing && af.leftSynth))
                 || (gripSource.handGeneration[1] != af.source.handGeneration[1] && !(grabbing && af.handSynth))) {
                 if (grabbing) LOG("arms: two-handed grip ended (%s)", gripWeapon != af.weapon ? "weapon changed" : gripSource.generation != af.source.generation ? "input reset" : gripSource.handGeneration[1] != af.source.handGeneration[1] ? "right controller lost tracking" : "left controller lost tracking");
                 grabbing = false; gripDown = g; gripWeapon = af.weapon; gripSource = af.source;
+                gripIntent.Clear();
             }
             if (grabbing && af.leftSynth) gripSource.handGeneration[0] = af.source.handGeneration[0];   // v234: a held hand keeps the grip
             if (grabbing && af.handSynth) gripSource.handGeneration[1] = af.source.handGeneration[1];
             const bool rOk = af.handAuthority || af.handSynth, lOk = af.leftAuthority || af.leftSynth;
-            if (grabbing && (!rOk || !lOk)) LOG("arms: two-handed grip ended (%s controller not tracked)", !rOk ? "right" : "left");
-            if (!rOk || !lOk) grabbing = false;
-            float fg[3]; bool oneH = true;
-            if (g && !gripDown && af.handAuthority && af.leftAuthority && arms::Foregrip(fg, oneH)) {
-                V3 d = V3{ af.lgripO[0] - fg[0], af.lgripO[1] - fg[1], af.lgripO[2] - fg[2] };
-                float dist = sqrtf(Dot(d, d));
-                if (dist < g_cfg.grabDistance * s) { grabbing = true; xr::Haptic(0, 0.5f, 0.05f); LOG("arms: two-handed grip (%s, %.2f m, hand span %.2f)", oneH ? "pistol" : "rifle", dist / s, arms::LastHandSpan()); }
-                else LOG("arms: left grip %.2f m from the weapon (span %.2f, %s): not grabbing", dist / s, arms::LastHandSpan(), oneH ? "pistol" : "rifle");
+            const bool gripBlocked=!af.weapon || controls::PhysicalThrowClaimed(0)
+                || arms::ManualAmmoHandBusy(true) || controls::AmmoPouchAdjusting()
+                || (controls::MortarControls() && arms::MortarPhysicalMode())
+                || !controls::HandPresentationControls() || controls::CinematicControls();
+            const bool gripPaused=grabbing && !gripBlocked && xr::InputPublicationPaused();
+            if (gripPaused) g=true;
+            if (grabbing && !gripPaused && (!rOk || !lOk)) LOG("arms: two-handed grip ended (%s controller not tracked)", !rOk ? "right" : "left");
+            if ((!gripPaused && (!rOk || !lOk)) || gripBlocked) grabbing=false;
+            const auto now=GetTickCount64();
+            if (!g || gripBlocked || !af.handAuthority || !af.leftAuthority)
+                gripIntent.Clear();
+            else if (!gripDown)
+                gripIntent.Press(now);
+            if (!grabbing && gripIntent.Pending(now)) {
+                float fg[3];bool oneH=true;
+                if(arms::SpecialPumpGripReach(af)) {
+                    grabbing=true;gripIntent.Clear(); // The reload gesture supplies the pickup haptic.
+                } else if(arms::ManualReloadClaimsLeftGrip(af)) {
+                    gripIntent.Clear();
+                } else if(arms::Foregrip(af.weapon,fg,oneH,&af)) {
+                    const V3 offset{af.lgripO[0]-fg[0],af.lgripO[1]-fg[1],af.lgripO[2]-fg[2]};
+                    if(fc2vr::presentation::SupportGripReach(offset,g_cfg.grabDistance,s,oneH)) {
+                        grabbing=true;gripIntent.Clear();
+                        xr::Haptic(0,.5f,.05f);
+                        LOG("arms: two-handed grip (%s, %.2f m, hand span %.2f)",
+                            oneH?"sidearm":"rifle",sqrtf(Dot(offset,offset))/s,arms::LastHandSpan());
+                    }
+                }
             }
             if (!g && grabbing) LOG("arms: two-handed grip released (grip button)");
             if (!g) grabbing = false;
             gripDown = g;
             af.twoHand = grabbing;
-            controls::SetLeftGripClaimed(grabbing); g_twoHandGrip = grabbing;
+            controls::SetLeftGripClaimed(grabbing || arms::ManualAmmoHandBusy() || arms::ManualPistolLeftBusy()
+                || controls::AmmoPouchAdjusting() || arms::PhysicalUnjamActive(),grabbing?af.weapon:nullptr);
+            g_twoHandGrip = grabbing;
+        }
+        // Scripted sequences keep their native arm animation in stereo too.
+        // Panel anchoring must not decide who owns the character's pose.
+        if (controls::CinematicControls()) {
+            af.handValid=af.leftValid=af.headValid=false; af.twoHand=false;
+            controls::SetLeftGripClaimed(false); g_twoHandGrip=false;
+        }
+        if(af.headValid && af.handValid && !af.twoHand) {
+            const V3 distance{af.gripO[0]-af.headO[0],af.gripO[1]-af.headO[1],af.gripO[2]-af.headO[2]};
+            af.scopeReleased=g_scopeRelease.PresentFor(af.weapon,std::sqrt(Dot(distance,distance))/s);
         }
         arms::SubmitFrame(af);
     }
 
 }
 
+// Drain once before either eye, or on menu-only frames. No half-frame changes.
+static void ApplyNotebookRenderSettings() {
+    using notebook::Id;
+    AcquireSRWLockExclusive(&g_notebookLock);
+    const auto value=g_notebookValues;const notebook::Mask changed=g_notebookRenderChanged;
+    g_notebookRenderChanged=0;
+    ReleaseSRWLockExclusive(&g_notebookLock);
+    if(!changed) return;
+    auto has=[&](Id id){return (changed&notebook::Bit(id))!=0;};
+    auto native=[&](Id id){return notebook::NativeValue(id,value[id]);};
+    if(has(Id::DesktopMirror)) g_cfg.desktopMirror=value[Id::DesktopMirror];
+    if(has(Id::CullMode)) {g_cfg.cullMode=g_cullMode=value[Id::CullMode];g_reflWide=false;}
+    if(has(Id::GrassHeadYawFix)) grass_facing::Configure(value[Id::GrassHeadYawFix]!=0);
+    if(has(Id::QuestAlignment)) {
+        g_handAlignment.automatic=value[Id::QuestAlignment]!=0;
+        xr::InvalidateForRecenter(); // invalidate cached poses, without changing calibration or recenter position
+    }
+    if(has(Id::RoomScale)) {
+        g_rsOn=value[Id::RoomScale]!=0;
+        // Cancel requests, not committed movement. The renderer still drains
+        // the movement ledger/delay queue after disabling, preserving the view.
+        arms::SetRoomScaleOffset(nullptr,{},g_rsApplied,g_rsEpoch,false);
+    }
+    if(has(Id::MalariaAttacks)) s_noMalaria.store(value[Id::MalariaAttacks]==0);
+    if(has(Id::UnlimitedPills)) s_pillsUnlimited.store(value[Id::UnlimitedPills]!=0);
+    if(has(Id::ProtectBuggy)) s_protBuggy.store(value[Id::ProtectBuggy]!=0);
+    if(has(Id::ProtectGlider)) s_protGlider.store(value[Id::ProtectGlider]!=0);
+    if(has(Id::ProtectATV)) s_protAtv.store(value[Id::ProtectATV]!=0);
+    if(has(Id::Height)) g_cfg.heightOffset=native(Id::Height);
+    if(has(Id::Cinematic)) g_cfg.cinematicPanels=value[Id::Cinematic];
+    if(has(Id::SteadyCamera)) g_cfg.steadyCam=value[Id::SteadyCamera];
+    if(has(Id::HudScale)) g_cfg.hudScale=native(Id::HudScale);
+    if(has(Id::MenuDistance)) g_cfg.menuDistance=native(Id::MenuDistance);
+    if(has(Id::MenuWidth)) g_cfg.menuWidth=native(Id::MenuWidth);
+    if(has(Id::HidePrompts)) g_cfg.hidePrompts=value[Id::HidePrompts];
+    if(has(Id::HideStatusHud)) g_cfg.hideStatusHud=value[Id::HideStatusHud];
+    if(has(Id::TutorialCards)) g_cfg.vrTutorials=value[Id::TutorialCards];
+    if(has(Id::HideHurt)) g_cfg.hideHurt=value[Id::HideHurt];
+    if(has(Id::AmmoPanel)) g_cfg.ammoPanel=value[Id::AmmoPanel];
+    if(has(Id::GrenadePanel)) g_cfg.grenPanel=value[Id::GrenadePanel];
+    if(has(Id::MapClock)) g_cfg.mapClock=value[Id::MapClock];
+    if(has(Id::Clock24)) g_cfg.mapClock24=value[Id::Clock24];
+    if(has(Id::MapHealth)) g_cfg.mapHealth=value[Id::MapHealth];
+    if(has(Id::ReticleDot)) g_cfg.reticleDot=value[Id::ReticleDot];
+    if(has(Id::ShadowExpanded)) g_cfg.shadowExpanded=value[Id::ShadowExpanded];
+    if(has(Id::ShadowReach)) g_cfg.shadowRadial=native(Id::ShadowReach);
+    if(has(Id::ShareShadows)) g_cfg.shareShadows=value[Id::ShareShadows];
+    if(has(Id::ShadowExpanded)) g_shadowFarOn=g_cfg.shadowExpanded!=0;
+    if(has(Id::ShadowExpanded)||has(Id::ShadowReach)||has(Id::ShareShadows)) {
+        g_shLeftDone=false;g_shLeftN=0;g_shAtlas=nullptr;g_shSkipCull=false;
+    }
+    if(has(Id::MenuDistance)||has(Id::MenuWidth)) xr::ResetPanelAnchor();
+    if(has(Id::HoldLostTracking)) xr::SetHoldLostPose(value[Id::HoldLostTracking]!=0);
+    if(has(Id::ScopeCrosshair)) xr::SetScopeCrosshair(value[Id::ScopeCrosshair]);
+    LOG("notebook: render settings applied mask=%016llx:%016llx",static_cast<unsigned long long>(changed.high),static_cast<unsigned long long>(changed.low));
+}
 static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4,
         uint32_t a5, uint32_t a6, uint32_t a7, uint32_t a8, uint32_t a9, uint32_t a10, uint32_t a11, uint32_t a12, uint32_t a13) {
     static bool inside = false;
@@ -3733,6 +4761,22 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
         return;
     }
     inside = true;
+    // Save reloads keep the pause action map and use a different picture than
+    // startup. Observe the actual loading object, then render its native flat
+    // viewport once. Its completed UI is only available at Present; stereo,
+    // late hands and the desktop eye copy must not replace that image first.
+    const bool nativeLoading=NativeLoadingOwner()!=0;
+    const bool loadingReference=nativeLoading || g_loadingPresentation.FilterScene(controls::LoadingControls());
+    ObserveLoadingReference(loadingReference);
+    if(nativeLoading) {
+        xr::PollEvents();xr::FrameViews fv{};
+        const bool begun=xr::BeginFrame(fv);
+        o_RenderViewport(self,edx,a1,a2,a3,a4,a5,a6,a7,a8,a9,a10,a11,a12,a13);
+        if(begun) { g_screenFrame=true;g_screenNativeLoading=true;g_screenFv=fv; }
+        g_eyesThisFrame=begun;g_vpEyes=false;
+        inside=false;return;
+    }
+    ApplyNotebookRenderSettings();
     perf::SetPhase(perf::P_WAIT);
     Trace("VP>");
     double tStart = NowMs();
@@ -3776,18 +4820,38 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
     if (begun) {
         static uint64_t lastSpaceGeneration = 0;
         if (lastSpaceGeneration != fv.spaceGeneration) {
-            lastSpaceGeneration = fv.spaceGeneration; g_ref.valid = false; g_scopeOn = false;
+            lastSpaceGeneration = fv.spaceGeneration; g_ref.valid = false; g_scopeOn = false; g_scopeRelease.Reset();
             LOG("tracking: LOCAL generation %llu; auto-recenter before using new space", (unsigned long long)fv.spaceGeneration);
         }
     }
-    if (begun && fv.valid && fv.positionValid) {
+    if(g_ref.valid && fc2vr::tracking::RoomScaleReferenceChanged(g_rsEpoch,arms::CurrentRoomScaleEpoch())) {
+        // A loading pulse or pawn replacement can reach the game owner after
+        // DoRecenter. Adopt its newer ledger only with fresh scene/tracking data.
+        g_ref.valid=false;arms::SubmitFrame({});
+        controls::SetBodyForward(0,-1,false,false);
+    }
+    if (begun && fv.valid && fv.positionValid && fv.poseTracked) {
         // Head pose = midpoint of the eyes, orientation of the left eye (identical on HMDs).
         XrPosef head = fv.views[0].pose;
         head.position.x = 0.5f * (fv.views[0].pose.position.x + fv.views[1].pose.position.x);
         head.position.y = 0.5f * (fv.views[0].pose.position.y + fv.views[1].pose.position.y);
         head.position.z = 0.5f * (fv.views[0].pose.position.z + fv.views[1].pose.position.z);
-        if (!g_ref.valid) { DoRecenter(head); g_refYTime = NowMs(); }
+        const double referenceNow=NowMs();
+        const auto referenceBody=arms::ReadBodyPoses();
+        const auto* referenceCamera=(uint8_t*)(uintptr_t)(a4-4)+vp::RenderCam;
+        const bool referenceReady=g_loadingReference.Ready(loadingReference,fv.poseTracked,
+            !controls::MenuControls()&&!controls::LoadingControls(),referenceBody.latest,
+            GetV3((uint8_t*)referenceCamera,cam::Pos),referenceNow);
+        if ((!g_ref.valid || g_loadingReference.Pending()) && referenceReady) {
+            DoRecenter(head);g_refYTime=referenceNow;
+            if(g_loadingReference.Pending())LOG("tracking-162: new loaded scene rebased from tracked head %.3f %.3f %.3f",head.position.x,head.position.y,head.position.z);
+            g_loadingReference.Rebased();arms::SetLoadingTransition(false);
+        }
         Hotkeys(&head);
+        if (controls::TakeShadowTestToggle() && controls::NormalControls() && !controls::MenuControls()) {
+            if (dlssfc2::SnapshotEnabled()) dlssfc2::ArmSnapshot();
+            else ToggleShadowCoverage("left Y hold");
+        }
         {   // v222: recenter from the controllers - "Recentering 3, 2, 1" in front of the player, then the recenter
             static double rcAt = 0; static int rcShown = 0;
             if (controls::TakeRecenterRequest() && rcAt == 0) { rcAt = NowMs(); rcShown = 0; }
@@ -3797,13 +4861,13 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
                 else { DoRecenter(head); g_refYTime = NowMs(); rcAt = 0; g_toastUntil = 0; }
             }
         }
-        UpdateHeightRef(head.position.y, NowMs());
-        // Publish once per frame; a temporary uncompensated publication here
-        // could make a concurrent input poll count the physical turn twice.
+        if(!loadingReference&&!g_loadingReference.Pending())UpdateHeightRef(head.position.y, NowMs());
         float corrected=0,transferred=0;uint64_t reference=0;
-        arms::BodyYawBasis(0,false,corrected,transferred,reference);
-        const float c=cosf(transferred),s=sinf(transferred);
-        controls::SetBodyForward(c*g_ref.fwdH.x+s*g_ref.fwdH.z,-s*g_ref.fwdH.x+c*g_ref.fwdH.z,g_ref.valid);
+        bool anatomical=false;
+        arms::BodyYawBasis(0,false,corrected,transferred,reference,&anatomical);
+        anatomical=anatomical && controls::LocomotionControls() && !controls::VehicleMode() && !controls::MountedWeapon() && !g_riding;
+        controls::SetBodyForward(g_ref.fwdH.x,g_ref.fwdH.z,
+            g_ref.valid&&!loadingReference&&!g_loadingReference.Pending(),anatomical);
         if ((g_frame % 900) == 0) LOG("head: y=%.3f refY=%.3f -> view offset %+.3f m", head.position.y, g_ref.pos.y, head.position.y - g_ref.pos.y + g_cfg.heightOffset);
     }
     D3D10_TEXTURE2D_DESC bbd{};
@@ -3811,8 +4875,11 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
     bool sizeOk = g_eyeTex ? (bb != nullptr) : (bb && bbd.Width == g_xrW && bbd.Height == g_xrH);
     if (bb && !sizeOk) { static UINT warned = 0; if (warned++ % 900 == 0) LOG("backbuffer %ux%u != XR %ux%u: eye copies skipped", bbd.Width, bbd.Height, g_xrW, g_xrH); }
     if (bb) { bb->Release(); }  // the texture object stays valid for this frame; no reference is held past it
+    // Scripted camera zooms are not weapon scopes. In particular, an entry/exit
+    // animation must not open a scope panel or teach the held gun a false scope.
     // Zoom detection from the game camera's horizontal FOV (radians).
-    if (begun && fv.valid && fv.positionValid && g_cfg.scopeMode && sizeOk) {
+    bool trackedWeaponScope=false;
+    if (begun && fv.valid && fv.positionValid && g_cfg.scopeMode && sizeOk && !controls::CinematicControls() && !controls::LoadingControls()) {
         float fov = F<float>((uint8_t*)(uintptr_t)(a4 - 4) + vp::RenderCam, cam::Fov);
         if (fov > 0.05f && fov < 3.0f) {
             const bool mono = controls::MonocularOut();   // v212: the game zooms all the time the monocular is out
@@ -3820,15 +4887,22 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
             // no gun scope view
             static double monoLast = -1e9; if (mono || arms::MonoEquipped()) monoLast = NowMs();
             const bool afterMono = !mono && (arms::MonoEquipped() || controls::MapControls() || (NowMs() - monoLast < 30000.0 && !controls::NormalControls()));
-            if (!g_scopeOn && !mono && !afterMono) { if (fov > g_fovBase) g_fovBase = fov; else g_fovBase += (fov - g_fovBase) * 0.0005f; }
-            bool was = g_scopeOn;
+            void* wpn = arms::CurrentWeapon();
+            trackedWeaponScope=!mono && !afterMono && g_cfg.scopeFromWeapon && controls::Active()
+                && controls::HandPresentationControls() && arms::ScopedWeaponPose(wpn);
+            if (!g_scopeOn && !mono && !afterMono && (!trackedWeaponScope || !controls::SightsUp())) {
+                if (fov > g_fovBase) g_fovBase = fov;
+                else g_fovBase += (fov - g_fovBase) * 0.0005f;
+            }
+            static void* previousScopeWeapon=nullptr;
+            const bool was=g_scopeOn && (mono || previousScopeWeapon==wpn);
+            previousScopeWeapon=wpn;
             // Weapons seen zooming past the scope ratio are remembered as scoped: next time the scope view opens as soon
             // as the weapon reaches the face (no raise animation) and closes as soon as it leaves.
             static void* scoped[64]; static int nScoped = 0;
-            void* wpn = arms::CurrentWeapon();
             bool known = false; for (int i = 0; i < nScoped; ++i) if (scoped[i] == wpn) known = true;
             bool sights = controls::SightsUp() && (g_twoHandGrip || !g_cfg.scopeNeedsGrip);
-            if (wpn && !known && fov < g_fovBase * g_cfg.scopeFovRatio && nScoped < 64) { scoped[nScoped++] = wpn; known = true; LOG("scope: weapon %p has a scope", wpn); }
+            if (!mono && !afterMono && wpn && !known && fov < g_fovBase * g_cfg.scopeFovRatio && nScoped < 64) { scoped[nScoped++] = wpn; known = true; LOG("scope: weapon %p has a scope", wpn); }
             // Weapons without a scope: the game's iron-sight pose would pull the gun to the camera (it seems to lock to
             // the body), and in VR you aim down the real sights anyway. A weapon held at the face for ScopeTestMs without
             // zooming past the scope ratio is remembered as unscoped and never gets the sight button again.
@@ -3840,10 +4914,17 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
                     if (testW != wpn) { testW = wpn; testT = tn; }
                     else if (tn - testT > g_cfg.scopeTestMs && nPlain < 64) { plain[nPlain++] = wpn; isPlain = true; LOG("scope: weapon %p has no scope (iron sights off for it)", wpn); }
                 } else testW = nullptr;
-                controls::SetSightsAllowed(!(g_cfg.ironSights == 0 && isPlain));
+                controls::SetSightsAllowed(trackedWeaponScope || !(g_cfg.ironSights == 0 && isPlain));
             }
-            if (mono) g_scopeOn = controls::MonocularAtFace();   // the monocular: scope view only at the eye
+            const bool wasReleased=g_scopeRelease.Released();
+            const bool aimIntent=sights && (!g_cfg.scopeNeedsGrip || xr::Hand(0).squeeze>.35f);
+            const float ratio=fov/g_fovBase;
+            g_scopeRelease.Update(trackedWeaponScope?wpn:nullptr,fv.spaceGeneration,GetTickCount64(),
+                was,aimIntent,ratio);
+            if(!wasReleased && g_scopeRelease.Released()) LOG("scope: tracked exit during zoom (weapon %p)",wpn);
+            if (mono) g_scopeOn = controls::MonocularAtFace() && arms::MonoEquipped();   // the monocular: scope view only at the eye
             else if (afterMono) g_scopeOn = false;
+            else if (trackedWeaponScope) g_scopeOn=fc2vr::presentation::ShowTrackedScope(was,aimIntent,ratio,g_cfg.scopeFovRatio,g_scopeRelease);
             else if (g_cfg.scopeInstant && controls::Active() && known) g_scopeOn = sights;
             else if (!g_scopeOn && g_fovBase > 0 && fov < g_fovBase * g_cfg.scopeFovRatio) g_scopeOn = true;
             else if (g_scopeOn && fov > g_fovBase * (g_cfg.scopeFovRatio + 0.05f)) g_scopeOn = false;
@@ -3859,8 +4940,11 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
                 V3 p = mid + fwd * g_cfg.scopeDistance;
                 g_scopePose.position = { p.x, p.y, p.z };
             }
-        }
-    } else if (!g_cfg.scopeMode) g_scopeOn = false;
+        } else g_scopeRelease.Reset();
+    } else {
+        g_scopeRelease.Reset();
+        if (!g_cfg.scopeMode || controls::CinematicControls() || controls::LoadingControls()) g_scopeOn = false;
+    }
     if (begun && fv.valid && fv.positionValid && g_scopeOn && g_cfg.scopeFollowHead) {
         const XrPosef& h0 = fv.views[0].pose;
         V3 mid = (ToV3(fv.views[0].pose.position) + ToV3(fv.views[1].pose.position)) * 0.5f;
@@ -3871,7 +4955,9 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
     }
     // Snapshot the unposed native camera and recenter state BEFORE publishing arms
     // or posing scope/cull/eye cameras. Stateful smoothing advances once per frame.
-    const bool poseReady = begun && fv.valid && fv.positionValid && g_ref.valid;
+    const bool poseReady = begun && fv.valid && fv.positionValid && fv.poseTracked && g_ref.valid
+        && !loadingReference && !g_loadingReference.Pending();
+    if(!poseReady)arms::SubmitFrame({});
     if (controls::MountedWeapon()) {   // v234 test 88: the mounted gun's heading for motion aiming (the unposed game camera)
         auto* nat = (uint8_t*)(uintptr_t)(a4 - 4) + vp::RenderCam;
         const float fx = F<float>(nat, cam::World + 16), fy = F<float>(nat, cam::World + 20), fz = F<float>(nat, cam::World + 24);
@@ -3884,45 +4970,88 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
             auto* native=(uint8_t*)(uintptr_t)(a4-4)+vp::RenderCam;
             const float yaw=atan2f(F<float>(native,cam::World+20),F<float>(native,cam::World+16));
             if(std::isfinite(yaw) && fabsf(fc2vr::body_yaw::Wrap(yaw-heading-fc2vr::body_yaw::Pi/2))<0.05f){
-                announced=true;LOG("native-save-ready: on-foot player and unposed camera aligned native=%.6f camera=%.6f",heading,yaw);
+                announced=true;LOG("native-save-ready: on-foot player and unposed camera aligned native=%.6f camera=%.6f position=%.3f,%.3f,%.3f",
+                    heading,yaw,position[0],position[1],position[2]);
             }
         }
     }
     float scopeO[3]{}, scopeD[3]{};
     arms::RayContext scopeContext;
+    static float lastScopeOrigin[3]{},lastScopeDirection[3]{};
+    static arms::RayContext lastWeaponScope;
+    static uint64_t lastScopeTime=0,lastScopeSpace=0;
+    const bool scopeClosing=g_scopeRelease.Closing();
     const bool monoScope = poseReady && g_scopeOn && controls::MonocularAtFace();
-    const bool weaponScope = poseReady && g_scopeOn && !monoScope && g_cfg.scopeFromWeapon
-        && controls::Active() && arms::SightRay(scopeO, scopeD, &scopeContext);
+    const bool wantWeaponScope=poseReady && g_scopeOn && !monoScope && g_cfg.scopeFromWeapon && controls::Active();
+    const uint64_t scopeNow=GetTickCount64();
+    const bool liveWeaponScope=wantWeaponScope && !scopeClosing && arms::SightRay(scopeO, scopeD, &scopeContext,true);
+    const bool heldWeaponScope=wantWeaponScope && !liveWeaponScope && trackedWeaponScope && lastWeaponScope.weapon
+        && lastWeaponScope.weapon==arms::CurrentWeapon() && lastScopeSpace==fv.spaceGeneration
+        && (scopeClosing || (scopeNow>=lastScopeTime && scopeNow-lastScopeTime<=100));
+    const bool weaponScope=liveWeaponScope||heldWeaponScope;
+    if(heldWeaponScope) {
+        std::memcpy(scopeO,lastScopeOrigin,sizeof scopeO);std::memcpy(scopeD,lastScopeDirection,sizeof scopeD);
+        scopeContext=lastWeaponScope;
+    } else if(liveWeaponScope) {
+        lastWeaponScope=scopeContext;lastScopeTime=scopeContext.source.receivedMs;lastScopeSpace=fv.spaceGeneration;
+    } else lastWeaponScope={};
     if (monoScope) scopeContext = {xr::CurrentInputStamp(),arms::CurrentWeapon()};
-    if (weaponScope && g_cfg.scopeForward > 0) {   // v234 test 87: the sight line starts at the aiming eye (calibration), well behind the
+    if (liveWeaponScope && g_cfg.scopeForward > 0) {   // v234 test 87: the sight line starts at the aiming eye (calibration), well behind the
         // gun - the scope camera starts past the weapon so its own model (the crossbow's limbs and bolt) can't fill the view
         float l = sqrtf(scopeD[0] * scopeD[0] + scopeD[1] * scopeD[1] + scopeD[2] * scopeD[2]);
         if (l > 1e-4f) for (int k = 0; k < 3; ++k) scopeO[k] += scopeD[k] / l * g_cfg.scopeForward;
     }
     const bool renderScope = monoScope || weaponScope;
-    const bool renderStereo = poseReady && !g_scopeOn && fv.shouldRender && g_stereoOn && sizeOk;
+    const bool showScopePanel=g_scopeOn && (!trackedWeaponScope || renderScope);
+    static bool scopeRayRendered=false, previousScopeMono=false;
+    const bool scopeEntry=renderScope && (!scopeRayRendered || monoScope!=previousScopeMono);
+    if ((!renderScope || heldWeaponScope) && scopeRayRendered) arms::ClearScopeRay();
+    scopeRayRendered=renderScope;
+    previousScopeMono=monoScope;
+    const bool turretHandoff=controls::TurretMountViewPending() || arms::TurretExitTransition();
+    const bool renderStereo = poseReady && !showScopePanel && fv.shouldRender && g_stereoOn && sizeOk
+        && !(g_cfg.cinematicPanels && controls::CinematicControls() && !turretHandoff);
+    if(!g_rsOn || !poseReady || !renderStereo)
+        arms::SetRoomScaleOffset(nullptr,{},g_rsApplied,g_rsEpoch,false);
     // A native flat fallback still uses its native camera: keep its hands raw too.
-    if (g_rsOn && poseReady) {   // v231 room-scale: the body was moved after the head - move the recenter point along
-        static V3 pending[4]; static int pn = 0;
+    g_rsTraceTaken={};g_rsTraceApplied={};
+    if (poseReady) {   // Drain acknowledgements even after room-scale is disabled: the body was moved after the head - move the recenter point along
         float mv[3]; V3 m{ 0, 0, 0 };
-        if (arms::TakeRoomScaleMoved(mv)) m = { mv[0], mv[1], mv[2] };
+        if (arms::TakeRoomScaleMoved(mv,g_rsEpoch)) m = { mv[0], mv[1], mv[2] };
         int dl = g_rsDelay < 0 ? 0 : g_rsDelay > 3 ? 3 : g_rsDelay;
-        for (int i = pn; i < dl; ++i) pending[i] = { 0, 0, 0 };
-        pn = dl;
+        for (int i = g_rsPendingCount; i < dl; ++i) g_rsPending[i] = { 0, 0, 0 };
+        g_rsPendingCount = dl;
         V3 apply = m;
-        if (dl > 0) { apply = pending[0]; for (int i = 0; i + 1 < dl; ++i) pending[i] = pending[i + 1]; pending[dl - 1] = m; }
-        if (apply.x != 0 || apply.y != 0) {
-            const GameBasis gb = BasisFromGameCam((uint8_t*)(uintptr_t)(a4 - 4) + vp::RenderCam);
+        if (dl > 0) { apply = g_rsPending[0]; for (int i = 0; i + 1 < dl; ++i) g_rsPending[i] = g_rsPending[i + 1]; g_rsPending[dl - 1] = m; }
+        g_rsTraceTaken=m;g_rsTraceApplied=apply;
+        g_rsApplied=g_rsApplied+apply;
+        if (apply.x != 0 || apply.z != 0) {
             float ws = g_cfg.worldScale > 0 ? g_cfg.worldScale : 1.0f;
-            float dr = (apply.x * gb.R.x + apply.y * gb.R.y) / ws, df = (apply.x * gb.F.x + apply.y * gb.F.y) / ws;
-            g_ref.pos.x += g_ref.rightH.x * dr + g_ref.fwdH.x * df;
-            g_ref.pos.z += g_ref.rightH.z * dr + g_ref.fwdH.z * df;
+            // The movement was converted with the basis which requested it.
+            // Applying a delayed world delta through today's yaw made turning
+            // change the amount/direction acknowledged in tracking space.
+            g_ref.pos.x += (g_ref.rightH.x*apply.x-g_ref.fwdH.x*apply.z)/ws;
+            g_ref.pos.z += (g_ref.rightH.z*apply.x-g_ref.fwdH.z*apply.z)/ws;
         }
     }
     const PoseFrame frame = poseReady
-        ? PreparePoseFrame(g_frame, (uint8_t*)(uintptr_t)(a4 - 4) + vp::RenderCam, renderScope || renderStereo) : PoseFrame{};
+        ? PreparePoseFrame(g_frame, (uint8_t*)(uintptr_t)(a4 - 4) + vp::RenderCam,
+            renderScope || renderStereo,.5f*(fv.views[0].pose.position.y+fv.views[1].pose.position.y)) : PoseFrame{};
+    damage_hud::Prepare(frame,fv,poseReady && (renderStereo || renderScope));
+    {   // Keep the loading-time inventory placeholder out of both diagnostics.
+        static fc2vr::diagnostics::ArmedGate gate;
+        const auto weapon=arms::ReadDiagnosticWeapon(); const double now=NowMs();
+        const bool playable=poseReady && renderStereo && controls::NormalControls() && !controls::MenuControls()
+            && controls::VehicleMode()==0 && !g_riding && !controls::ItemControls()
+            && weapon.timeMs<=now && now-weapon.timeMs<250;
+        g_armedDiagnosticMs=gate.Update(now,playable,weapon.owner,weapon.modelKey);
+    }
     if(!poseReady)grass_facing::Pose(0,0,false);
     if (poseReady) {   // arms/weapon/shots follow the controllers on every frame, scoped or not
+        // Profile after the brief GPU capture has finished, so its synchronous
+        // diagnostic copies do not masquerade as normal rendering cost.
+        if (g_cfg.profile==2 && g_armedDiagnosticMs>=7000 && (g_cfg.autoVehicleTrace!=4 || g_autoTraceComplete))
+            perf::StartSampler(GetCurrentThreadId(),20000);
         float yaw=0,basis=0,transfer=0;uint64_t reference=0;
         const V3 head=QRot(fv.views[0].pose.orientation,{0,0,-1});
         const bool supported=arms::BodyYawBasis(0,false,basis,transfer,reference);
@@ -3931,6 +5060,8 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
         grass_facing::Pose(yaw,atan2f(worldHead.y,worldHead.x),facingValid);
         uint8_t* rc0 = (uint8_t*)(uintptr_t)(a4 - 4) + vp::RenderCam;
         SubmitArmsFrame(fv, rc0, frame);
+        OnFootTrace(frame,fv,renderStereo);
+        VehicleTrace(frame,0);
         {   // v232 mocap 'X' record: this frame's poses (eyes are added in the eye loop)
             float* x = cbcap::mx; memset(x, 0, sizeof cbcap::mx);
             double t = NowMs(); memcpy(x, &t, 8); uint32_t sq = (uint32_t)frame.sequence; memcpy(x + 2, &sq, 4); uint32_t fl = (uint32_t)controls::VehicleMode() | (g_riding ? 0x100u : 0u); memcpy(x + 3, &fl, 4);
@@ -3944,12 +5075,16 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
             uint64_t ds = (uint64_t)fv.displayTime; memcpy(x + 86, &ds, 8);
             cbcap::mxValid = true;
         }
-        if (g_rsOn) {   // v231: the head's horizontal offset from the body (recenter point), game space
+        if (g_rsOn) {   // Neck translation drives native room movement; eye rotation remains in the view.
             V3 mid = (ToV3(fv.views[0].pose.position) + ToV3(fv.views[1].pose.position)) * 0.5f;
-            fc2vr::tracking::Vec3 t = frame.reference.Position({ mid.x, mid.y, mid.z });
-            fc2vr::tracking::Vec3 g = frame.game.Direction({ t.x, 0, t.z });
+            const V3 forward=QRot(fv.views[0].pose.orientation,{0,0,-1}),up=QRot(fv.views[0].pose.orientation,{0,1,0});
+            fc2vr::tracking::Vec3 movement{};
+            const bool pivotValid=g_roomPivot.MovementPoint({mid.x,mid.y,mid.z},{forward.x,forward.y,forward.z},{up.x,up.y,up.z},movement);
+            fc2vr::tracking::Vec3 t = frame.reference.Position(movement);
+            fc2vr::tracking::Vec3 g = frame.gameplay.Direction({ t.x, 0, t.z });
             float ws = frame.worldScale; float o3[3] = { g.x * ws, g.y * ws, 0 };
-            arms::SetRoomScaleOffset(o3, true);
+            arms::SetRoomScaleOffset(o3,frame.gameplay,g_rsApplied,g_rsEpoch,
+                pivotValid && renderStereo && !g_riding && !frame.mountHandoff && !arms::Swimming());
         }
         if (controls::FlashlightOn()) {   // v220: the head in game space for the flashlight (placed by the game thread)
             const XrPosef& h0 = fv.views[0].pose;
@@ -3962,7 +5097,18 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
             arms::SetHeadWorld(p3, d3, u3);
         }
     }
-    if (poseReady && g_scopeOn) {
+    const bool localMapWorld = poseReady && controls::LocalMapControls() && !controls::MenuControls()
+        && !controls::VehicleMode() && !g_riding;
+    const bool heldMonocular = controls::MonocularOut();
+    static fc2vr::presentation::MonocularCullLens monocularCull;
+    fc2vr::presentation::CullLens stereoLens{};
+    if (localMapWorld) {
+        auto* nativeCull=(uint8_t*)(uintptr_t)(a4 - 4)+vp::CullCam;
+        const auto aspect=F<float>(nativeCull,cam::Aspect);
+        stereoLens=monocularCull.Update(true,heldMonocular || arms::MonoEquipped(),fv.spaceGeneration,
+            GetTickCount64(),{F<float>(nativeCull,cam::Fov),aspect},{g_fovBase,aspect});
+    } else monocularCull={};
+    if (poseReady && showScopePanel) {
         hang::Mark("scope view render");
         // the scope looks along the weapon's sight line (smoothed, like CrysisVR's zoomed weapon)
         uint8_t* view = (uint8_t*)(uintptr_t)(a4 - 4);
@@ -3980,26 +5126,37 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
         }
         if (renderScope) {
             V3 pos = frame.game.Position({ ro[0], ro[1], ro[2] }), dir = Norm(frame.game.Direction({ rd[0], rd[1], rd[2] }));
-            static V3 sm{ 0, 0, 0 }; static double tPrev = 0;
+            const V3 gameplayPos=frame.gameplay.Position({ro[0],ro[1],ro[2]}),gameplayDir=Norm(frame.gameplay.Direction({rd[0],rd[1],rd[2]}));
+            static V3 sm{ 0, 0, 0 },smGameplay{}; static double tPrev = 0;
             static arms::RayContext previousScope;
-            const bool scopeReset = previousScope.weapon != scopeContext.weapon
+            const bool scopeReset = scopeEntry || previousScope.weapon != scopeContext.weapon
                 || !fc2vr::authority::SameContext(previousScope.source,scopeContext.source,0)
                 || !fc2vr::authority::SameContext(previousScope.source,scopeContext.source,1);
             previousScope = scopeContext;
             double tNow = NowMs(); float dt = tPrev > 0 ? (float)((tNow - tPrev) * 0.001) : 1.0f; tPrev = tNow;
             float k = scopeReset || (sm.x == 0 && sm.y == 0 && sm.z == 0) || dt > 0.5f ? 1.0f : 1.0f - expf(-dt / fmaxf(0.001f, g_cfg.scopeSmoothing));
             sm = Norm(sm * (1 - k) + dir * k);
+            smGameplay=Norm(smGameplay*(1-k)+gameplayDir*k);
             // the crossbow's bolt reload zooms the game's camera out and back in (to ~73 deg): the scope keeps its zoom
             static float heldFov = 0; static bool holding = false; static double holdT = 0;
             float sfov = rsave.fov;
-            if (arms::ProjectileReloadActive() && heldFov > 0.01f) { if (!holding) holdT = NowMs(); holding = true; }
+            if(scopeReset || scopeClosing) { heldFov=0;holding=false; }
+            else if (arms::ProjectileReloadActive() && heldFov > 0.01f) { if (!holding) holdT = NowMs(); holding = true; }
             else if (holding && (rsave.fov <= heldFov * 1.08f || NowMs() - holdT > 6000.0)) holding = false;   // zoomed back in (or given up)
             if (holding) sfov = heldFov; else heldFov = rsave.fov;
             float th = tanf(sfov * 0.5f), tv = th / fmaxf(0.1f, rsave.aspect);
             float gameW[16]; memcpy(gameW, &F<float>(rc, cam::World), 64);
             PoseCamera(rc, pos, sm, { 0, 0, 1 }, -th, th, -tv, tv, false);
             if (monoRay) arms::SetMonoCams(gameW, &F<float>(rc, cam::World));   // v217: the model is hidden at the eye (the mod draws the ring)
-            { float o3[3] = { pos.x, pos.y, pos.z }, d3[3] = { sm.x, sm.y, sm.z }; arms::SetScopeRay(o3, d3, scopeContext); }
+            if(!heldWeaponScope) {
+                float o3[3] = { gameplayPos.x,gameplayPos.y,gameplayPos.z }, d3[3] = { smGameplay.x,smGameplay.y,smGameplay.z };
+                arms::SetScopeRay(o3, d3, scopeContext,{pos.x,pos.y,pos.z},{sm.x,sm.y,sm.z});
+                if(weaponScope) {
+                    const auto direction=frame.game.ReferenceDirection(sm);
+                    lastScopeDirection[0]=direction.x;lastScopeDirection[1]=direction.y;lastScopeDirection[2]=direction.z;
+                    std::memcpy(lastScopeOrigin,scopeO,sizeof scopeO);
+                }
+            }
             PoseCamera(cc, pos, sm, { 0, 0, 1 }, -th * 1.2f, th * 1.2f, -tv * 1.2f, tv * 1.2f, false);
             posed = true;
         }
@@ -4039,6 +5196,7 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
             if (g_cullMode != 2) {
                 g_reflFov = 2.0f * atanf(th); g_reflAsp = th / tv; g_reflWide = (g_cullMode == 1 || g_cullMode == 3);
                 float fov0 = F<float>(cc, cam::Fov), asp0 = F<float>(cc, cam::Aspect);
+                if (stereoLens.Valid()) { fov0=stereoLens.fov; asp0=stereoLens.aspect; }
                 PoseCamera(cc, pos, dir, up, -th, th, -tv, tv, false);
                 if (g_cullMode == 1 || g_cullMode == 3) {
                     // Keep the wide VR frustum planes, but give everything that reads the camera's FOV/projection
@@ -4109,7 +5267,15 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
             lastF = fN; haveF = true;
         }
         // AFW (experimental): one eye rendered per frame, alternating; the other rebuilt from its last image
-        bool afwOn = afw::Wanted() && g_eyeTex && g_eyeLinTex && !g_scopeFrame && !g_upscale;
+        const auto wristPanel=g_scopeFrame?wrist_ammo::Panel{}:WristAmmoPanel(frame);
+        const auto grenadePanel=g_scopeFrame?wrist_ammo::Panel{}:GrenadePanel(frame);
+        arms::ReloadRoundVisual reloadProps[7];
+        auto reloadPropCount=g_scopeFrame?0:arms::ReadSpecialReloadProps(reloadProps,5);
+        if (!g_scopeFrame) reloadPropCount+=reload_round_draw::ReadRepairProps(reloadProps+reloadPropCount);
+        const bool wristVisible=wristPanel.width>0 || grenadePanel.width>0;
+        const bool needsGearDepth=reloadPropCount>0 || wristVisible;
+        if(needsGearDepth && afw::Wanted())afw::Invalidate();
+        bool afwOn = afw::Wanted() && g_eyeTex && g_eyeLinTex && !g_scopeFrame && !g_upscale && !needsGearDepth;
         bool afwSkip[2] = { false, false }; double afwTarget[2][16];
         if (afwOn) {
             static V3 lastCam{}; static bool haveCam = false;
@@ -4124,6 +5290,36 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
         xr::SetCopyBack(afwOn && dlssOn);
         xr::SetPlainSharing((dlssOn && !dlssfc2::GuidesHandover()) || afwOn);   // AFW + DLSS: each eye is rebuilt from its own last DLSS result
         if (dlssOn) dlssfc2::BeginFrame(&jx, &jy);
+        arms::PreparePresentation(!g_scopeFrame && !afwOn);
+        const bool primaryWorld = poseReady && g_eyeTex && !g_scopeFrame && !g_dxvkOn
+            && !afw::Wanted() && !controls::MenuControls()
+            && controls::VehicleMode() == 0 && !g_riding;
+        const bool normalControls = controls::NormalControls();
+        const bool mapStereo = primaryWorld && localMapWorld && !controls::MonocularAtFace();
+        const bool normalWorld = primaryWorld && normalControls;
+        // The paper map and lowered monocular both draw the native primary world.
+        const bool binocularWorld = g_stereoOcclusionInstalled && (normalWorld || mapStereo)
+            && !controls::MountedWeapon();
+        const int mapView = mapStereo ? (heldMonocular ? 2 : 1) : 0;
+        static int lastMapView = 0;
+        if (mapView != lastMapView) {
+            lastMapView = mapView;
+            LOG("map stereo: paper map=%d, lowered monocular=%d, primary-world occlusion=%d, cull FOV %.1f (native %.1f)",
+                int(mapView==1), int(mapView==2), int(binocularWorld),
+                F<float>(cc,cam::Fov)*57.2958f, csave.fov*57.2958f);
+        }
+        V3 eyeOrigins[2]{};
+        if (binocularWorld) {
+            for (int e=0;e<2;++e)
+                eyeOrigins[e]=frame.WorldPosition(ToV3(fv.views[e].pose.position));
+        }
+        const bool reuseVisibility = normalWorld && !dlssOn && !g_upscale && g_cfg.visibilityReuse
+            && g_geometryJobsInstalled && g_cfg.fixBouncingNpcs
+            && g_cfg.npcFixJobThreads && g_sceneJobWorkers.load(std::memory_order_relaxed)==1;
+        if (reuseVisibility) {
+            if (g_frame % 360 == 0) visibility_reuse::Report();
+            visibility_reuse::BeginFrame(g_frame % 120 == 0, g_frame);
+        }
         for (int e = 0; e < 2; ++e) {
             double tE0 = NowMs();
             const XrView& v = fv.views[e];
@@ -4147,14 +5343,26 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
             }
             perf::SetPhase(e ? perf::P_EYE1 : perf::P_EYE0);
             static bool s_census = true;
-            if (e == 0 && (dlssOn || afw::Wanted()) && s_census) { g_eyeBindsOn = true; }
+            static uint32_t nextDepthScan=0;
+            const bool findPipelineDepth=e==0 && (dlssOn || afw::Wanted()) && s_census;
+            const bool findReloadDepth=e==0 && g_frame>=nextDepthScan && needsGearDepth && !g_eyeLinTex && g_eyeTex;
+            if(findPipelineDepth || findReloadDepth)g_eyeBindsOn=true;
             g_inEye = true; g_uiEye = e; g_renderEye = e; g_capEye = e; hang::Mark(e ? "eye1 render" : "eye0 render");
+            VehicleTrace(frame,e ? 3 : 1);
             if (g_capState == 2) TraceMark(e ? "eye1 dispatch begin" : "eye0 dispatch begin");
+            arms::BeginPresentationEye();
             if (g_eyeTex) {
+                if (dlssOn) dlss_skin::BeginEye(g_dev10, e, g_frame, g_eyeSize[0], g_eyeSize[1], havePrev);
                 // Off-screen at headset resolution, exactly like the engine's tiled-screenshot path:
                 // position {0,0}, explicit size, our colour + depth targets.
-                o_RenderViewport(self, edx, a1, a2, a3, (uint32_t)(uintptr_t)g_eyePos, (uint32_t)(uintptr_t)g_eyeSize,
-                                 a6, a7, a8, a9, (uint32_t)(uintptr_t)g_eyeRT, (uint32_t)(uintptr_t)g_eyeDepth, a12, a13);
+                {
+                    visibility_reuse::EyeScope visibilityScope(reuseVisibility, e);
+                    binocular_occlusion::EyeScope occlusionScope(cc,eyeOrigins[0],eyeOrigins[1],e,binocularWorld);
+                    o_RenderViewport(self, edx, a1, a2, a3, (uint32_t)(uintptr_t)g_eyePos, (uint32_t)(uintptr_t)g_eyeSize,
+                                     a6, a7, a8, a9, (uint32_t)(uintptr_t)g_eyeRT, (uint32_t)(uintptr_t)g_eyeDepth, a12, a13);
+                }
+                dlss_skin::EndEye();
+                arms::EndPresentationEye();
                 g_inEye = false; g_uiEye = -1; g_renderEye = -1;
 #if defined(FC2VR_BODY_YAW_TESTING)
                 if(body_yaw_fixture::current.configured){
@@ -4168,7 +5376,9 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
                 if (g_capState == 2 && e == 0) SaveTexBmp(g_eyeTex, "cap_eyeraw.bmp", 4);
                 if (g_uiIsolated[e]) { g_dev10->CopyResource(g_eyeTex, g_preUi); g_uiIsolated[e] = false; }   // UI-free eye image
                 if (g_eyeBindsOn) {
-                    g_eyeBindsOn = false; s_census = false;
+                    g_eyeBindsOn = false;
+                    if(findPipelineDepth)s_census=false;
+                    if(findReloadDepth)nextDepthScan=g_frame+30;
                     ID3D10Texture2D* best = nullptr; int bestN = 0;
                     for (int i = 0; i < g_nEyeBinds; ++i) {
                         D3D10_TEXTURE2D_DESC td; g_eyeBinds[i].t->GetDesc(&td);
@@ -4182,13 +5392,16 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
                             if ((td.Format == DXGI_FORMAT_R32_FLOAT || td.Format == DXGI_FORMAT_R16_FLOAT) && (td.BindFlags & D3D10_BIND_SHADER_RESOURCE) && g_eyeBinds[i].n > ln) { ln = g_eyeBinds[i].n; lin = g_eyeBinds[i].t; } }
                         if (lin) { LOG("dlss: linear depth candidate %p", (void*)lin); dlssfc2::SetLinearDepth(lin); lin->AddRef(); if (g_eyeLinTex) g_eyeLinTex->Release(); g_eyeLinTex = lin; }
                     }
-                    if (best && best != g_eyeDepthTex) { LOG("dlss: using the depth buffer the eye render binds most (%p) instead of %p", (void*)best, (void*)g_eyeDepthTex); best->AddRef(); if (g_eyeDepthTex) g_eyeDepthTex->Release(); g_eyeDepthTex = best; }
+                    if (findPipelineDepth && best && best != g_eyeDepthTex) { LOG("dlss: using the depth buffer the eye render binds most (%p) instead of %p", (void*)best, (void*)g_eyeDepthTex); best->AddRef(); if (g_eyeDepthTex) g_eyeDepthTex->Release(); g_eyeDepthTex = best; }
                     for (int i = 0; i < g_nEyeBinds; ++i) g_eyeBinds[i].t->Release();
                     g_nEyeBinds = 0;
                 }
+                if(wristVisible) wrist_ammo::Draw(wristPanel,grenadePanel,&F<float>(rc,cam::ViewProj),pos,dir,F<float>(rc,cam::Far));
+                if(reloadPropCount)reload_round_draw::Draw(reloadProps,reloadPropCount,&F<float>(rc,cam::ViewProj),
+                    pos,dir,F<float>(rc,cam::Far),g_reloadSun,g_frame);
                 if (afwOn) { float gr[2][6]; GripsGame(frame, gr); afw::Store(g_dev10, e, g_eyeTex, g_eyeLinTex, vpCur, F<float>(rc, cam::Near), F<float>(rc, cam::Far), g_frame, gr); }
                 if (dlssOn) {
-                    dlssfc2::PrepareEye10(g_dev10, e, g_eyeDepthTex, vpCur, havePrev ? s_vpPrev[e] : nullptr, g_nearMaxDepth, jx, jy, F<float>(rc, cam::Near), F<float>(rc, cam::Far), rtan[e]);
+                    dlssfc2::PrepareEye10(g_dev10, e, g_eyeDepthTex, g_eyeTex, vpCur, havePrev ? s_vpPrev[e] : nullptr, g_nearMaxDepth, jx, jy, F<float>(rc, cam::Near), F<float>(rc, cam::Far), rtan[e]);
                     memcpy(s_vpPrev[e], vpCur, sizeof vpCur); s_posPrev[e] = pos; s_prevFrame[e] = g_frame;
                 }
                 if (g_capState == 2) TraceMark(e ? "eye1 dispatch end" : "eye0 dispatch end");
@@ -4207,9 +5420,11 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
                 g_prof.copies += NowMs() - tR;
             } else {
                 o_RenderViewport(self, edx, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13);
+                arms::EndPresentationEye();
                 ID3D10Texture2D* cur = AcquireBackbuffer();
                 if (cur) { xr::CopyEye(e, cur); cur->Release(); }
             }
+            VehicleTrace(frame,e ? 4 : 2);
         }
         for (int e = 0; e < 2; ++e) if (afwSkip[e]) {   // the held eye: rebuilt from its own last image and the fresh eye's
             double tA = NowMs();
@@ -4230,7 +5445,7 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
             if (!arms::PlayerState(pp, &hd) || controls::MenuControls() || loadPic) inGame = false;
             else if (normSince >= 0 && tn - normSince > 2500.0) inGame = true;
             g_snapGame = inGame && !controls::MenuControls();
-            xr::SetHudTopBandOn(g_snapGame);
+            xr::SetHudTopBandOn(g_snapGame && !g_cfg.worldPanels);
         }
         if (g_cfg.uiMode == 2 && g_uiLayerFresh) {
             g_uiLayerFresh = false;
@@ -4239,17 +5454,42 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
             float w = D * (tanf(f0.angleRight) - tanf(f0.angleLeft)) * g_cfg.uiScale * g_cfg.hudScale;
             if (controls::MenuControls()) w *= g_cfg.pauseMenuScale;   // the in-game pause menu panel
             XrPosef hp; hp.orientation = { 0, 0, 0, 1 }; hp.position = { 0, g_cfg.uiHeadY, -D };
-            if (!(controls::MonocularOut() && !controls::MonocularAtFace())) xr::SetHudLayer(hp, w, true);   // v213: the monocular's marker icons are placed for the game's zoomed camera - shown only through it
+            const bool loading=g_loadingPresentation.Active(controls::LoadingControls());
+            const bool menu=loading || controls::MenuControls() || notebook::MenuVisibleForCapture();
+            if (g_cfg.worldPanels || loading) {
+                hp=loading ? xr::LoadingPanelPose(fv,g_cfg.menuDistance) : menu ? xr::FixedPanelPose(fv,2,g_cfg.menuDistance,g_cfg.uiHeadY)
+                        : xr::HeadFacingHudPose(fv,D,g_cfg.uiHeadY);
+                w=menu ? g_cfg.menuWidth : 2.0f*D*tanf(g_cfg.hudFov*.5f*3.14159265f/180.0f);
+            }
+            xr::SetHudLayer(hp, w, !g_cfg.worldPanels && !loading, (g_cfg.worldPanels || loading) && g_scrH>0 ? (float)g_scrW/g_scrH : 0, menu);
         }
         HudTick();
-        // aiming dot: only where the game itself would show a reticle (none for the machete, flamethrower...);
-        // on the weapon's sight line (CrysisVR: 10 m), or straight ahead for guns not held in the hands (turrets)
-        bool wantDot = g_cfg.reticleDot && controls::Active() && !controls::MacheteSelected() && !controls::MapOpen() && (!g_hudOk || g_gameReticle)
-                       && arms::CurrentWeapon() != nullptr;   // empty hands (weapon away, climbing): no dot - the game keeps its reticle flag
-        if (wantDot) {
+        // The 2D crosshair widget can be absent for a visibly drawn firearm.
+        // Use the same equipped owner and fresh shot ray as the VR weapon.
+        const bool mortarMode=controls::MortarControls() && arms::MortarPhysicalMode();
+        V3 mortarAim{};
+        const bool mortarDot=mortarMode && g_cfg.reticleDot && arms::MortarAimPoint(mortarAim);
+        const bool mounted=controls::MountedWeapon();
+        const auto drawn=arms::EquippedWeapon();
+        const bool firearm=drawn.kind==fc2vr::weapons::Kind::Other && arms::WeaponVisibleForHud()
+            && controls::HandPresentationControls() && controls::PhysicalThrowHand()!=1 && !arms::VehicleRepairOwnsHands();
+        const bool wantDot=(g_cfg.reticleDot || g_liveAlignment) && controls::Active() && !controls::MapOpen() && !controls::PhoneOut()
+            && !controls::MenuControls() && !controls::LoadingControls() && (mortarMode?mortarDot:mounted || firearm);
+        if (wantDot && mortarDot) {
+            const auto mid=(ToV3(fv.views[0].pose.position)+ToV3(fv.views[1].pose.position))*.5f;
+            const V3 p=frame.LocalPosition(frame.game.ReferencePosition(mortarAim));
+            const V3 zq=Norm(mid-p),xq=Norm(Cross(V3{0,1,0},zq)),yq=Cross(zq,xq);
+            XrPosef dot;
+            dot.orientation=QuatFromBasis(xq,yq,zq);
+            dot.position={p.x,p.y,p.z};
+            const float distance=sqrtf(Dot(mid-p,mid-p));
+            xr::SetDotLayer(dot,g_cfg.reticleSize*distance/fmaxf(.01f,g_cfg.reticleDistance));
+        } else if (wantDot) {
             float ro[3], rd[3];
-            bool handRay = controls::MountedWeapon() ? arms::CameraRay(ro, rd) : arms::SightRay(ro, rd);   // a turret aims along the game camera
-            if (!handRay && g_hudOk) {   // no gun in the hands: the view's forward direction
+            arms::RayContext ray{};
+            const bool handRay=mounted?arms::CameraRay(ro,rd)
+                :arms::SightRay(ro,rd,&ray) && uintptr_t(ray.weapon)==drawn.owner;
+            if (!handRay && mounted) {   // mounted gun with no handheld sight ray
                 const XrPosef& h0 = fv.views[0].pose;
                 V3 mid = (ToV3(fv.views[0].pose.position) + ToV3(fv.views[1].pose.position)) * 0.5f;
                 V3 fwd = QRot(h0.orientation, { 0, 0, -1 });
@@ -4259,11 +5499,11 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
                 xr::SetDotLayer(dp, g_cfg.reticleSize);
             }
             if (handRay) {
-                float ad = controls::MountedWeapon() ? 0.0f : arms::AimDistance();   // on what the weapon points at (no parallax), else ReticleDistance
+                const auto mid=(ToV3(fv.views[0].pose.position)+ToV3(fv.views[1].pose.position))*0.5f;
+                float ad = controls::MountedWeapon() ? 0.0f : arms::AimDistance();
                 const float D = ad > 0.0f ? ad : g_cfg.reticleDistance * s;
                 V3 pr{ ro[0] + rd[0] * D, ro[1] + rd[1] * D, ro[2] + rd[2] * D };   // ref frame, game units
                 V3 p = frame.LocalPosition(pr);
-                V3 mid = (ToV3(fv.views[0].pose.position) + ToV3(fv.views[1].pose.position)) * 0.5f;
                 V3 zq = Norm(mid - p);                                 // face the viewer
                 V3 xq = Norm(Cross(V3{ 0, 1, 0 }, zq)), yq = Cross(zq, xq);
                 XrPosef dp; dp.orientation = QuatFromBasis(xq, yq, zq); dp.position = { p.x, p.y, p.z };
@@ -4271,65 +5511,13 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
                 xr::SetDotLayer(dp, g_cfg.reticleSize * dist / fmaxf(0.01f, g_cfg.reticleDistance));
             }
         }
-        // v234: ammo panel fixed to the right side of the weapon. Position: the right controller grip (where the hand holds
-        // the gun) plus offsets along the weapon's own axes; orientation: the weapon's sight frame (moves and turns with
-        // the gun), facing back toward you, turned inward by AmmoPanelYaw and tilted up by AmmoPanelTilt.
-        if (g_cfg.ammoPanel && controls::Active() && arms::CurrentWeapon() != nullptr && !controls::MacheteSelected() && !controls::MapOpen()
-            && !controls::MountedWeapon() && !controls::MenuControls() && g_hudClip >= 0) {
-            const xr::HandState& rh = xr::Hand(1);
-            float so[3], sd[3], su[3];
-            if (rh.gripValid && arms::SightFrame(so, sd, su)) {
-                V3 o0 = frame.LocalPosition({ so[0], so[1], so[2] });
-                V3 fw = frame.LocalPosition({ so[0] + sd[0], so[1] + sd[1], so[2] + sd[2] }) - o0;
-                V3 up = frame.LocalPosition({ so[0] + su[0], so[1] + su[1], so[2] + su[2] }) - o0;
-                fw = Norm(fw); up = Norm(up - fw * Dot(up, fw));
-                V3 rt = Norm(Cross(fw, up));
-                static LONG drawn = -1; if (drawn != g_hudAmmoSeq) { drawn = g_hudAmmoSeq; DrawWeaponAmmo(g_hudClip, g_hudPouch); }
-                // secondary weapons (hip slot, or held one-handed) sit closer to the hand: their own gap
-                // (decided once per weapon drawn, so a rifle's support hand leaving the gun for a moment can't move it)
-                static void* latchW = nullptr; static bool latchSecond = false; static double latchAt = 0;
-                void* cw = arms::CurrentWeapon();
-                if (cw != latchW) { latchW = cw; latchAt = NowMs(); latchSecond = controls::SecondarySelected(); }
-                else if (NowMs() - latchAt < 2000.0) { float fgx[3]; bool oneH = false; if (arms::Foregrip(fgx, oneH) && oneH && NowMs() - latchAt > 1000.0) latchSecond = true; }   // held one-handed once the draw animation settled
-                const bool second = latchSecond;
-                V3 p = ToV3(rh.grip.position) + rt * (second ? g_cfg.ammoPanelRight2 : g_cfg.ammoPanelRight) + up * g_cfg.ammoPanelUp + fw * g_cfg.ammoPanelFwd;
-                const float yw = g_cfg.ammoPanelYaw * 0.0174533f, tl = g_cfg.ammoPanelTilt * 0.0174533f;
-                V3 back = fw * -1.0f;
-                V3 zq = Norm(back * cosf(yw) - rt * sinf(yw));           // the panel's face: back toward you, turned inward
-                zq = Norm(zq * cosf(tl) + up * sinf(tl));                 // and tilted up
-                V3 xq = Norm(Cross(up, zq)), yq = Cross(zq, xq);
-                XrPosef ap; ap.orientation = QuatFromBasis(xq, yq, zq); ap.position = { p.x, p.y, p.z };
-                xr::SetWeaponAmmoLayer(ap, g_cfg.ammoPanelWidth);
-            }
-        }
-        // v234: grenade counter on the left side of the left hand, for GrenadePanelSeconds after a left-hand throw aim
-        // (left grip + left trigger) starts, and while it is held. Count: the HUD's grenade number (main HUD +0x10C).
-        if (g_cfg.grenPanel && controls::Active()) {
-            static double shownUntil = 0; static bool wasAim = false;
-            bool aim = controls::ThrowAimHand() == 0;
-            if (aim) shownUntil = NowMs() + g_cfg.grenPanelSecs * 1000.0;
-            if (aim && !wasAim) LOG("HUD: grenade counter shown (%d)", g_hudObj && !IsBadReadPtr(g_hudObj + 0x10C, 4) ? *(int*)(g_hudObj + 0x10C) : -1);
-            wasAim = aim;
-            const xr::HandState& lh = xr::Hand(0);
-            uint8_t* hud = g_hudObj;
-            if (NowMs() < shownUntil && lh.aimValid && hud && !IsBadReadPtr(hud + 0x10C, 4) && !controls::MenuControls()) {
-                static int drawnN = -999; int cnt = *(int*)(hud + 0x10C); if (cnt != drawnN) { drawnN = cnt; DrawGrenades(cnt); }
-                const XrPosef& ap0 = lh.aim;
-                V3 fw = QRot(ap0.orientation, { 0, 0, -1 }), up = QRot(ap0.orientation, { 0, 1, 0 }), rt = QRot(ap0.orientation, { 1, 0, 0 });
-                V3 p = ToV3(lh.grip.position) - rt * g_cfg.grenPanelLeft + up * g_cfg.grenPanelUp + fw * g_cfg.grenPanelFwd;
-                const float yw = g_cfg.ammoPanelYaw * 0.0174533f, tl = g_cfg.grenPanelTilt * 0.0174533f;   // more = top edge leans further away
-                V3 zq = Norm(fw * -cosf(yw) + rt * sinf(yw));   // back toward you, turned inward (toward the right)
-                zq = Norm(zq * cosf(tl) + up * sinf(tl));
-                V3 xq = Norm(Cross(up, zq)), yq = Cross(zq, xq);
-                XrPosef gp; gp.orientation = QuatFromBasis(xq, yq, zq); gp.position = { p.x, p.y, p.z };
-                xr::SetGrenadeLayer(gp, g_cfg.grenPanelWidth);
-            }
-        }
         // v234: clock under the map - its top edge on the map's bottom edge, centred, turned and moved with the map
-        if (g_cfg.mapClock && controls::MapOpen() && !controls::MonocularOut()) {
-            float cp[3], cw[3], ch[3]; int hh, mm;
-            if (arms::MapClock(cp, cw, ch) && arms::GameTimeOfDay(hh, mm)) {
-                static int drawn = -1; if (drawn != hh * 60 + mm) { drawn = hh * 60 + mm; DrawClock(hh, mm); }
+        if (g_cfg.hideStatusHud && (g_cfg.mapClock || g_cfg.mapHealth) && controls::MapOpen() && !controls::MonocularOut()) {
+            float cp[3], cw[3], ch[3]; int hh=0, mm=0;
+            if (arms::MapClock(cp, cw, ch)) {
+                const bool clockOn=g_cfg.mapClock && arms::GameTimeOfDay(hh,mm);
+                const int clockKey=hh*60+mm+(g_cfg.mapClock24?1440:0);
+                static int drawn=-1;if(clockOn && drawn!=clockKey) { drawn=clockKey;DrawClock(hh,mm); }
                 V3 p0 = frame.LocalPosition({ cp[0], cp[1], cp[2] });
                 V3 xw = frame.LocalPosition({ cp[0] + cw[0], cp[1] + cw[1], cp[2] + cw[2] }) - p0;
                 V3 yh = frame.LocalPosition({ cp[0] + ch[0], cp[1] + ch[1], cp[2] + ch[2] }) - p0;
@@ -4338,7 +5526,7 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
                 uint8_t* mg = nullptr; float mp[4][3];
                 if (arms::MapClockModel(mg, mp) && mg && !IsBadReadPtr(mg + 0x170, 64)) {
                     float Mc[16]; memcpy(Mc, mg + 0x170, 64); const float* M = Mc;
-                    DrawnBodyFix(Mc);   // test 48: the view follows the drawn body update; the matrix is from the newest one
+                    if (!arms::PresentationMapWorld(mg,Mc)) DrawnBodyFix(Mc);
                     auto loc = [&](const float* m) { V3 w{ m[0] * M[0] + m[1] * M[4] + m[2] * M[8] + M[12], m[0] * M[1] + m[1] * M[5] + m[2] * M[9] + M[13], m[0] * M[2] + m[1] * M[6] + m[2] * M[10] + M[14] };
                         return frame.LocalPosition(frame.game.ReferencePosition(w)); };
                     p0 = loc(mp[0]); xw = loc(mp[3]) - loc(mp[2]); yh = loc(mp[1]) - p0;
@@ -4349,12 +5537,12 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
                 // the clock on the left and the health + syrettes panel on the right, side by side, centred under the map,
                 // their top edges on the map's bottom edge
                 const bool hpOn = g_cfg.mapHealth && g_hudObj && !IsBadReadPtr(g_hudObj + 0x288, 0x24);
-                const float cwid = g_cfg.mapClockWidth, hwid = hpOn ? g_cfg.mapHealthWidth : 0.0f, gap = hpOn ? g_cfg.mapPanelGap : 0.0f;
+                const float cwid = clockOn ? g_cfg.mapClockWidth : 0.0f, hwid = hpOn ? g_cfg.mapHealthWidth : 0.0f, gap = hpOn && clockOn ? g_cfg.mapPanelGap : 0.0f;
                 const float total = cwid + gap + hwid;
                 const float hgt = cwid * (float)xr::ClockH / (float)xr::ClockW;
                 V3 p = p0 + xq * (-total * 0.5f + cwid * 0.5f) - yq * (hgt * 0.5f - g_cfg.mapClockUp) + zq * 0.002f;
                 XrPosef kp; kp.orientation = QuatFromBasis(xq, yq, zq); kp.position = { p.x, p.y, p.z };
-                xr::SetClockLayer(kp, cwid);
+                if(clockOn) xr::SetClockLayer(kp, cwid);
                 if (hpOn) {
                     float raw = *(float*)(g_hudObj + 0x288); int segs = *(int*)(g_hudObj + 0x290), syr = *(int*)(g_hudObj + 0x2A8);
                     static float maxHp = 1500.0f; if (raw > maxHp) maxHp = raw;   // the player's health runs 0-1500 (5 segments of 300)
@@ -4397,7 +5585,7 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
             float frac = 0.3f;
             xr::SetReticleLayer(rp, D * (tanf(f0.angleRight) - tanf(f0.angleLeft)) * g_cfg.uiScale * frac, frac);
         }
-        // HUD quad: centred on the gun's aim ray (game camera forward incl. pitch) from the recentered head point.
+        // Gameplay HUD follows physical facing; only menus keep a world anchor.
         if (g_cfg.hudLayer && g_hudRTV && g_hudFresh) {
             g_hudFresh = false;
             V3 ag = Norm(aimGame);
@@ -4408,11 +5596,15 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
             XrPosef hp; hp.orientation = QuatFromBasis(xq, yq, zq);
             float D = g_cfg.hudDistance;
             hp.position = { ref.origin.x + aim.x * D, ref.origin.y + aim.y * D, ref.origin.z + aim.z * D };
-            if (!(controls::MonocularOut() && !controls::MonocularAtFace())) xr::SetHudLayer(hp, 2.0f * D * tanf(g_cfg.hudFov * 0.5f * 3.14159265f / 180.0f));
+            const bool loading=g_loadingPresentation.Active(controls::LoadingControls());
+            const bool menu=loading || controls::MenuControls() || notebook::MenuVisibleForCapture();
+            if(g_cfg.worldPanels || loading) hp=loading ? xr::LoadingPanelPose(fv,g_cfg.menuDistance) : menu ? xr::FixedPanelPose(fv,2,g_cfg.menuDistance,g_cfg.uiHeadY)
+                : xr::HeadFacingHudPose(fv,D,g_cfg.uiHeadY);
+            xr::SetHudLayer(hp, (g_cfg.worldPanels || loading) && menu ? g_cfg.menuWidth : 2.0f * D * tanf(g_cfg.hudFov * 0.5f * 3.14159265f / 180.0f), false, (g_cfg.worldPanels || loading) && g_scrH>0 ? (float)g_scrW/g_scrH : 0, menu);
         }
         RestoreCam(rc, rsave);
         RestoreCam(cc, csave);
-        if (g_eyeTex) {   // desktop mirror: centred crop of the right eye (the HUD is drawn on top afterwards)
+        if (g_eyeTex && !HideDesktopMirror()) {   // desktop mirror: centred crop of the right eye (the HUD is drawn on top afterwards)
             D3D10_TEXTURE2D_DESC ed, bd; g_eyeTex->GetDesc(&ed);
             ID3D10Texture2D* cur = AcquireBackbuffer(&bd);
             if (cur) {
@@ -4436,8 +5628,8 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
     double tEnd0 = NowMs();
     // A VP frame without eyes (loading, save thumbnails, ...) would otherwise be an empty (black) frame: show the flat
     // screen instead, ended at Present once the backbuffer is complete.
-    if (begun && !eyes && !g_scopeFrame) { g_screenFrame = true; g_screenFv = fv; }
-    hang::Mark("xrEndFrame"); if (begun && !g_scopeFrame && !g_screenFrame) xr::EndFrame(fv, eyes); hang::Mark("VP: after EndFrame");   // scope/screen frames end at Present
+    if (begun && !eyes && !g_scopeFrame) { g_screenFrame = true; g_screenNativeLoading=false; g_screenFv = fv; }
+    hang::Mark("xrEndFrame"); if (begun && !g_scopeFrame && !g_screenFrame) xr::EndFrame(fv, eyes,g_loadingPresentation.Active(controls::LoadingControls())); hang::Mark("VP: after EndFrame");   // scope/screen frames end at Present
     g_vpEyes = eyes;
     g_prof.end += NowMs() - tEnd0;
     if (eyes) { g_profArmed = true; if (++g_prof.n >= 90) ProfReport(); }
@@ -4445,7 +5637,11 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
     g_tHookEnd = NowMs();
     perf::SetPhase(perf::P_RFPOST);
     Trace("VP<");
-    if ((++g_frame % 900) == 1) { LOG("frame %u: xr running=%d eyes=%d", g_frame, xr::SessionRunning(), eyes); LogVA("frame"); }
+    if ((++g_frame % 900) == 1) {
+        LOG("frame %u: xr running=%d eyes=%d", g_frame, xr::SessionRunning(), eyes);
+        // Walking the full 32-bit address space can consume an entire VR frame.
+        if (g_diagLog) LogVA("frame");
+    }
     inside = false;
 }
 
@@ -4461,7 +5657,9 @@ static XrPosef MenuPose() {
     return qp;
 }
 static void __fastcall Hook_Present(void* self, void* edx, int a1) {
+    if(g_diagLog) fc2vr::audio_diag::Tick();
     hang::Beat(); hang::Mark("present");
+    if(!g_vpThisPresent) ApplyNotebookRenderSettings();
     cbcap::Present(g_dir);
     {
         static int logged = 0; static uintptr_t lastSc = 0; static int changes = 0;
@@ -4511,11 +5709,11 @@ static void __fastcall Hook_Present(void* self, void* edx, int a1) {
             float ra[4] = { g_scrW * g_cfg.scopeHudX, g_scrH * g_cfg.scopeHudY, g_scrW * (1.0f - g_cfg.scopeHudX), g_scrH * (1.0f - g_cfg.scopeHudY) };
             float W = g_cfg.scopeWidth * g_cfg.scopeRoundSize;
             V3 xr_ = QRot(g_scopePose.orientation, { 1, 0, 0 }), yr_ = QRot(g_scopePose.orientation, { 0, 1, 0 }), zr_ = QRot(g_scopePose.orientation, { 0, 0, 1 });
-            float hw = W * g_cfg.scopeAmmoSize;
+            float hw = g_cfg.hideStatusHud ? 0.0f : W * g_cfg.scopeAmmoSize;
             V3 c = ToV3(g_scopePose.position) + xr_ * (W * g_cfg.scopeAmmoX) + yr_ * (W * g_cfg.scopeAmmoY) + zr_ * 0.002f;
             XrPosef hp = g_scopePose; hp.position = { c.x, c.y, c.z };
             ID3D10Texture2D* src = bb; bool resolved = false;
-            bool own = g_cfg.scopeAmmoOwn && g_hudAmmoSeq > 0;
+            bool own = hw>0 && g_cfg.scopeAmmoOwn && g_hudAmmoSeq > 0;
             if (own) { static LONG drawn = -1; if (drawn != g_hudAmmoSeq) { drawn = g_hudAmmoSeq; DrawAmmo(g_hudClip, g_hudPouch); } }
             if (!own && g_scopePreValid && bb && g_scopePre && g_scopeComp) {
                 D3D10_TEXTURE2D_DESC bd, pd; bb->GetDesc(&bd); g_scopePre->GetDesc(&pd);
@@ -4556,8 +5754,12 @@ static void __fastcall Hook_Present(void* self, void* edx, int a1) {
         g_screenFrame = false;
         D3D10_TEXTURE2D_DESC d{};
         ID3D10Texture2D* bb = AcquireBackbuffer(&d);
-        XrPosef qp = MenuPose();
-        xr::EndFrameScreen(g_screenFv, (bb && d.Width == g_scrW && d.Height == g_scrH) ? bb : nullptr, qp, g_cfg.menuWidth);
+        // Preserve the decision made for this begun frame even if native Hide
+        // ran while its commands were rendering. The next frame is gameplay.
+        const bool loading=g_screenNativeLoading || NativeLoadingOwner() || g_loadingPresentation.Active(controls::LoadingControls());
+        g_screenNativeLoading=false;
+        XrPosef qp = loading ? xr::LoadingPanelPose(g_screenFv,g_cfg.menuDistance) : g_cfg.worldPanels ? xr::FixedPanelPose(g_screenFv,0,g_cfg.menuDistance) : MenuPose();
+        xr::EndFrameScreen(g_screenFv, (bb && d.Width == g_scrW && d.Height == g_scrH) ? bb : nullptr, qp, g_cfg.menuWidth,loading);
         if (bb) bb->Release();
         PathNote('Q');
     } else if (g_eyesThisFrame && g_vpEyes) {
@@ -4579,14 +5781,16 @@ static void __fastcall Hook_Present(void* self, void* edx, int a1) {
                         float a = atan2f(-f.x, -f.z);
                         qp.orientation = { 0.0f, sinf(a * 0.5f), 0.0f, cosf(a * 0.5f) };
                     }
-                    xr::SubmitScreen(bb, pp, g_cfg.menuWidth);
+                    const bool loading=NativeLoadingOwner() || g_loadingPresentation.Active(controls::LoadingControls());
+                    xr::SubmitScreen(bb, g_cfg.worldPanels || loading ? nullptr : pp, g_cfg.menuWidth,g_cfg.menuDistance,loading);
                     PathNote('S');
                 } else PathNote('x');
                 bb->Release();
             } else PathNote('-');
         }
     }
-    g_eyesThisFrame = false; g_vpThisPresent = false;
+    ObserveLoadingReference(NativeLoadingOwner()!=0 || g_loadingPresentation.Active(controls::LoadingControls()));
+    g_eyesThisFrame = false; g_vpThisPresent = false; g_loadingPresentation.Presented();
     TreeParkAge();
     if (g_cfg.enable == 2 && g_haveDevice) {
         static double last = 0; static int n = 0; double now = NowMs();
@@ -4638,6 +5842,21 @@ static void __fastcall Hook_Present(void* self, void* edx, int a1) {
     if (g_cfg.noDesktopVsync && self && !IsBadWritePtr((uint8_t*)self + 0x8C, 4)) {
         uint32_t& si = *(uint32_t*)((uint8_t*)self + 0x8C);
         if (si != 0) { static int nl = 0; if (nl++ < 2) LOG("present: desktop VSync was %u - turned off (the headset sets the pace)", si); si = 0; }
+    }
+    if (HideDesktopMirror() && g_dev10) {
+        // All XR screen/scope copies and diagnostic snapshots above must finish
+        // consuming this image first. Keep the native Present wrapper: its tail
+        // retires engine resources and its error path handles device recovery.
+        ID3D10Texture2D* bb = AcquireBackbuffer();
+        if (bb) {
+            HRESULT hr = desktop_mirror::Clear(g_dev10, bb);
+            bb->Release();
+            static bool warned = false;
+            if (FAILED(hr) && !warned) {
+                warned = true;
+                LOG("desktop mirror: could not blank desktop (0x%08X)", (unsigned)hr);
+            }
+        }
     }
     o_Present(self, edx, a1);
     if (capEnding) { TraceMark("present end"); g_traceDraws = false; }
@@ -4839,14 +6058,19 @@ static void ModOff(uintptr_t a, char* out, size_t n) {
 }
 static void LogDuniaStack(const uintptr_t* sp, int words) {
     int found = 0;
-    for (int i = 0; i < words && found < 12; ++i) {
-        uintptr_t v = 0;
-                MEMORY_BASIC_INFORMATION mbi;
-        if (!VirtualQuery(sp + i, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT) break;
-        v = sp[i];
-        if (g_base && v > g_base + 0x1000 && v < g_base + 0xE00000) {
-            char s[96]; ModOff(v, s, sizeof s); LogWrite("   stack[%d] %s", i, s); ++found;
+    uintptr_t stack[128];
+    for(int first=0;first<words && found<12;) {
+        const size_t requested=(std::min)(size_t(words-first),sizeof stack/sizeof stack[0]);
+        const size_t copied=fc2vr::diagnostics::CopyReadable(reinterpret_cast<uintptr_t>(sp)+size_t(first)*sizeof(*sp),
+            stack,requested*sizeof stack[0])/sizeof stack[0];
+        for(size_t i=0;i<copied && found<12;++i) {
+            const uintptr_t v=stack[i];
+            if(g_base && v>g_base+0x1000 && v<g_base+0xE00000) {
+                char s[96];ModOff(v,s,sizeof s);LogWrite("   stack[%d] %s",first+int(i),s);++found;
+            }
         }
+        if(copied!=requested) break;
+        first+=int(copied);
     }
 }
 static LONG CALLBACK Veh(EXCEPTION_POINTERS* ep) {
@@ -4893,6 +6117,8 @@ static void HookExport(const char* mod, const char* fn, void* hook, void** orig)
 }
 
 // ============================================================ install / proxy
+#include "geometry_classify.inl"
+#include "geometry_jobs.inl"
 static bool g_installed = false;
 static void Install() {
     if (g_installed) return;
@@ -4903,7 +6129,14 @@ static void Install() {
     LOG("Dunia.dll base %08x", (unsigned)g_base);
     if (gameaddr::Detect() == gameaddr::GOG) LOG("GOG build: engine addresses translated from the Steam map");
     if (!g_cfg.enable) { LOG("disabled by config"); return; }
+    InitNativeLoading();
+    if(g_diagLog) fc2vr::audio_diag::Install(dunia);
     InstallFramePacing();
+    InstallGeometryClassify();
+    InstallGeometryJobs();
+    g_geometryJobsInstalled=g_geometryJobNative.classifier!=nullptr;
+    LOG("panel-trace-7: VehicleViewMatchNative=%d AutoVehicleTrace=%d",g_cfg.vehicleViewMatchNative,g_cfg.autoVehicleTrace);
+    LOG("onfoot-14: on-foot yaw transport and single room-scale accounting; SceneViewMatchNative=%d; OnFootTrace=%d",g_cfg.sceneViewMatchNative,g_cfg.onFootTrace);
     g_cfg.gpuHandover = IniF("EndFrameWait", 0) == 0; g_cfg.dxvk = (int)IniF("Dxvk", 0);   // read before the device patches below
     g_dxvkWanted = g_cfg.dxvk != 0;
     if (IniF("FastMapCheck", 1) != 0) PatchMapCheck();
@@ -4912,22 +6145,67 @@ static void Install() {
     bool ok2 = PatchJmp(A(eng::PresentWrapper), eng::PresentPrologue, (void*)&Hook_Present, (void**)&o_Present);
     static const uint8_t rfPrologue[6] = { 0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF0 };   // push ebp; mov ebp,esp; and esp,-16
     bool ok3 = PatchJmpN(A(0x10345C70), rfPrologue, 6, (void*)&Hook_RenderFrame, (void**)&o_RenderFrame);
-    InstallNpcFix(); InstallReflFix(); InstallShadowShare(); if (g_cfg.scopeAmmoOwn) InstallAmmoHook(); InstallHudHook();
+    if (g_cfg.stereoOcclusion) {
+        g_stereoOcclusionInstalled=binocular_occlusion::Install();
+        LOG("stereo occlusion: %s primary-world hooks installed=%d",gameaddr::Name(),int(g_stereoOcclusionInstalled));
+    }
+    InstallNpcFix(); InstallReflFix(); InstallShadowShare(); InstallAmmoHook(); InstallHudHook(); InstallTutorialTextHook();
     {
         controls::Config cc;
         cc.enable = (int)IniF("MotionControls", 1); cc.rumble = IniF("ControllerRumble", 1.0f);
-        cc.stickPitch = (int)IniF("TurnStickPitch", 0); cc.holdMs = (int)IniF("ButtonHoldMs", 400); cc.turnFull = (int)IniF("TurnFullSpeed", 1); cc.snapTurn = IniF("SnapTurn", 45.0f); cc.throwArc = (int)IniF("ThrowArc", 1); cc.throwArcRight = (int)IniF("ThrowArcRight", 1); cc.macheteTrigger = (int)IniF("MacheteTriggerAttack", 0); cc.monocular = (int)IniF("Monocular", 1); cc.flashlight = (int)IniF("Flashlight", 0); cc.moveDir = (int)IniF("MovementDirection", 0); cc.turretInvertY = (int)IniF("TurretInvertY", 0); cc.turretMotion = (int)IniF("TurretMotionAim", 1); cc.turretMotionInvY = (int)IniF("TurretMotionInvertY", 1); cc.recenterHoldMs = (int)IniF("RecenterHoldMs", 1000); controls::SetTurnSpeed(IniF("SmoothTurnSpeed", 1.0f)); cc.flashRadius = IniF("FlashlightGestureRadius", 0.13f);
+        // Missing keys select the owner's new preset. Explicit invalid or
+        // duplicate assignments reject the whole map; input order never wins.
+        bool validBindings=true;
+        for(size_t i=0;i<fc2vr::gameplay_bindings::kActionCount;++i) {
+            const auto id=notebook::kBindingIds[i];
+            const float value=IniF(notebook::Def(id).key,float(int(cc.bindings.values[i])));
+            if(!std::isfinite(value) || value<0 || value>=int(fc2vr::gameplay_bindings::Input::Count) || value!=std::floor(value)) {
+                validBindings=false;break;
+            }
+            cc.bindings.values[i]=fc2vr::gameplay_bindings::Input(int(value));
+        }
+        if(!validBindings || !fc2vr::gameplay_bindings::Valid(cc.bindings)) {
+            cc.bindings=fc2vr::gameplay_bindings::Defaults();
+            LOG("controls: invalid Bind* configuration; using the complete default button map");
+        }
+        cc.motionSteering = (int)IniF("MotionSteering", 1);
+        cc.steeringDirect = (int)IniF("MotionSteeringDirect", 1);
+        cc.steeringLock = IniF("SteeringFullLockDegrees", 45.0f);
+        cc.armSwingSprint = (int)IniF("ArmSwingSprint", 1);
+        cc.handbrakeA = (int)IniF("DrivingHandbrakeOnA", 1);
+        cc.motionInputTrace = (int)IniF("MotionInputTrace", 0);
+        cc.physicalGrenades=(int)IniF("PhysicalGrenades",1);
+        cc.stickPitch = (int)IniF("TurnStickPitch", 0); cc.holdMs = (int)IniF("ButtonHoldMs", 400); cc.turnFull = (int)IniF("TurnFullSpeed", 1); cc.snapTurn = IniF("SnapTurn", 45.0f); cc.throwArc = (int)IniF("ThrowArc", 1); cc.throwArcRight = (int)IniF("ThrowArcRight", 1); cc.macheteTrigger = (int)IniF("MacheteTriggerAttack", 0); cc.monocular = (int)IniF("Monocular", 1); g_monocularHelp=cc.monocular!=0; cc.flashlight = (int)IniF("Flashlight", 0); cc.moveDir = (int)IniF("MovementDirection", 1); cc.turretInvertY = (int)IniF("TurretInvertY", 0); cc.turretMotion = (int)IniF("TurretMotionAim", 1); cc.turretMotionInvY = (int)IniF("TurretMotionInvertY", 1); cc.recenterHoldMs = (int)IniF("RecenterHoldMs", 1000); controls::SetTurnSpeed(IniF("SmoothTurnSpeed", 1.0f)); cc.flashRadius = IniF("FlashlightGestureRadius", 0.13f);
         cc.shoulderFwd = IniF("ShoulderZoneFwd", -0.02f); cc.shoulderUp = IniF("ShoulderZoneUp", -0.20f);
         cc.hipUp = IniF("HipZoneUp", -0.45f); cc.chestUpMin = IniF("ChestZoneUpMin", -0.55f); cc.chestUpMax = IniF("ChestZoneUpMax", -0.10f);
         cc.logZones = (int)IniF("LogHolsterZones", 0);
+        cc.weaponGrip=IniF("WeaponGripMode",1)!=0 && IniF("HandGrab",1)!=0;
+        cc.holsterLayout=IniF("HolsterLayout",1)!=0;
+        cc.weaponTesting=IniF("WeaponTesting",0)!=0;
+        cc.holsterReach=notebook::NativeValue(notebook::Id::HolsterReach,notebook::DisplayValue(notebook::Id::HolsterReach,IniF("HolsterReachScale",1)));
+        cc.holsterHipDepth=notebook::NativeValue(notebook::Id::HolsterHipDepth,notebook::DisplayValue(notebook::Id::HolsterHipDepth,IniF("HolsterHipDepth",.70f)));
+        cc.holsterHaptics=IniF("HolsterHaptics",1)!=0;
+        cc.shadowTestController = dlssfc2::SnapshotEnabled() ? 1 : (int)IniF("ShadowTestController", 0);
         cc.sightNeedsGrip = (int)IniF("ScopeNeedsGrip", 1);
         cc.sightOn = IniF("SightOnDistance", 0.25f); cc.sightOff = IniF("SightOffDistance", 0.35f);
-        controls::Install(dunia, cc);
+        controls::Install(dunia, cc,&PatchJmpN);
         arms::Config ac;
+        ac.weaponTestingReserve=cc.weaponTesting&&IniF("WeaponTestingUnlimitedReserve",0)!=0;
+        ac.manualShotgunPump=notebook::DisplayValue(notebook::Id::ManualPump,IniF("ManualShotgunPump",1));
+        const float spasPump=IniF("ManualSpasPump",-1);
+        ac.manualSpasPump=(spasPump<0?ac.manualShotgunPump:notebook::DisplayValue(notebook::Id::SpasPump,spasPump))!=0;
+        ac.manualPistolReload=(int)IniF("ManualPistolReload",1);
+        ac.manualRifleReload=(int)IniF("ManualRifleReload",1);
+        ac.chargingWithTrigger=notebook::DisplayValue(notebook::Id::ChargingInput,IniF("ChargingInput",0));
+        ac.manualShotgunReload=(int)IniF("ManualShotgunReload",1);
+        ac.physicalUnjam=(int)IniF("PhysicalUnjam",1);
         ac.bodyYawDiagnostics=(int)IniF("BodyYawDiagnostics",0);
-        ac.headsetBodyYaw=(int)IniF("HeadsetBodyYaw",0);
+        ac.headsetBodyYaw=(int)IniF("HeadsetBodyYaw",1);
         ac.weaponInHand = (int)IniF("WeaponInHand", 1); ac.aimFromController = (int)IniF("AimFromController", 1);
         ac.dump = (int)IniF("DumpSkeleton", 0);
+        ac.roomBackLeash = IniF("RoomScaleBackLeash", 0.02f);
+        ac.roomSideLeash = IniF("RoomScaleSideLeash", 0.01f);
+        ac.motionSwimming=IniF("MotionSwimming",1)!=0;
         ac.ik = (int)IniF("ArmIK", 1); ac.freeLeftHand = (int)IniF("FreeLeftHand", 1);
         ac.shoulderSide = IniF("ShoulderSide", 0.17f); ac.shoulderDown = IniF("ShoulderDown", 0.22f); ac.shoulderBack = IniF("ShoulderBack", 0.06f);
         ac.twoHandMaxSpan = IniF("TwoHandMaxSpan", 0.65f); ac.noIdleBreak = (int)IniF("NoIdleAnimation", 1);
@@ -4936,31 +6214,56 @@ static void Install() {
         g_cfg.grabDistance = IniF("GrabDistance", 0.15f);
         g_cfg.scopeInstant = (int)IniF("ScopeInstant", 1); g_cfg.scopeNeedsGrip = (int)IniF("ScopeNeedsGrip", 1);
         g_cfg.scopeGameReticle = (int)IniF("ScopeGameReticle", 1); g_cfg.scopeAmmoSize = IniF("ScopeAmmoSize", 0.28f);
-        g_cfg.scopeAmmoX = IniF("ScopeAmmoX", 0.59f); g_cfg.scopeAmmoMask = (int)IniF("ScopeAmmoMask", 1); g_cfg.scopeAmmoKey = (int)IniF("ScopeAmmoKey", 12); if (g_cfg.scopeAmmoKey < 1) g_cfg.scopeAmmoKey = 1; g_cfg.scopeAmmoLight = (int)IniF("ScopeAmmoLight", 90); g_cfg.scopeAmmoOwn = (int)IniF("ScopeAmmoOwn", 1); g_cfg.hidePrompts = (int)IniF("HideInteractionPrompts", 1); g_cfg.hideHurt = (int)IniF("HideHurtOverlay", 1); g_cfg.ironSights = (int)IniF("IronSights", 0); g_cfg.scopeTestMs = IniF("ScopeTestMs", 500.0f); g_cfg.scopeAmmoY = IniF("ScopeAmmoY", -0.30f);
+        g_cfg.scopeAmmoX = IniF("ScopeAmmoX", 0.59f); g_cfg.scopeAmmoMask = (int)IniF("ScopeAmmoMask", 1); g_cfg.scopeAmmoKey = (int)IniF("ScopeAmmoKey", 12); if (g_cfg.scopeAmmoKey < 1) g_cfg.scopeAmmoKey = 1; g_cfg.scopeAmmoLight = (int)IniF("ScopeAmmoLight", 90); g_cfg.scopeAmmoOwn = (int)IniF("ScopeAmmoOwn", 1); g_cfg.hidePrompts = (int)IniF("HideInteractionPrompts", 1); g_cfg.hideStatusHud=(int)IniF("HideStatusHud",1); g_cfg.hideHurt = (int)IniF("HideHurtOverlay", 0); g_cfg.ironSights = (int)IniF("IronSights", 0); g_cfg.scopeTestMs = IniF("ScopeTestMs", 500.0f); g_cfg.scopeAmmoY = IniF("ScopeAmmoY", -0.30f);
         g_cfg.scopeRound = (int)IniF("ScopeRound", 1); g_cfg.scopeRoundSize = IniF("ScopeRoundSize", 0.8f);
         g_cfg.scopeHudX = IniF("ScopeHudX", 0.83f); g_cfg.scopeHudY = IniF("ScopeHudY", 0.925f);
         xr::SetScopeCrosshair((int)IniF("ScopeCrosshair", 2));
         g_cfg.scopeFromWeapon = (int)IniF("ScopeFromWeapon", 1); g_cfg.scopeForward = IniF("ScopeViewForward", 1.0f); g_cfg.scopeSmoothing = IniF("ScopeSmoothing", 0.06f);
         g_cfg.testCheats = (int)IniF("TestCheats", 0); { char ip[MAX_PATH]; snprintf(ip, MAX_PATH, "%sfc2vr.ini", g_dir); arms::SetIniPath(ip); } g_cfg.reticleDot = (int)IniF("ReticleDot", 1); g_cfg.reticleDistance = IniF("ReticleDistance", 10.0f); g_cfg.reticleSize = IniF("ReticleSize", 0.06f);
-        g_cfg.ammoPanel = (int)IniF("AmmoPanel", 1); g_cfg.ammoPanelWidth = IniF("AmmoPanelWidth", 0.055f); g_cfg.ammoPanelRight = IniF("AmmoPanelRight", 0.05f); g_cfg.ammoPanelRight2 = IniF("AmmoPanelRightSecondary", 0.06f); g_cfg.ammoPanelUp = IniF("AmmoPanelUp", 0.04f); g_cfg.ammoPanelFwd = IniF("AmmoPanelForward", 0.06f); g_cfg.grenPanel = (int)IniF("GrenadePanel", 1); g_cfg.grenPanelWidth = IniF("GrenadePanelWidth", 0.045f); g_cfg.grenPanelLeft = IniF("GrenadePanelLeft", 0.06f); g_cfg.grenPanelUp = IniF("GrenadePanelUp", 0.02f); g_cfg.grenPanelFwd = IniF("GrenadePanelForward", 0.0f); g_cfg.grenPanelSecs = IniF("GrenadePanelSeconds", 3.0f); g_cfg.grenPanelTilt = IniF("GrenadePanelTilt", 30.0f); g_cfg.mapClock = (int)IniF("MapClock", 1); g_cfg.mapClockWidth = IniF("MapClockWidth", 0.07f); g_cfg.mapClockUp = IniF("MapClockUp", 0.0f); g_cfg.mapClock24 = (int)IniF("MapClock24h", 0); g_cfg.mapHealth = (int)IniF("MapHealth", 1); g_cfg.noDesktopVsync = IniF("DesktopVsync", 0) == 0; g_cfg.mapHealthWidth = IniF("MapHealthWidth", 0.06f); g_cfg.mapPanelGap = IniF("MapPanelGap", 0.004f);
+        g_cfg.vrTutorials=(int)IniF("VRTutorials",1); g_cfg.ammoPanel = (int)IniF("AmmoPanel", 1); g_cfg.ammoPanelWidth = IniF("AmmoPanelWidth", 0.055f); g_cfg.ammoPanelRight = IniF("AmmoPanelRight", 0.05f); g_cfg.ammoPanelRight2 = IniF("AmmoPanelRightSecondary", 0.06f); g_cfg.ammoPanelUp = IniF("AmmoPanelUp", 0.04f); g_cfg.ammoPanelFwd = IniF("AmmoPanelForward", 0.06f); g_cfg.grenPanel = (int)IniF("GrenadePanel", 1); g_cfg.grenPanelWidth = IniF("GrenadePanelWidth", 0.045f); g_cfg.grenPanelLeft = IniF("GrenadePanelLeft", 0.06f); g_cfg.grenPanelUp = IniF("GrenadePanelUp", 0.02f); g_cfg.grenPanelFwd = IniF("GrenadePanelForward", 0.0f); g_cfg.grenPanelSecs = IniF("GrenadePanelSeconds", 3.0f); g_cfg.grenPanelTilt = IniF("GrenadePanelTilt", 30.0f); g_cfg.mapClock = (int)IniF("MapClock", 1); g_cfg.mapClockWidth = IniF("MapClockWidth", 0.07f); g_cfg.mapClockUp = IniF("MapClockUp", 0.0f); g_cfg.mapClock24 = (int)IniF("MapClock24h", 0); g_cfg.mapHealth = (int)IniF("MapHealth", 1); g_cfg.noDesktopVsync = IniF("DesktopVsync", 0) == 0; g_cfg.mapHealthWidth = IniF("MapHealthWidth", 0.06f); g_cfg.mapPanelGap = IniF("MapPanelGap", 0.004f);
+        g_cfg.desktopMirror = IniF("DesktopMirror", 0) != 0;
+        LOG("desktop mirror: %s (native presentation retained)", g_cfg.desktopMirror ? "ON" : "OFF during active VR");
         g_cfg.ammoPanelYaw = IniF("AmmoPanelYaw", 20.0f); g_cfg.ammoPanelTilt = IniF("AmmoPanelTilt", 15.0f);
+        ac.nativePistolSupport = (int)IniF("NativePistolSupport", 1);
         ac.handOfs[0] = IniF("HandOffsetX", 0); ac.handOfs[1] = IniF("HandOffsetY", 0); ac.handOfs[2] = IniF("HandOffsetZ", 0);
         ac.leftHandRoll = IniF("LeftHandRoll", 45.0f); ac.macheteAngle = IniF("MacheteAngle", 60.0f);
-        ac.leftHandYaw = IniF("LeftHandYaw", 30.0f); ac.leftForearmTwist = IniF("LeftForearmTwist", 1.0f); ac.armsIndependent = (int)IniF("ArmsIndependent", 1); ac.steadyHands = (int)IniF("SteadyHands", 1); ac.grabBoxShrink = IniF("GrabBoxShrink", 0.25f); ac.upperArmTwist = IniF("UpperArmTwist", 0.5f); ac.macheteYaw = IniF("MacheteYaw", 15.0f); ac.macheteRoll = IniF("MacheteRoll", 0.0f); ac.mapAngle = IniF("MapPitch", 0.0f); ac.mapYaw = IniF("MapYaw", 0.0f); ac.mapRoll = IniF("MapRoll", 0.0f); ac.freePitch = IniF("FreeHandPitch", 0.0f); ac.freeYaw = IniF("FreeHandYaw", 0.0f); ac.freeRoll = IniF("FreeHandRoll", 0.0f); ac.phonePitch = IniF("PhonePitch", ac.freePitch); ac.phoneYaw = IniF("PhoneYaw", ac.freeYaw); ac.phoneRoll = IniF("PhoneRoll", ac.freeRoll); ac.phoneDiag = (int)IniF("PhoneDiag", 0);
-        ac.handGrab = (int)IniF("HandGrab", 1); ac.grabRadius = IniF("GrabRadius", 0.35f); ac.grabReach = IniF("GrabReach", 0.06f); ac.pickupReach = IniF("PickupReach", 0.20f); ac.grabPhysics = (int)IniF("GrabPhysics", 1); ac.grabMaxMass = IniF("GrabMaxMass", 25.0f); ac.grabMaxSize = IniF("GrabMaxSize", 0.8f); ac.throwScale = IniF("ThrowScale", 1.3f); ac.bodyRadius = IniF("BodyRadius", 0.30f); ac.climbing = (int)IniF("Climbing", 0); ac.climbReach = IniF("ClimbReach", 0.10f); ac.climbMode = (int)IniF("ClimbMode", 1); ac.mantleBelowHead = IniF("MantleBelowHead", 0.55f); ac.climbGrace = IniF("ClimbGrace", 1.5f); ac.climbTurnSpeed = IniF("ClimbTurnSpeed", 120.0f); ac.watchStickSign = IniF("WatchStickSign", 1.0f); ac.throwSpeed = IniF("ThrowSpeed", 0.0f); ac.throwRange = IniF("ThrowRange", 1.5f); ac.npcGrab = (int)IniF("NpcGrab", 0); ac.bodyClock = (int)IniF("HandsOnBodyClock", 1); ac.armSmooth = IniF("ArmSmoothing", 0.0f); ac.clavSmooth = IniF("ClavicleSmoothing", 0.5f); g_handSmooth = IniF("HandSmoothing", 1) != 0; g_handCut = IniF("HandSmoothCutoff", 8.0f); g_handBeta = IniF("HandSmoothBeta", 4.0f); g_handRotBeta = IniF("HandSmoothRotBeta", 0.06f); ac.localFrame = (int)IniF("ArmLocalFrame", 1); g_framePacing = (int)IniF("FramePacing", 1); ac.foregripSmooth = IniF("ForegripSmoothing", 0.3f); ac.twistFadeFrom = IniF("UpperArmTwistFadeFrom", -1.0f); ac.twistFadeTo = IniF("UpperArmTwistFadeTo", 0.0f); ac.twistSmooth = IniF("UpperArmTwistSmoothing", 0.0f); ac.softIk = IniF("SoftIkStart", 0.0f); ac.softIkMaxPull = IniF("SoftIkMaxShoulderPull", 0.12f); ac.elbowSmooth = IniF("ElbowSmoothing", 0.0f); g_camBodyClock = (int)IniF("CameraOnBodyClock", 2); g_motionDiag = (int)IniF("MotionDiag", 0); ac.roomScale = (int)IniF("RoomScale", 0); ac.roomLeash = IniF("RoomScaleLeash", 0.10f); ac.roomMaxSpeed = IniF("RoomScaleMaxSpeed", 4.0f); ac.roomRadius = IniF("RoomScaleWallDistance", 0.30f); g_rsDelay = (int)IniF("RoomScaleViewDelay", 1); g_rsOn = ac.roomScale != 0; ac.contactPush = (int)IniF("ContactPush", 1); ac.freezeReload = (int)IniF("FreezeReload", 1); ac.macheteHits = (int)IniF("MacheteHits", 1); ac.macheteSpeed = IniF("MacheteSwingSpeed", 2.5f); ac.macheteCooldown = IniF("MacheteCooldown", 0.5f); ac.macheteSound = (int)IniF("MacheteSwingSound", 1); ac.seatWeapon = (int)IniF("SeatWeapon", 1); ac.macheteSoundSpeed = IniF("MacheteSoundSpeed", 6.0f); ac.flashRange = IniF("FlashlightRange", 30.0f); ac.flashInner = IniF("FlashlightInnerAngle", 18.0f); ac.flashOuter = IniF("FlashlightOuterAngle", 32.0f); ac.flashBright = IniF("FlashlightBrightness", 1.0f); ac.noColorFilter = (int)IniF("NoColorFilter", 0); ac.noRimLight = (int)IniF("NoRimLight", 0); ac.gameAimAssist = (int)IniF("GameAimAssist", 0);
+        ac.leftHandYaw = IniF("LeftHandYaw", 30.0f); ac.leftForearmTwist = IniF("LeftForearmTwist", 1.0f); ac.armsIndependent = (int)IniF("ArmsIndependent", 1); ac.steadyHands = (int)IniF("SteadyHands", 0); ac.grabBoxShrink = IniF("GrabBoxShrink", 0.25f); ac.upperArmTwist = IniF("UpperArmTwist", 0.5f); ac.macheteYaw = IniF("MacheteYaw", 15.0f); ac.macheteRoll = IniF("MacheteRoll", 0.0f); ac.mapAngle = IniF("MapPitch", 0.0f); ac.mapYaw = IniF("MapYaw", 0.0f); ac.mapRoll = IniF("MapRoll", 0.0f); ac.freePitch = IniF("FreeHandPitch", 0.0f); ac.freeYaw = IniF("FreeHandYaw", 0.0f); ac.freeRoll = IniF("FreeHandRoll", 0.0f); ac.phonePitch = IniF("PhonePitch", ac.freePitch); ac.phoneYaw = IniF("PhoneYaw", ac.freeYaw); ac.phoneRoll = IniF("PhoneRoll", ac.freeRoll); ac.phoneDiag = (int)IniF("PhoneDiag", 0);
+        ac.headInteraction = (int)IniF("HeadInteraction", 1);
+        ac.worldBodyOcclusion = (int)IniF("WorldBodyOcclusion", 1);
+        ac.legMotionTrace = (int)IniF("LegMotionTrace", 0);
+        ac.cameraKickTrace=g_cfg.onFootTrace;
+        ac.handGrab = (int)IniF("HandGrab", 1); ac.grabRadius = IniF("GrabRadius", 0.35f); ac.grabReach = IniF("GrabReach", 0.06f); ac.pickupReach = IniF("PickupReach", 0.20f); ac.grabPhysics = (int)IniF("GrabPhysics", 1); ac.grabMaxMass = IniF("GrabMaxMass", 25.0f); ac.grabMaxSize = IniF("GrabMaxSize", 0.8f); ac.throwScale = IniF("ThrowScale", 1.3f); ac.bodyRadius = IniF("BodyRadius", 0.30f); ac.climbing = (int)IniF("Climbing", 1); ac.climbReach = IniF("ClimbReach", 0.10f); ac.climbMode = (int)IniF("ClimbMode", 1); ac.mantleBelowHead = IniF("MantleBelowHead", 0.55f); ac.climbGrace = IniF("ClimbGrace", 1.5f); ac.climbTurnSpeed = IniF("ClimbTurnSpeed", 120.0f); ac.watchStickSign = IniF("WatchStickSign", 1.0f); ac.throwSpeed = IniF("ThrowSpeed", 0.0f); ac.throwRange = IniF("ThrowRange", 1.5f); ac.npcGrab = (int)IniF("NpcGrab", 1); ac.bodyClock = (int)IniF("HandsOnBodyClock", 1); ac.armSmooth = IniF("ArmSmoothing", 0.0f); ac.clavSmooth = IniF("ClavicleSmoothing", 0.5f); g_handSmooth = IniF("HandSmoothing", 1) != 0; g_handCut = IniF("HandSmoothCutoff", 8.0f); g_handBeta = IniF("HandSmoothBeta", 4.0f); g_handRotBeta = IniF("HandSmoothRotBeta", 0.06f); ac.localFrame = (int)IniF("ArmLocalFrame", 1); g_framePacing = (int)IniF("FramePacing", 1); ac.foregripSmooth = IniF("ForegripSmoothing", 0.3f); ac.twistFadeFrom = IniF("UpperArmTwistFadeFrom", -1.0f); ac.twistFadeTo = IniF("UpperArmTwistFadeTo", 0.0f); ac.twistSmooth = IniF("UpperArmTwistSmoothing", 0.0f); ac.softIk = IniF("SoftIkStart", 0.0f); ac.softIkMaxPull = IniF("SoftIkMaxShoulderPull", 0.12f); ac.elbowSmooth = IniF("ElbowSmoothing", 0.0f); g_camBodyClock = (int)IniF("CameraOnBodyClock", 2); g_motionDiag = (int)IniF("MotionDiag", 0); ac.roomScale = (int)IniF("RoomScale", 1); ac.roomLeash = IniF("RoomScaleLeash", 0.10f); ac.roomMaxSpeed = IniF("RoomScaleMaxSpeed", 4.0f); ac.roomRadius = IniF("RoomScaleWallDistance", 0.30f); g_rsDelay = (int)IniF("RoomScaleViewDelay", 1); g_rsOn = ac.roomScale != 0; ac.contactPush = (int)IniF("ContactPush", 1); ac.freezeReload = (int)IniF("FreezeReload", 1); ac.macheteHits = (int)IniF("MacheteHits", 1); ac.macheteSpeed = IniF("MacheteSwingSpeed", 2.5f); ac.macheteCooldown = IniF("MacheteCooldown", 0.5f); ac.macheteSound = (int)IniF("MacheteSwingSound", 1); ac.seatWeapon = (int)IniF("SeatWeapon", 1); ac.macheteSoundSpeed = IniF("MacheteSoundSpeed", 6.0f); ac.flashRange = IniF("FlashlightRange", 30.0f); ac.flashInner = IniF("FlashlightInnerAngle", 18.0f); ac.flashOuter = IniF("FlashlightOuterAngle", 32.0f); ac.flashBright = IniF("FlashlightBrightness", 1.0f); ac.noColorFilter = (int)IniF("NoColorFilter", 0); ac.noRimLight = (int)IniF("NoRimLight", 0);
+        ac.gameAimAssist = (int)IniF("GameAimAssist", 0);
         { char b[64], ip[MAX_PATH]; snprintf(ip, MAX_PATH, "%sfc2vr.ini", g_dir); GetPrivateProfileStringA("VR", "MacheteSoundIds", "", b, sizeof b, ip); unsigned a1 = 0, a2 = 0; int n = b[0] ? sscanf(b, "%x,%x", &a1, &a2) : 0;
-          if (n >= 1) { ac.macheteSnd[0] = a1; ac.macheteSnd[1] = n >= 2 ? a2 : 0; } } ac.bladeLen = IniF("MacheteBladeLength", 0.55f); ac.pushMinSpeed = IniF("PushMinSpeed", 0.3f); ac.pushRadius = IniF("PushRadius", 0.06f); ac.pushScale = IniF("PushScale", 1.0f); ac.pushMass = IniF("PushMass", 40.0f); ac.pushWeaponLen = IniF("PushWeaponLen", 0.7f); ac.npcReach = IniF("NpcReach", 0.25f); ac.npcGain = IniF("NpcPullGain", 0.6f); ac.npcMaxSpeed = IniF("NpcMaxSpeed", 10.0f); ac.npcRagdollTime = IniF("NpcRagdollTime", 2.5f); ac.npcActive = (int)IniF("NpcActive", 1); ac.npcActiveWeight = IniF("NpcActiveWeight", 1.0f); ac.npcStiffness = IniF("NpcStiffness", 1.0f); ac.npcKnockPull = IniF("NpcKnockPull", 1.12f); ac.npcKnockDown = IniF("NpcKnockDown", 0.35f); ac.npcLeadGain = IniF("NpcLeadGain", 8.0f); ac.npcLeadSpeed = IniF("NpcLeadSpeed", 4.5f); ac.npcKnockSpeed = IniF("NpcKnockSpeed", 2.1f); ac.weaponRollFix = (int)IniF("WeaponRollFix", 0); ac.climbHolster = (int)IniF("ClimbHolster", 1); ac.gripInteract = (int)IniF("GripInteract", 0); ac.throwMaxSpeed = IniF("ThrowMaxSpeed", 25.0f); ac.useReach = IniF("UseReach", 0.9f); ac.mouthReach = IniF("MouthReach", 0.18f); ac.useFromHead = (int)IniF("UseFromHead", 1); ac.useDiag = (int)IniF("UseDiag", 1); ac.useCone = IniF("UseCone", 30.0f); ac.useCenter = IniF("UseCenter", 10.0f);
+          if (n >= 1) { ac.macheteSnd[0] = a1; ac.macheteSnd[1] = n >= 2 ? a2 : 0; } } ac.bladeLen = IniF("MacheteBladeLength", 0.55f); ac.pushMinSpeed = IniF("PushMinSpeed", 0.3f); ac.pushRadius = IniF("PushRadius", 0.06f); ac.pushScale = IniF("PushScale", 1.0f); ac.pushMass = IniF("PushMass", 40.0f); ac.pushWeaponLen = IniF("PushWeaponLen", 0.7f); ac.npcReach = IniF("NpcReach", 0.25f); ac.npcGain = IniF("NpcPullGain", 0.6f); ac.npcMaxSpeed = IniF("NpcMaxSpeed", 10.0f); ac.npcRagdollTime = IniF("NpcRagdollTime", 2.5f); ac.npcActive = (int)IniF("NpcActive", 1); ac.npcActiveWeight = IniF("NpcActiveWeight", 1.0f); ac.npcStiffness = IniF("NpcStiffness", 1.0f); ac.npcKnockPull = IniF("NpcKnockPull", 1.12f); ac.npcKnockDown = IniF("NpcKnockDown", 0.35f); ac.npcLeadGain = IniF("NpcLeadGain", 8.0f); ac.npcLeadSpeed = IniF("NpcLeadSpeed", 4.5f); ac.npcKnockSpeed = IniF("NpcKnockSpeed", 2.1f); ac.weaponRollFix = (int)IniF("WeaponRollFix", 0); ac.climbHolster = (int)IniF("ClimbHolster", 1); ac.gripInteract = (int)IniF("GripInteract", 1); ac.throwMaxSpeed = IniF("ThrowMaxSpeed", 25.0f); ac.useReach = IniF("UseReach", 0.9f); ac.mouthReach = IniF("MouthReach", 0.18f); ac.useFromHead = (int)IniF("UseFromHead", 1); ac.useDiag = (int)IniF("UseDiag", 0); ac.useCone = IniF("UseCone", 30.0f); ac.useCenter = IniF("UseCenter", 10.0f);
         ac.backpackFwd = IniF("BackpackZoneFwd", 0.0f); ac.backpackUp = IniF("BackpackZoneUp", -0.25f);
-        // v234 test 75: one fixed setup per situation (no hand angle menu, no ini angles): the map and GPS, the phone,
-        // free hands and the free left hand use these angles; held weapons follow the controller (WeaponFollow=1)
+        ac.vehicleHandsFollowSeat = (int)IniF("VehicleHandsFollowSeat", 1);
+        ac.freeHandPalmAnchor = (int)IniF("FreeHandPalmAnchor", 0);
+        ac.weaponPalmAnchor = (int)IniF("WeaponPalmAnchor", 0);
+        ac.questAlignment.automatic = IniF("QuestControllerAlignment", 1)!=0;
+        ac.questAlignment.freePalm = IniF("QuestFreeHandPalmAnchor", 1)!=0;
+        ac.questAlignment.weaponPalm = IniF("QuestWeaponPalmAnchor", 1)!=0;
+        ac.questAlignment.macheteRollOffset = IniF("QuestMacheteRollOffset", 30);
+        g_handAlignment=ac.questAlignment;g_runtimePalmAnchor=IniF("QuestRuntimePalmAnchor",1)!=0;
+        xr::SetRuntimePalmPose(g_runtimePalmAnchor && g_handAlignment.automatic);
+        ac.walkingLegs = (int)IniF("WalkingLegs", 1);
+        ac.bodyFollowHead = (int)IniF("BodyFollowHead", 1);
+        LOG("panel-trace-7: VehicleHandsFollowSeat=%d FreeHandPalmAnchor=%d BodyFollowHead=%d WorldPanels=%d SceneViewMatchNative=%d RoomScale=%d",ac.vehicleHandsFollowSeat,ac.freeHandPalmAnchor,int(ac.bodyFollowHead),g_cfg.worldPanels,g_cfg.sceneViewMatchNative,int(ac.roomScale));
+        // Keep the v234 defaults, but preserve explicit calibration from prior builds.
+        // WeaponFollow supplies its own weapon orientation; legacy angles are used
+        // only when that solve is disabled or unavailable.
         ac.weaponFollow = (int)IniF("WeaponFollow", 1);
-        ac.mapAngle = -30.0f; ac.mapYaw = -20.0f; ac.mapRoll = 15.0f;
-        ac.freePitch = -15.0f; ac.freeYaw = -15.0f; ac.freeRoll = 10.0f;
-        ac.phonePitch = 35.0f; ac.phoneYaw = -90.0f; ac.phoneRoll = 95.0f;
-        ac.leftHandRoll = 45.0f; ac.leftHandYaw = 30.0f;
-        if (ac.weaponFollow) { ac.macheteAngle = 0.0f; ac.macheteYaw = 0.0f; ac.macheteRoll = 0.0f; }
+        ac.mapAngle = IniF("MapPitch", -30.0f); ac.mapYaw = IniF("MapYaw", -20.0f); ac.mapRoll = IniF("MapRoll", 15.0f);
+        ac.freePitch = IniF("FreeHandPitch", -15.0f); ac.freeYaw = IniF("FreeHandYaw", -15.0f); ac.freeRoll = IniF("FreeHandRoll", 10.0f);
+        ac.phonePitch = IniF("PhonePitch", 35.0f); ac.phoneYaw = IniF("PhoneYaw", -90.0f); ac.phoneRoll = IniF("PhoneRoll", 95.0f);
+        // Install selects native yaw versus visual follow only after the exact
+        // image gate succeeds, preserving the fallback on unknown binaries.
+        ac.manualVehicleRepair = IniF("ManualVehicleRepair", 1) == 1;
         if (cc.enable) { arms::Install(g_base, ac, &PatchJmpN); arms::SetUseCallback(&controls::PulseUse); }
     }
+    InstallNotebookSettings();
+    LOG("notebook: native settings hook %d",notebook::Install(g_base,&PatchJmpN,{&ReadNotebookSettings,&ApplyNotebookSettings,&NotebookSettingAvailable,
+        &arms::ReadNotebookAlignment,&arms::SaveNotebookAlignment,&QueueNotebookAlignment,&PlaySetupVersion,&SavePlaySetup}));
     InstallDevConsole();
     InstallGameFixes();
     static const uint8_t rsPrologue[8] = { 0x51, 0x56, 0x8B, 0xF1, 0x83, 0x7E, 0x40, 0x00 };  // push ecx; push esi; mov esi,ecx; cmp [esi+40],0
@@ -5003,14 +6306,24 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
         char modulePath[MAX_PATH]; memcpy(modulePath, g_dir, sizeof(modulePath)); modulePath[MAX_PATH - 1] = 0;
         char* s = strrchr(g_dir, '\\'); if (s) s[1] = 0;
         InitializeCriticalSection(&g_logCs);
-        char lp[MAX_PATH]; snprintf(lp, MAX_PATH, "%sfc2vr.log", g_dir);
-        { char pp[MAX_PATH]; snprintf(pp, MAX_PATH, "%sfc2vr_prev.log", g_dir); MoveFileExA(lp, pp, MOVEFILE_REPLACE_EXISTING); }   // keep the last session's log
-        g_log = fopen(lp, "w");
-        LOG("FC2VR loaded (1.0.4 - v234 test 92; build " __DATE__ " " __TIME__ ", module=%s)", modulePath);
-        LogVA("startup");
-        {   // v225: the game doesn't start on more than 16 logical processors. This DLL loads before any game code (Dunia
-            // imports dinput8), so the limit is applied here - FarCry2VR.exe / FarCry2.exe started any way get it.
-            char ip[MAX_PATH]; snprintf(ip, MAX_PATH, "%sfc2vr.ini", g_dir);
+        char ip[MAX_PATH]; snprintf(ip, MAX_PATH, "%sfc2vr.ini", g_dir);
+        g_diagLog = GetPrivateProfileIntA("VR", "DiagLog", 0, ip) != 0;
+        // Explicit standalone profilers still need a log even without verbose diagnostics.
+        bool sessionLog = g_diagLog || GetPrivateProfileIntA("VR", "Enable", 1, ip) == 2;
+        for (const char* key : {"Profile", "DevKeys", "UseDiag", "BodyYawDiagnostics", "LegMotionTrace",
+                                "LogHolsterZones", "DumpSkeleton", "PhoneDiag", "AutoVehicleTrace", "ShadowTestController", "AfwDebug"}) {
+            if (GetPrivateProfileIntA("VR", key, 0, ip) != 0) { sessionLog = true; break; }
+        }
+        if (sessionLog) {
+            char lp[MAX_PATH], pp[MAX_PATH];
+            snprintf(lp, MAX_PATH, "%sfc2vr.log", g_dir);
+            snprintf(pp, MAX_PATH, "%sfc2vr_prev.log", g_dir);
+            MoveFileExA(lp, pp, MOVEFILE_REPLACE_EXISTING);
+            g_log = fopen(lp, "w");
+            LOG("FC2VR loaded (" FC2VR_VERSION "; build " __DATE__ " " __TIME__ ", module=%s)", modulePath);
+            LogVA("startup");
+        }
+        {   // Apply the game's processor limit before Dunia starts.
             int lim = (int)GetPrivateProfileIntA("VR", "CoreLimit", 16, ip);
             DWORD_PTR pm = 0, sm = 0;
             // v234 test 71: CpuPlacement=1 - keep the game on the best cores before the limit picks the first ones:
@@ -5057,7 +6370,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
             }
         }
         { LARGE_INTEGER f; QueryPerformanceFrequency(&f); g_qpcToMs = 1000.0 / (double)f.QuadPart; }
-        { char ip[MAX_PATH]; snprintf(ip, MAX_PATH, "%sfc2vr.ini", g_dir); diag::Startup(ip); }   // v230
+        diag::Startup(ip);
         LoadConfig(); g_cullMode = g_cfg.cullMode; g_fovMode = g_cfg.symmetricFov ? ((g_cfg.overscanH > 0 || g_cfg.overscanV > 0) ? 2 : 1) : 0;
         LOG("tracking frame height-direction-1: HeightOffset=%.4f (positions only; directions untranslated)", g_cfg.heightOffset);
         // Windows display scaling makes this DPI-unaware game see a small virtual desktop. Its 1920x1080 window
@@ -5071,12 +6384,17 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
             if (!ok) ok = SetProcessDPIAware();
             LOG("DPI awareness: %s", ok ? "on" : "failed");
         }
-        AddVectoredExceptionHandler(1, Veh);
-        HookExport("kernelbase.dll", "TerminateProcess", (void*)&Hook_TerminateProcess, (void**)&o_TerminateProcess);
-        HookExport("kernel32.dll", "ExitProcess", (void*)&Hook_ExitProcess, (void**)&o_ExitProcess);
-        hang::Start(g_dir, g_cfg.hangWatch != 0);
+        // First-chance faults can be handled native pointer probes. Avoid
+        // process-exit detours and noisy fault tracing in ordinary gameplay.
+        // Actual unhandled-fault/watchdog reports remain available below.
+        if(g_diagLog) {
+            AddVectoredExceptionHandler(1, Veh);
+            HookExport("kernelbase.dll", "TerminateProcess", (void*)&Hook_TerminateProcess, (void**)&o_TerminateProcess);
+            HookExport("kernel32.dll", "ExitProcess", (void*)&Hook_ExitProcess, (void**)&o_ExitProcess);
+        }
+        if (g_diagLog && g_cfg.hangWatch) hang::Start(g_dir, true);
         Install();   // Dunia.dll is mapped and relocated when its import (us) initialises
-    } else if (reason == DLL_PROCESS_DETACH) {
+    } else if (reason == DLL_PROCESS_DETACH && g_diagLog) {
         LOG("process exiting (thread %lu); Dunia frames on this stack:", GetCurrentThreadId());
         uintptr_t esp; __asm__ volatile("movl %%esp, %0" : "=r"(esp));
         LogDuniaStack((const uintptr_t*)esp, 4096);

@@ -4,11 +4,12 @@
 // taken from the Dishonored VR mod) and the eye images are shared with it (dlss_client.h).
 //
 // Per eye, right after the eye is rendered (game D3D10 device):
-//   PrepareEye10: the engine's depth buffer is copied, and one full-screen pass writes the DLSS
+//   PrepareEye10: one full-screen pass writes the DLSS
 //   guides into textures shared with the mod's D3D11 device: depth (R32F, standard 0 near / 1 far),
-//   camera motion vectors (R16G16F, previous UV minus current UV, from depth and the previous frame's
-//   view-projection of this eye) and the bias mask (R8, 1 = the first-person arms/weapon near pass,
-//   whose motion the camera vectors don't describe).
+//   motion vectors (R16G16F, previous UV minus current UV) and the bias mask (R8, 1 = prefer current
+//   color). Camera reprojection uses depth and the previous view-projection of this eye. An opt-in
+//   GOG candidate replaces it for depth-matched pixels from supported native skinned draws. The mask covers
+//   first-person arms and weapons and rejects past samples whose reprojected depth or color disagrees.
 // At the OpenXR submit (D3D11), Evaluate11 runs the eye's DLSS feature and returns the result, which
 // is copied into the swapchain instead of the plain eye image.
 //
@@ -23,6 +24,7 @@ struct ID3D11DeviceContext;
 struct ID3D11Texture2D;
 
 namespace dlssfc2 {
+float LinearDepthScale(float farPlane); // native linear depth units, also used by held-item presentation
 struct Config {
     int enable = 0;          // Dlss
     int preset = 11;         // DlssPreset: NVSDK_NGX_DLSS_Hint_Render_Preset (10 J, 11 K, 12 L, 13 M; 16 = NVIDIA's pick per mode)
@@ -30,7 +32,7 @@ struct Config {
     int jitter = 1;          // DlssJitter
     int phases = 16;         // DlssJitterPhases
     int guideHandover = 1;   // DlssGuideHandover: v234 test 67 - 0 = plain shared guides (CPU wait), for A/B
-    int mask = 1;            // DlssMask: the near pass (arms, weapon) takes the current colour
+    int mask = 1;            // DlssMask: prefer current color for the near pass and changed scene pixels
     float sharpness = 0.0f;  // DlssSharpness (deprecated in DLSS 3+, usually ignored)
     int autoExposure = 0;    // DlssAutoExposure: 1 = NGX computes an exposure (for HDR input; the eye image is LDR)
     int debug = 0;
@@ -49,13 +51,15 @@ float RenderRatio();
 void SetOutputSize(uint32_t w, uint32_t h);
 const char* QualityName(int q);
 void ArmCapture();           // with the F7 capture: the next eye 0 DLSS inputs and output to bmp files
+bool SnapshotEnabled();      // process-armed, one completed capture per session
+void ArmSnapshot();
 // Main thread, start of a stereo frame: picks this frame's jitter offset (render pixels, +x right,
 // +y down: the pixel shows the scene at (x + 0.5 + sx, y + 0.5 + sy)).
 void BeginFrame(float* sx, float* sy);
 // After eye e is rendered. vpCur/vpPrev: this eye's unjittered view-projection (row vectors, row major)
 // of this frame and the previous one (vpPrev null = no history: reset). nearMaxDepth: the largest depth
 // the near pass writes.
-void PrepareEye10(ID3D10Device* dev, int e, ID3D10Texture2D* depthTex, const double vpCur[16], const double* vpPrev,
+void PrepareEye10(ID3D10Device* dev, int e, ID3D10Texture2D* depthTex, ID3D10Texture2D* colorTex, const double vpCur[16], const double* vpPrev,
                   float nearMaxDepth, float jitterX, float jitterY, float camNear, float camFar, const float tan4[4]);
 // The engine's linear depth colour target (R32F, found by main's census); used for the depth when set.
 void SetLinearDepth(ID3D10Texture2D* t);

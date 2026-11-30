@@ -1,0 +1,4 @@
+# Keep shell builds executable under Git for Windows and preserve the bytes of embedded text resources.
+*.sh text eol=lf
+launcher/payload/fc2vr.ini text eol=lf
+launcher/src/launcher.manifest text eol=lf

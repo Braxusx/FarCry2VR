@@ -1,0 +1,846 @@
+// Native notebook page ABI/pattern adapted from jbebe/farcry-sdk, Unlicense:
+// https://github.com/jbebe/farcry-sdk/tree/e3211ba3601854960ab3898005f519adb2fe9337/tools/FCSE/src/ui
+// The FCSE concrete Game-page/private-vtable technique avoids inserting into
+// Dunia's page hash table. Only our instance gets these overrides; stock pages
+// and the native notebook's drawing, navigation and input ownership stay native.
+//
+// Each category has its own concrete page and authored Magma widgets. The
+// private Back override below is necessary: the stock Back callback resolves
+// its parent's type through the native page table, which does not own our pages.
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+
+#include "notebook.h"
+#include "gameaddr.h"
+#include "common/notebook_capture.h"
+#include "notebook_package.h"
+#include "log.h"
+
+#include <cstdio>
+#include <cwchar>
+#include <cstring>
+#include <new>
+
+namespace notebook {
+namespace {
+
+static_assert(sizeof(void*) == 4 && sizeof(wchar_t) == 2,
+              "The notebook adapter is for the x86 MSVC game ABI");
+
+constexpr size_t kPageSize = 0x210;
+constexpr size_t kVtableSlots = 26;
+constexpr size_t kSlotCount = 20;
+constexpr uint32_t kImageSize = 0x0192a000;
+constexpr uint32_t kTimestamp = 0x49fb4bf6;
+constexpr uint32_t kOptionsRva = 0x0080e200;
+constexpr uint32_t kVtableRva = 0x00e255b0;
+constexpr uint8_t kOptionsPrologue[] = {0x83, 0xec, 0x40, 0x53, 0x55, 0x56, 0x57};
+constexpr uint32_t kMenuClearRva = 0x001cf3f0;
+constexpr uint32_t kMenuDestroyRva = 0x001cf570;
+constexpr uint8_t kMenuClearPrologue[] = {0x56,0x33,0xc0,0x57,0x8b,0x79,0x14};
+constexpr uint8_t kMenuDestroyPrologue[] = {0x56,0x8b,0xf1,0x8b,0x4e,0x34};
+
+// Seven complete, position-independent bytes: sub esp,40h; push ebx; push
+// ebp; push esi; push edi. PatchFn copies this prefix into its trampoline.
+// The rest of this profile was checked against GOG Dunia.dll SHA-256
+// 7b82f20088e5c046a99fcaed65dc8bbb8202fd622a69737be83e00686b172d53.
+// Mapped RVAs originate in the pinned SDK's Steam->GOG table, then validated
+// against that binary. They are GOG RVAs, not inputs to gameaddr translation.
+struct Guard {
+    uint32_t rva;
+    uint8_t count;
+    uint8_t bytes[80];
+};
+constexpr Guard kGuards[] = {
+    {kOptionsRva, 7, {0x83,0xec,0x40,0x53,0x55,0x56,0x57}},
+    {0x00811c00, 7, {0x83,0xec,0x78,0x53,0x55,0x56,0x57}}, // concrete ctor
+    {0x001086b0, 9, {0x51,0x56,0x8b,0xf1,0x83,0x7e,0x3c,0x00,0x57}}, // Init
+    {0x00ca2920,10, {0x53,0x56,0x8b,0xd9,0x8b,0x73,0x0c,0x85,0xf6,0x57}}, // AddButton
+    {0x001cf2b0, 9, {0x56,0x8b,0xf1,0x8b,0x4e,0x40,0x39,0x4e,0x3c}}, // SwitchPage
+    {0x0007ce40, 9, {0x56,0x57,0x8b,0x7c,0x24,0x0c,0x57,0x8b,0xf1}}, // SetText
+    {0x00ca4e80,13, {0x51,0x8b,0x44,0x24,0x20,0x8b,0x54,0x24,0x1c,0x53,0x55,0x56,0x57}}, // bool
+    {0x008108a0,14, {0x8b,0x44,0x24,0x20,0x53,0x55,0x8b,0x6c,0x24,0x0c,0x56,0x57,0x8b,0xf9}}, // choice
+    {0x00ca4da0,13, {0x8b,0x44,0x24,0x1c,0x53,0x56,0x8b,0x74,0x24,0x0c,0x57,0x8b,0xf9}}, // slider
+    {0x00871ec0,15, {0x55,0x8b,0xec,0x83,0xe4,0xf8,0x83,0xec,0x18,0x53,0x55,0x56,0x57,0x8b,0xf9}}, // base Display
+    {0x00107eb0, 4, {0x56,0x57,0x8b,0xf1}}, // base Update (followed by a relative call)
+    {0x00aa0a90,15, {0x8a,0x41,0x34,0x32,0x44,0x24,0x04,0x24,0x01,0x30,0x41,0x34,0xc2,0x04,0x00}}, // visibility
+    {0x00a85110,11, {0x8b,0x44,0x24,0x04,0x83,0x78,0x18,0x10,0x56,0x8b,0xf1}}, // UserData lookup
+};
+constexpr uint32_t kVtableTargets[kVtableSlots] = {
+    0x00812690,0x007ca9d0,0x00814400,0x00ca26a0,0x00813340,0x00ca2be0,
+    0x00669070,0x00ca2680,0x001083f0,0x008119e0,0x00767980,0x00ca1f00,
+    0x00ca1f70,0x00ca2cd0,0x00ca2900,0x00669070,0x00ca4cd0,0x00ca29a0,
+    0x00ca2a80,0x00813390,0x00813310,0x00813320,0x0080f4d0,0x0080f4d0,
+    0x00811f30,0x00812050,
+};
+
+// Native Back evidence on the pinned GOG image. These bytes are read guards,
+// never hook prefixes. Relative calls/jumps are invariant under image rebasing.
+// 1. Private-page slot 10's stock thunk -> CMenuPage::Back, plain RET (no args).
+// 2. Back checks owner +140 and parent +ec, queues its task at +8c.
+// 3. The native Back input handler tail-dispatches primary vtable +28.
+// 4. The queued callback calls parent slot 1, then the type-based page lookup.
+// 5. That lookup finds in CGameMenu's table and stores the result in +3c.
+// 6. SwitchPage hides +40, displays +3c, and never needs the table itself.
+// Therefore direct parent pointers with a PRIVATE slot10 override are needed;
+// leaving stock Back intact would resolve a cloned Game parent's stock type.
+constexpr Guard kNavigationGuards[] = {
+    {0x00767980,5, {0xe9,0xdb,0xa2,0x53,0x00}},
+    {0x00ca1c60,38, {0x83,0xb9,0x40,0x01,0x00,0x00,0x00,0x74,0x1c,0x83,0xb9,0xec,0x00,0x00,0x00,0x00,0x74,0x13,0x8d,0x81,0x8c,0x00,0x00,0x00,0x50,0xc7,0x41,0x6c,0x01,0x00,0x00,0x00,0xe8,0xbb,0x61,0x46,0xff,0xc3}},
+    {0x00ca1eee,14, {0x8b,0x43,0x90,0x8b,0x50,0x28,0x8d,0x4b,0x90,0x5f,0x5e,0x5b,0xff,0xe2}},
+    {0x00ca1d70,59, {0x56,0x8b,0xf1,0x83,0xbe,0x40,0x01,0x00,0x00,0x00,0x74,0x75,0x8b,0x8e,0xec,0x00,0x00,0x00,0x85,0xc9,0x74,0x6b,0x8b,0x01,0x8b,0x50,0x04,0xff,0xd2,0x8b,0x48,0x04,0x8d,0x54,0x88,0x04,0x8b,0x8e,0x40,0x01,0x00,0x00,0x52,0xe8,0xb0,0xd6,0x52,0xff,0x8b,0x8e,0x40,0x01,0x00,0x00,0xe8,0x05,0xd5,0x52,0xff}},
+    {0x001cf450,49, {0x8b,0x44,0x24,0x04,0x56,0x8b,0xf1,0x50,0x8d,0x4c,0x24,0x0c,0x51,0x8d,0x4e,0x04,0xe8,0x1b,0x67,0x3a,0x00,0x8b,0x44,0x24,0x08,0x3b,0x46,0x14,0x74,0x0a,0x8b,0x40,0x0c,0x89,0x46,0x3c,0x5e,0xc2,0x04,0x00,0x33,0xc0,0x89,0x46,0x3c,0x5e,0xc2,0x04,0x00}},
+    {0x001cf2b0,70, {0x56,0x8b,0xf1,0x8b,0x4e,0x40,0x39,0x4e,0x3c,0x74,0x39,0x85,0xc9,0x74,0x11,0x8b,0x01,0x8b,0x50,0x0c,0xff,0xd2,0x8b,0x46,0x40,0xc7,0x40,0x20,0x00,0x00,0x00,0x00,0x8b,0x46,0x3c,0x85,0xc0,0x74,0x10,0x8b,0x4e,0x34,0x89,0x48,0x20,0x8b,0x4e,0x3c,0x8b,0x11,0x8b,0x42,0x08,0xff,0xd0,0x8b,0x4e,0x3c,0x89,0x4e,0x40,0xc7,0x46,0x3c,0x00,0x00,0x00,0x00,0x5e,0xc3}},
+};
+
+// Capture-only field/lifetime evidence; these do not gate notebook settings.
+// Whole instruction prefixes for Clear and the non-deleting destructor have
+// no relative instructions. Clear invalidates all page links before cleanup;
+// the destructor invalidation also covers direct menu destruction.
+constexpr Guard kCaptureGuards[] = {
+    {0x001cf3f0,16,{0x56,0x33,0xc0,0x57,0x8b,0x79,0x14,0x89,0x41,0x38,0x89,0x41,0x40,0x89,0x41,0x3c}},
+    {0x001cf570,8,{0x56,0x8b,0xf1,0x8b,0x4e,0x34,0x85,0xc9}},
+    {0x001cf320,30,{0x8b,0x41,0x40,0x85,0xc0,0x74,0x16,0x83,0x78,0x6c,0x02,0x75,0x10,0x8b,0x51,0x34,0x89,0x50,0x20,0x8b,0x49,0x40,0x8b,0x01,0x8b,0x50,0x08,0xff,0xe2,0xc3}},
+    {0x001cf340,31,{0x8b,0x41,0x40,0x85,0xc0,0x74,0x17,0x83,0x78,0x6c,0x02,0x74,0x11,0xc7,0x40,0x20,0x00,0x00,0x00,0x00,0x8b,0x49,0x40,0x8b,0x11,0x8b,0x42,0x0c,0xff,0xe0,0xc3}},
+    {0x001087e7,7,{0xc7,0x46,0x6c,0x00,0x00,0x00,0x00}}, // Display -> active
+    {0x001088d5,7,{0xc7,0x46,0x6c,0x02,0x00,0x00,0x00}}, // Hide -> closed
+};
+
+// No C++ standard library object crosses into the engine. Its MSVC narrow
+// string has an allocator/proxy word and a 16-byte small-string buffer.
+struct NarrowString {
+    const void* proxy;
+    char buffer[16];
+    uint32_t size;
+    uint32_t capacity;
+};
+static_assert(sizeof(NarrowString) == 28, "Unexpected engine string ABI");
+
+using PageFn = void (__thiscall*)(void*);
+using UpdateFn = void (__thiscall*)(void*, float);
+using AddButtonFn = void* (__thiscall*)(void*, const wchar_t*, char, void*);
+using SetTextFn = void (__thiscall*)(void*, const wchar_t*);
+using BoolFn = void* (__thiscall*)(void*, const wchar_t*, const char*, const char*,
+                                  const wchar_t*, const wchar_t*, int, void*);
+using ChoiceFn = void* (__thiscall*)(void*, const wchar_t*, const char*, const char*,
+                                    unsigned, const wchar_t* const*, const unsigned*, int, void*);
+using SliderFn = void* (__thiscall*)(void*, const wchar_t*, const char*, const char*,
+                                    int, int, int, void*);
+using VisibleFn = void (__thiscall*)(void*, int);
+using LookupFn = char (__thiscall*)(void*, const NarrowString*, void**);
+
+constexpr size_t kPageCount = static_cast<size_t>(Page::Count);
+constexpr size_t kMaxControls = 14; // Plus Apply, Discard and hint: 17 visible rows.
+constexpr unsigned kChoiceValues[] = {0,1,2,3,4,5,6,7,8};
+
+struct PageState;
+enum class Action { Open, Apply, Discard, Alignment, SaveAlignment, ReloadAlignment, LiveAlignment, OpenSetup, Immersive, Classic, NextSetup, FinishSetup, Back };
+struct Handler {
+    void** table = nullptr;
+    PageState* owner = nullptr;
+    PageState* target = nullptr;
+    Action action = Action::Open;
+};
+struct Control { Id id{}; void* native = nullptr; };
+struct PageState {
+    Page kind = Page::Root;
+    void* object = nullptr;
+    void* cells[2][kSlotCount]{};
+    void* note = nullptr;
+    Control controls[kMaxControls]{};
+    size_t count = 0;
+    Values accepted{};
+    Values staged{};
+    notebook::Mask visibleMask = 0;
+    Handler children[kPageCount - 1]{};
+    Handler apply{}, discard{}, alignment{}, saveAlignment{}, reloadAlignment{}, liveAlignment{};
+    bool showingAlignment=false, rebuild=false;
+    Values returnEdits{};
+    Mask returnMask{};
+    fc2vr::alignment::Weapon alignmentWeapon{};
+    std::array<void*,4> angles{};
+    fc2vr::alignment::Sliders seededAngles{};
+    wchar_t titleText[128]{};
+    void* pendingPage = nullptr;
+    bool ready = false;
+    bool building = false;
+    bool syncing = false;
+    bool rowsValid = false;
+};
+
+uintptr_t g_base = 0;
+Callbacks g_callbacks{};
+PageFn g_originalOptions = nullptr;
+PageFn g_originalMenuClear = nullptr, g_originalMenuDestroy = nullptr;
+SRWLOCK g_captureLock = SRWLOCK_INIT;
+capture::Menus g_captureMenus{};
+bool g_captureReady = false;
+void* g_vtable[kVtableSlots]{};
+PageState g_pages[kPageCount]{};
+bool g_installed = false;
+bool g_attemptedPages = false;
+bool g_ready = false;
+
+unsigned __thiscall HandlerNoOp(Handler*, unsigned) { return 0; }
+unsigned __thiscall ActivateHandler(Handler*, unsigned);
+void* g_handlerTable[8] = {
+    reinterpret_cast<void*>(&HandlerNoOp), reinterpret_cast<void*>(&ActivateHandler),
+    reinterpret_cast<void*>(&HandlerNoOp), reinterpret_cast<void*>(&HandlerNoOp),
+    reinterpret_cast<void*>(&HandlerNoOp), reinterpret_cast<void*>(&HandlerNoOp),
+    reinterpret_cast<void*>(&HandlerNoOp), reinterpret_cast<void*>(&HandlerNoOp),
+};
+
+template <class T> T& At(void* object, size_t offset) {
+    return *reinterpret_cast<T*>(static_cast<uint8_t*>(object) + offset);
+}
+template <class Fn> Fn Native(uint32_t rva) {
+    return reinterpret_cast<Fn>(g_base + gameaddr::LocalRva(rva));
+}
+template <class Fn> Fn Virtual(void* object, size_t slot) {
+    return reinterpret_cast<Fn>((*static_cast<void***>(object))[slot]);
+}
+PageState* State(void* page) {
+    for (auto& state : g_pages) if (state.object == page) return &state;
+    return nullptr;
+}
+PageState& Root() { return g_pages[static_cast<size_t>(Page::Root)]; }
+
+bool Read(uintptr_t address, void* destination, size_t bytes) {
+    SIZE_T count = 0;
+    return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(address),
+                             destination, bytes, &count) && count == bytes;
+}
+template <size_t N> bool ValidateGuards(uintptr_t base, const Guard (&guards)[N]) {
+    for (const auto& guard : guards) {
+        uint8_t bytes[80]{};
+        if (!Read(base + gameaddr::LocalRva(guard.rva), bytes, guard.count) ||
+            !gameaddr::LocalMatch(base,guard.rva,guard.bytes,guard.count)) {
+            LOG("notebook: native byte guard failed at RVA %08lX; dependent hook withheld",
+                static_cast<unsigned long>(guard.rva));
+            return false;
+        }
+    }
+    return true;
+}
+bool ValidateProfile(uintptr_t base) {
+    IMAGE_DOS_HEADER dos{};
+    IMAGE_NT_HEADERS32 nt{};
+    if (!base || !Read(base, &dos, sizeof(dos)) || dos.e_magic != IMAGE_DOS_SIGNATURE ||
+        dos.e_lfanew < 0 || dos.e_lfanew > 0x1000 ||
+        !Read(base + dos.e_lfanew, &nt, sizeof(nt)) || nt.Signature != IMAGE_NT_SIGNATURE ||
+        nt.FileHeader.Machine != IMAGE_FILE_MACHINE_I386 ||
+        nt.OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR32_MAGIC ||
+        !gameaddr::Verified() ||
+        nt.FileHeader.TimeDateStamp != (gameaddr::Detect()==gameaddr::Steam ? 0x4aae9636u : kTimestamp) ||
+        nt.OptionalHeader.SizeOfImage != (gameaddr::Detect()==gameaddr::Steam ? 0x019e8000u : kImageSize)) {
+        LOG("notebook: unsupported Dunia image; native notebook disabled (verified GOG/Steam profile required)");
+        return false;
+    }
+    if (!ValidateGuards(base, kGuards) || !ValidateGuards(base, kNavigationGuards)) return false;
+    uintptr_t table[kVtableSlots]{};
+    if (!Read(base + gameaddr::LocalRva(kVtableRva), table, sizeof(table))) return false;
+    for (size_t i = 0; i < kVtableSlots; ++i) {
+        if (table[i] != base + gameaddr::LocalRva(kVtableTargets[i])) {
+            LOG("notebook: Game-page vtable guard failed at slot %u", static_cast<unsigned>(i));
+            return false;
+        }
+    }
+    return true;
+}
+
+void SetTitle(PageState& state, const wchar_t* title = nullptr) {
+    // Engine MSVC strings and our CRT strings never share ownership. The page
+    // and title buffer live for the process and are outside its ownership table.
+    // Short titles such as Comfort/Shadows MUST use the engine's wchar SSO form.
+    if (!title) title = PageTitle(state.kind);
+    size_t length = 0;
+    while (title[length] && length < 127) ++length;
+    std::memmove(state.titleText, title, length * sizeof(wchar_t));
+    state.titleText[length] = 0;
+    if (length <= 7) {
+        std::memcpy(static_cast<uint8_t*>(state.object) + 0xf4,
+                    state.titleText, (length + 1) * sizeof(wchar_t));
+        At<uint32_t>(state.object, 0x108) = 7;
+    } else {
+        At<const wchar_t*>(state.object, 0xf4) = state.titleText;
+        At<uint32_t>(state.object, 0x108) = static_cast<uint32_t>(length);
+    }
+    At<uint32_t>(state.object, 0x104) = static_cast<uint32_t>(length);
+    if (void* text = At<void*>(state.object, 0x10))
+        Native<SetTextFn>(0x0007ce40)(text, state.titleText);
+}
+
+template <class T> void SetValue(void* control, T value) {
+    Virtual<void (__thiscall*)(void*, const T*)>(control, 13)(control, &value);
+}
+template <class T> bool GetValue(void* control, T& out) {
+    const T* value = Virtual<const T* (__thiscall*)(void*)>(control, 14)(control);
+    if (!value) return false;
+    out = *value;
+    return true;
+}
+void SeedControls(PageState& state, const Values& values) {
+    state.staged = values;
+    for (size_t i = 0; i < state.count; ++i) {
+        const Control& control = state.controls[i];
+        const Definition& def = Def(control.id);
+        const int value = values[control.id];
+        if (def.kind == Kind::Toggle) SetValue(control.native, value != 0);
+        else if (def.kind == Kind::Choice) SetValue(control.native, static_cast<unsigned>(value));
+        else SetValue(control.native, value);
+    }
+}
+bool ReadControls(PageState& state, Values& values) {
+    for (size_t i = 0; i < state.count; ++i) {
+        const Control& control = state.controls[i];
+        // Availability normally stays fixed while the menu is open. If the
+        // runtime mode changed, do not silently save an ineffective control.
+        if (!g_callbacks.available(control.id)) return false;
+        if (Def(control.id).kind == Kind::Toggle) {
+            bool value = false; // The native bool list contains one-byte entries.
+            if (!GetValue(control.native, value)) return false;
+            values[control.id] = value ? 1 : 0;
+        } else {
+            int value = 0;
+            if (!GetValue(control.native, value)) return false;
+            values[control.id] = value;
+        }
+    }
+    return Valid(values, state.visibleMask);
+}
+bool ReconcileBindingControls(PageState& state) {
+    if (state.kind != Page::Bindings) return true;
+    Values shown = state.staged;
+    if (!ReadControls(state, shown)) return false;
+    const auto requested = ReadBindings(shown);
+    fc2vr::gameplay_bindings::Bindings resolved;
+    if (!fc2vr::gameplay_bindings::Resolve(ReadBindings(state.staged), requested, resolved)) {
+        SetTitle(state, L"Button conflict - adjust or discard changes");
+        return false;
+    }
+    WriteBindings(shown, resolved);
+    if (resolved.values != requested.values) {
+        state.syncing = true;
+        SeedControls(state, shown);
+        state.syncing = false;
+        SetTitle(state, L"Buttons swapped - Apply to save");
+    } else state.staged = shown;
+    return true;
+}
+void ApplyControls(PageState& state) {
+    if (!state.rowsValid || state.building || state.syncing || state.pendingPage) return;
+    if (!ReconcileBindingControls(state)) return;
+    state.syncing = true;
+    // Only changes against this visit's displayed snapshot are user edits.
+    // Merge those into a fresh read, preserving external hotkey changes to an
+    // untouched visible control as well as hidden controls and sibling pages.
+    const Values current = g_callbacks.read();
+    Values shown = state.accepted;
+    if (!ReadControls(state, shown)) {
+        SetTitle(state, L"Settings unavailable - reopen this page");
+    } else {
+        const notebook::Mask dirty = Changed(state.accepted, shown, state.visibleMask);
+        Values desired = current;
+        Merge(desired, shown, dirty);
+        if (state.kind == Page::Bindings && !fc2vr::gameplay_bindings::Valid(ReadBindings(desired))) {
+            SetTitle(state, L"Bindings changed - reopen page");
+        } else if (Changed(desired, current, dirty) && !g_callbacks.apply(state.kind, desired)) {
+            SetTitle(state, L"Save failed - changes not applied");
+            LOG("notebook: saving %s failed; staged controls retained", PageName(state.kind));
+        } else {
+            state.accepted = g_callbacks.read();
+            SeedControls(state, state.accepted);
+            SetTitle(state, L"Settings saved");
+            LOG("notebook: %s settings applied", PageName(state.kind));
+        }
+    }
+    state.syncing = false;
+}
+void DiscardControls(PageState& state) {
+    if (!state.rowsValid || state.building || state.syncing || state.pendingPage) return;
+    state.syncing = true;
+    state.accepted = g_callbacks.read();
+    SeedControls(state, state.accepted);
+    SetTitle(state);
+    state.syncing = false;
+}
+
+void HideCells(PageState& state) {
+    for (auto& bank : state.cells)
+        for (void* cell : bank)
+            if (cell) Native<VisibleFn>(0x00aa0a90)(cell, 0);
+}
+void* LookupElement(void* magma,const char* binding) {
+    NarrowString name{};
+    const size_t length=std::strlen(binding);
+    if(length>=sizeof name.buffer) return nullptr;
+    name.proxy=reinterpret_cast<void*>(g_base+gameaddr::LocalRva(0x00f239d1));
+    std::memcpy(name.buffer,binding,length+1);
+    name.size=static_cast<uint32_t>(length);
+    name.capacity=15;
+    void* element=nullptr;
+    return Native<LookupFn>(0x00a85110)(magma,&name,&element)?element:nullptr;
+}
+bool CacheCells(PageState& state) {
+    void* magma = At<void*>(state.object, 0x14);
+    if (!magma) return false;
+    if(state.kind==Page::Root) state.note=LookupElement(magma,"FCVR_NOTE");
+    const char* formats[] = {"FCSE_SLOT_%02u", "FCSE_SLIDER_%02u"};
+    unsigned resolved = 0;
+    for (size_t bank = 0; bank < 2; ++bank) {
+        for (unsigned row = 0; row < kSlotCount; ++row) {
+            char binding[16];
+            std::snprintf(binding,sizeof binding,formats[bank],row+1);
+            state.cells[bank][row]=LookupElement(magma,binding);
+            if(state.cells[bank][row]) ++resolved;
+        }
+    }
+    const bool complete = resolved == 2 * kSlotCount;
+    LOG("notebook: %s cell bank binding %s (%u/40)", PageName(state.kind),
+        complete ? "ready" : "failed", resolved);
+    return complete;
+}
+bool BoundValue(void* control) {
+    return control && At<void*>(control, 0x44) && At<void*>(control, 0x4c) &&
+           At<uint32_t>(control, 0x50) != 0;
+}
+bool CellsDisjoint(const PageState& a, const PageState& b) {
+    for (const auto& aBank : a.cells) for (void* aCell : aBank)
+        for (const auto& bBank : b.cells) for (void* bCell : bBank)
+            if (aCell && aCell == bCell) return false;
+    return true;
+}
+bool BoundSlider(void* control) {
+    return control && At<void*>(control, 0x48) && At<void*>(control, 0x4c);
+}
+bool AddControl(PageState& state, const Definition& def) {
+    if (state.count >= kMaxControls) return false;
+    const size_t row = state.count;
+    char slot[16]{};
+    const bool slider = def.kind == Kind::Slider;
+    std::snprintf(slot, sizeof(slot), slider ? "FCSE_SLIDER_%02u" : "FCSE_SLOT_%02u",
+                  static_cast<unsigned>(row + 1));
+    constexpr const char* labels = "SETTING_LABEL_LIST";
+    void* control = nullptr;
+    if (slider) {
+        control = Native<SliderFn>(0x00ca4da0)(state.object, def.label, labels, slot,
+                                            def.minimum, def.maximum, 1, nullptr);
+    } else if (def.kind == Kind::Toggle) {
+        control = Native<BoolFn>(0x00ca4e80)(state.object, def.label, labels, slot,
+                                          L"ON", L"OFF", 1, nullptr);
+    } else {
+        if (!def.choices || def.minimum != 0 || def.maximum < 0 ||
+            unsigned(def.maximum) >= sizeof(kChoiceValues) / sizeof(kChoiceValues[0])) return false;
+        control = Native<ChoiceFn>(0x008108a0)(state.object, def.label, labels, slot,
+            unsigned(def.maximum + 1), def.choices, kChoiceValues, 1, nullptr);
+    }
+    if (!(slider ? BoundSlider(control) : BoundValue(control))) return false;
+    state.controls[state.count++] = {def.id, control};
+    state.visibleMask |= Bit(def.id);
+    return true;
+}
+void ActionButton(PageState& state, Handler& handler, Action action, const wchar_t* label) {
+    handler={g_handlerTable,&state,nullptr,action};
+    Native<AddButtonFn>(0x00ca2920)(state.object,label,1,&handler);
+}
+#include "notebook_setup.inl"
+bool BuildAlignment(PageState& state) {
+    SetTitle(state,L"Weapon alignment");
+    state.alignmentWeapon={};
+    state.angles={};
+    if(g_callbacks.readAlignment && g_callbacks.readAlignment(state.alignmentWeapon)) {
+        static constexpr const wchar_t* labels[]={L"Gun left / right",L"Gun down / up",L"Dot left / right",L"Dot down / up"};
+        const auto values=fc2vr::alignment::Display(state.alignmentWeapon);
+        for(size_t i=0;i<values.size();++i) {
+            char slot[16];std::snprintf(slot,sizeof slot,"FCSE_SLIDER_%02u",unsigned(i+1));
+            auto* slider=Native<SliderFn>(0x00ca4da0)(state.object,labels[i],"SETTING_LABEL_LIST",slot,-100,100,1,nullptr);
+            if(!BoundSlider(slider)) return false;
+            state.angles[i]=slider;SetValue(slider,values[i]);
+            if(!GetValue(slider,state.seededAngles[i])) return false;
+            Native<VisibleFn>(0x00aa0a90)(state.cells[1][i],1);
+        }
+        ActionButton(state,state.saveAlignment,Action::SaveAlignment,L"Save for this gun");
+        ActionButton(state,state.reloadAlignment,Action::ReloadAlignment,L"Discard changes");
+    } else SetTitle(state,L"Draw a gun to edit");
+    ActionButton(state,state.liveAlignment,Action::LiveAlignment,L"Adjust while aiming");
+    ActionButton(state,state.alignment,Action::Alignment,L"Back to weapons");
+    return true;
+}
+void SaveAlignment(PageState& state) {
+    fc2vr::alignment::Sliders values{};
+    for(size_t i=0;i<values.size();++i)
+        if(!state.angles[i] || !GetValue(state.angles[i],values[i])) return;
+    const auto edits=fc2vr::alignment::Edits(state.alignmentWeapon,state.seededAngles,values);
+    if(!g_callbacks.saveAlignment || !g_callbacks.saveAlignment(state.alignmentWeapon,edits)) {
+        SetTitle(state,L"Could not save - reopen with the gun drawn");
+        return;
+    }
+    g_callbacks.readAlignment(state.alignmentWeapon);
+    state.seededAngles=values;
+    SetTitle(state,L"Alignment saved for this gun");
+}
+void BuildRows(PageState& state) {
+    state.building = true;
+    state.rowsValid = false;
+    state.pendingPage = nullptr;
+    state.count = 0;
+    state.visibleMask = 0;
+    HideCells(state);
+    if(state.kind==Page::Root && state.note)
+        Native<VisibleFn>(0x00aa0a90)(state.note,g_setup.step==setup::Step::Style);
+    Virtual<PageFn>(state.object, 16)(state.object);
+    SetTitle(state);
+    bool built = true;
+    if(state.kind==Page::Root && g_setup.step!=setup::Step::Closed) {
+        built=BuildSetup(state);
+    } else if(state.showingAlignment) {
+        built=BuildAlignment(state);
+    } else if (state.kind == Page::Root) {
+        SetupButton(state,0,Action::OpenSetup,L"Play style setup");
+        for (size_t i = 1; i < kPageCount; ++i) {
+            Handler& handler = state.children[i - 1];
+            handler = {g_handlerTable, &state, &g_pages[i], Action::Open};
+            Native<AddButtonFn>(0x00ca2920)(state.object, PageTitle(g_pages[i].kind), 1, &handler);
+        }
+    } else if(state.kind==Page::BindingHelp) {
+        ActionButton(state,state.discard,Action::Back,L"Back to VR Settings");
+    } else {
+        for (const Definition& def : kDefinitions) {
+            if (def.page != state.kind || !g_callbacks.available(def.id)) continue;
+            if (!AddControl(state, def)) { built = false; break; }
+        }
+        if (built) {
+            state.accepted = g_callbacks.read();
+            built = Valid(state.accepted, state.visibleMask);
+        }
+        if (built) {
+            auto shown=state.accepted;
+            Merge(shown,state.returnEdits,state.returnMask & state.visibleMask);state.returnMask={};
+            SeedControls(state,shown);
+            for (size_t i = 0; i < state.count; ++i) {
+                const size_t bank = Def(state.controls[i].id).kind == Kind::Slider ? 1 : 0;
+                Native<VisibleFn>(0x00aa0a90)(state.cells[bank][i], 1);
+            }
+            if(state.kind==Page::Weapons && g_callbacks.alignInPlay)
+                ActionButton(state,state.alignment,Action::Alignment,L"Weapon alignment");
+            state.apply = {g_handlerTable, &state, nullptr, Action::Apply};
+            state.discard = {g_handlerTable, &state, nullptr, Action::Discard};
+            if (state.count) {
+                Native<AddButtonFn>(0x00ca2920)(state.object, L"Apply changes", 1, &state.apply);
+                Native<AddButtonFn>(0x00ca2920)(state.object, L"Discard changes", 1, &state.discard);
+            } else {
+                SetTitle(state,L"No settings available here");
+                ActionButton(state,state.discard,Action::Back,L"Back to VR Settings");
+            }
+        }
+    }
+    if (!built) {
+        // Native ClearSettings owns failed/old controls. No unresolved value
+        // array is left clickable, and the native Back route remains available.
+        HideCells(state);
+        Virtual<PageFn>(state.object, 16)(state.object);
+        state.count = 0;
+        state.visibleMask = 0;
+        SetTitle(state,L"VR settings unavailable");
+        LOG("notebook: %s control binding failed", PageName(state.kind));
+    }
+    state.rowsValid = built;
+    if (void* list = At<void*>(state.object, 0x0c)) At<int>(list, 0xcc) = 0;
+    At<uint8_t>(state.object, 0x1b8) = 0;
+    state.building = false;
+}
+
+// These overrides are private to our page instances. Exact stack contracts:
+// Display/Back/Apply/Refresh have no stack args; Update/Changed have one (RET 4).
+void __thiscall Display(void* page) {
+    PageState* state = State(page);
+    if (state && state->ready) {state->showingAlignment=false;state->rebuild=false;state->returnMask={};BuildRows(*state);}
+    At<uint32_t>(page, 0x200) = 0;
+    Native<PageFn>(0x00871ec0)(page);
+    if (state && state->ready)
+        LOG("notebook: native %s displayed, controls=%u valid=%d", PageName(state->kind),
+            static_cast<unsigned>(state->count), state->rowsValid);
+}
+void __thiscall Back(void* page) {
+    PageState* state = State(page);
+    if (!state || !state->ready) return;
+    if(state->kind==Page::Root && g_setup.step!=setup::Step::Closed) {
+        BackFromSetup(*state);
+        return;
+    }
+    if(state->showingAlignment) {state->showingAlignment=false;state->rebuild=true;state->rowsValid=false;return;}
+    void* parent = At<void*>(page, 0xec);
+    if (!parent) return;
+    state->pendingPage = parent;
+    state->rowsValid = false; // A later queued Apply cannot commit discarded edits.
+    At<uint8_t>(page, 0x1b8) = 0;
+}
+void __thiscall Update(void* page, float deltaTime) {
+    PageState* state = State(page);
+    At<uint8_t>(page, 0x1b8) = 0;
+    Native<UpdateFn>(0x00107eb0)(page, deltaTime);
+    if(state && state->rebuild) {state->rebuild=false;BuildRows(*state);Native<PageFn>(0x00871ec0)(page);return;}
+    if (state && state->ready && state->rowsValid && !state->building &&
+        !state->syncing && !state->pendingPage) ReconcileBindingControls(*state);
+    // A row or Back event only queues a pointer. Change the active page after
+    // native callback traversal has unwound, not while a row can still be used.
+    if (!state || !state->pendingPage) return;
+    void* target = state->pendingPage;
+    state->pendingPage = nullptr;
+    void* menu = At<void*>(page, 0x140);
+    if (!menu || At<void*>(menu, 0x40) != page || At<void*>(target, 0x140) != menu) return;
+    At<void*>(menu, 0x3c) = target;
+    Native<PageFn>(0x001cf2b0)(menu);
+}
+void __thiscall OnChanged(void* page, void*) {
+    PageState* state = State(page);
+    if (state && state->ready && !state->building && !state->syncing) {
+        if(state->kind==Page::Root && g_setup.step!=setup::Step::Closed) {
+            At<uint8_t>(page,0x1b8)=0;
+            return;
+        }
+        if(state->showingAlignment) {
+            fc2vr::alignment::Sliders v{};
+            bool valid=true;
+            for(size_t i=0;i<v.size();++i) valid=valid && state->angles[i] && GetValue(state->angles[i],v[i]);
+            if(valid) {
+                v=fc2vr::alignment::Edits(state->alignmentWeapon,state->seededAngles,v);
+                wchar_t title[96];
+                std::swprintf(title,96,L"Gun H %+.1f  V %+.1f    Dot H %+.1f  V %+.1f",v[0]*.1,v[1]*.1,v[2]*.1,v[3]*.1);
+                SetTitle(*state,title);
+            }
+        } else SetTitle(*state);
+    }
+    At<uint8_t>(page, 0x1b8) = 0;
+}
+void __thiscall Apply(void* page) {
+    // Stock Apply can fire on change paths. Only our explicit Apply row commits.
+    At<uint8_t>(page, 0x1b8) = 0;
+}
+void __thiscall Refresh(void*) {
+    // Display rereads accepted values; never enter the stock Game-tab ID paths.
+}
+
+bool EnsurePages(void* options) {
+    if (g_attemptedPages) return g_ready;
+    g_attemptedPages = true;
+    std::memcpy(g_vtable, reinterpret_cast<void*>(g_base + gameaddr::LocalRva(kVtableRva)), sizeof(g_vtable));
+    g_vtable[2] = reinterpret_cast<void*>(&Display);
+    g_vtable[4] = reinterpret_cast<void*>(&Update);
+    g_vtable[10] = reinterpret_cast<void*>(&Back);
+    g_vtable[19] = reinterpret_cast<void*>(&OnChanged);
+    g_vtable[20] = reinterpret_cast<void*>(&Apply);
+    g_vtable[21] = reinterpret_cast<void*>(&Refresh);
+    for (size_t i = 0; i < kPageCount; ++i) {
+        PageState& state = g_pages[i];
+        state.kind = static_cast<Page>(i);
+        auto* page = new (std::nothrow) uint8_t[kPageSize]();
+        if (!page) return false;
+        state.object = page; // Init's Display callback can now identify this page.
+        Native<PageFn>(0x00811c00)(page);
+        const char* name = PageName(state.kind);
+        const size_t length = std::strlen(name);
+        if (length > 15) return false;
+        std::memcpy(page + 0x2c, name, length + 1);
+        At<uint32_t>(page, 0x3c) = static_cast<uint32_t>(length);
+        At<uint32_t>(page, 0x40) = 15;
+        At<void*>(page, 0x140) = At<void*>(options, 0x140);
+        At<void*>(page, 0xec) = i == 0 ? options : Root().object;
+        At<void**>(page, 0) = g_vtable;
+        Native<PageFn>(0x001086b0)(page);
+        if (!At<void*>(page, 0x14) || !At<void*>(page, 0x08) || !At<void*>(page, 0x0c) ||
+            !At<void*>(page, 0x10) || !CacheCells(state)) {
+            LOG("notebook: %s failed to bind; VR Settings entry withheld", name);
+            return false;
+        }
+        // Each authored Magma page must be distinct, not an alias of another.
+        for (size_t j = 0; j < i; ++j) {
+            if (At<void*>(g_pages[j].object, 0x14) == At<void*>(page, 0x14) ||
+                At<void*>(g_pages[j].object, 0x0c) == At<void*>(page, 0x0c) ||
+                !CellsDisjoint(g_pages[j], state)) {
+                LOG("notebook: %s shared native widgets; VR Settings entry withheld", name);
+                return false;
+            }
+        }
+        state.ready = true;
+        HideCells(state);
+        SetTitle(state);
+    }
+    g_ready = true;
+    LOG("notebook: %u independent native pages initialized", static_cast<unsigned>(kPageCount));
+    return true;
+}
+
+unsigned __thiscall ActivateHandler(Handler* handler, unsigned) {
+    PageState& state = *handler->owner;
+    if (!state.ready || !state.rowsValid || state.pendingPage || state.rebuild || state.building) return 0;
+    if(handler->action==Action::OpenSetup || (state.kind==Page::Root && g_setup.step!=setup::Step::Closed)) {
+        SelectSetupAction(state,handler->action);
+    } else if(handler->action==Action::Back) {
+        Back(state.object);
+    } else if(handler->action==Action::Alignment) {
+        if(!state.showingAlignment) {
+            state.returnEdits=state.accepted;
+            if(!ReadControls(state,state.returnEdits)) {SetTitle(state,L"Reopen the Weapons page");return 0;}
+            state.returnMask=Changed(state.accepted,state.returnEdits,state.visibleMask);
+        }
+        state.showingAlignment=!state.showingAlignment;state.rebuild=true;state.rowsValid=false;
+        LOG("notebook: weapon alignment page %s",state.showingAlignment?"open":"back");
+    } else if(handler->action==Action::SaveAlignment) SaveAlignment(state);
+    else if(handler->action==Action::ReloadAlignment) {state.rebuild=true;state.rowsValid=false;}
+    else if(handler->action==Action::LiveAlignment && g_callbacks.alignInPlay)
+        SetTitle(state,g_callbacks.alignInPlay()?L"Resume to align - A again cancels":L"Live alignment canceled");
+    else if (handler->action == Action::Apply) ApplyControls(state);
+    else if (handler->action == Action::Discard) DiscardControls(state);
+    else if (handler->target && handler->target->ready) state.pendingPage = handler->target->object;
+    return 0;
+}
+
+// One process-lived handler per native Options instance. Pointer reuse by a new
+// game state must not suppress its entry, so no "seen Options addresses" set.
+struct OptionsHandler { void** table; void* options; };
+unsigned __thiscall OptionsNoOp(OptionsHandler*, unsigned) { return 0; }
+static void BindRoot(void* menu,void* parent) {
+    for(auto& state:g_pages) {
+        At<void*>(state.object,0x140)=menu;
+        At<void*>(state.object,0xec)=state.kind==Page::Root?parent:Root().object;
+        state.pendingPage=nullptr;
+        state.rowsValid=false;
+    }
+}
+static PageFn g_originalSwitch=nullptr,g_originalShow=nullptr;
+static void OfferSetup(void* menu) {
+    if(!g_ready || g_setup.offered || !g_callbacks.setupVersion || !g_callbacks.saveSetup) return;
+    auto* page=At<void*>(menu,0x40);
+    // Only the stock title notebook can offer first-run setup. Pause/load screens
+    // have their own page names and use the same menu class.
+    constexpr char title[]="MAINMENU_PAGE";
+    if(!page || At<void*>(page,0x140)!=menu || At<uint32_t>(page,0x6c)!=0
+        || At<uint32_t>(page,0x3c)!=sizeof(title)-1 || At<uint32_t>(page,0x40)!=15
+        || std::memcmp(static_cast<uint8_t*>(page)+0x2c,title,sizeof title)!=0) return;
+    if(!g_setup.Start(true,g_callbacks.setupVersion())) return;
+    BindRoot(menu,page);
+    At<void*>(menu,0x3c)=Root().object;
+    LOG("notebook: opening first-run play setup from title");
+    g_originalSwitch(menu);
+}
+static void __fastcall SwitchForSetup(void* menu,void*) {
+    g_originalSwitch(menu);
+    OfferSetup(menu);
+}
+static void __fastcall ShowForSetup(void* menu,void*) {
+    g_originalShow(menu);
+    OfferSetup(menu);
+}
+unsigned __thiscall OpenRoot(OptionsHandler* handler, unsigned) {
+    if (!g_ready || !handler->options) return 0;
+    void* menu = At<void*>(handler->options, 0x140);
+    if (!menu) return 0;
+    g_setup.Close();
+    BindRoot(menu,handler->options);
+    At<void*>(menu,0x3c)=Root().object;
+    Native<PageFn>(0x001cf2b0)(menu);
+    return 0;
+}
+void* g_optionsHandlerTable[8] = {
+    reinterpret_cast<void*>(&OptionsNoOp), reinterpret_cast<void*>(&OpenRoot),
+    reinterpret_cast<void*>(&OptionsNoOp), reinterpret_cast<void*>(&OptionsNoOp),
+    reinterpret_cast<void*>(&OptionsNoOp), reinterpret_cast<void*>(&OptionsNoOp),
+    reinterpret_cast<void*>(&OptionsNoOp), reinterpret_cast<void*>(&OptionsNoOp),
+};
+void __fastcall OptionsSetup(void* options, void*) {
+    g_originalOptions(options);
+    if (g_captureReady) {
+        const auto owner = reinterpret_cast<uintptr_t>(At<void*>(options, 0x140));
+        AcquireSRWLockExclusive(&g_captureLock);
+        const bool added = g_captureMenus.Add(static_cast<uint32_t>(owner));
+        ReleaseSRWLockExclusive(&g_captureLock);
+        LOG("capture-menu-109: notebook owner %p registered=%d", reinterpret_cast<void*>(owner), added);
+    }
+    if (!notebook_package::Load() || !EnsurePages(options)) return;
+    auto* handler = new (std::nothrow) OptionsHandler{g_optionsHandlerTable, options};
+    if (!handler) return;
+    Native<AddButtonFn>(0x00ca2920)(options, L"VR Settings", 1, handler);
+    LOG("notebook: VR Settings added to native Options page %p", options);
+}
+
+void ForgetMenu(void* menu) {
+    if(g_ready && At<void*>(Root().object,0x140)==menu) g_setup.Close();
+    AcquireSRWLockExclusive(&g_captureLock);
+    g_captureMenus.Remove(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(menu)));
+    ReleaseSRWLockExclusive(&g_captureLock);
+}
+void __fastcall MenuClear(void* menu, void*) {
+    ForgetMenu(menu);
+    g_originalMenuClear(menu);
+}
+void __fastcall MenuDestroy(void* menu, void*) {
+    ForgetMenu(menu);
+    g_originalMenuDestroy(menu);
+}
+
+} // namespace
+
+bool Install(uintptr_t duniaBase, PatchFn patch, Callbacks callbacks) {
+    if (g_installed) return true;
+    if (!patch || !callbacks.read || !callbacks.apply || !callbacks.available ||
+        !ValidateProfile(duniaBase)) return false;
+    g_base = duniaBase;
+    g_callbacks = callbacks;
+    if (!notebook_package::Install(duniaBase, patch)) {
+        LOG("notebook: native package adapter unavailable; Options unchanged");
+        return false;
+    }
+    g_installed = patch(duniaBase + gameaddr::LocalRva(kOptionsRva), kOptionsPrologue, sizeof(kOptionsPrologue),
+                        reinterpret_cast<void*>(&OptionsSetup),
+                        reinterpret_cast<void**>(&g_originalOptions));
+    LOG("notebook: guarded native Options hook %s", g_installed ? "installed" : "failed");
+    if (g_installed && ValidateGuards(duniaBase, kCaptureGuards)) {
+        g_captureReady = patch(duniaBase + gameaddr::LocalRva(kMenuClearRva), kMenuClearPrologue,
+            sizeof(kMenuClearPrologue), reinterpret_cast<void*>(&MenuClear),
+            reinterpret_cast<void**>(&g_originalMenuClear)) &&
+            patch(duniaBase + gameaddr::LocalRva(kMenuDestroyRva), kMenuDestroyPrologue,
+            sizeof(kMenuDestroyPrologue), reinterpret_cast<void*>(&MenuDestroy),
+            reinterpret_cast<void**>(&g_originalMenuDestroy));
+    }
+    if(g_captureReady && callbacks.setupVersion && callbacks.saveSetup && callbacks.setupVersion()<setup::Version) {
+        // Both copied prologues end before their first relative branch.
+        constexpr uint8_t change[]={0x56,0x8b,0xf1,0x8b,0x4e,0x40,0x39,0x4e,0x3c};
+        constexpr uint8_t show[]={0x8b,0x41,0x40,0x85,0xc0};
+        const bool switched=patch(duniaBase+gameaddr::LocalRva(0x001cf2b0),change,sizeof change,
+            reinterpret_cast<void*>(&SwitchForSetup),reinterpret_cast<void**>(&g_originalSwitch));
+        const bool shown=switched && patch(duniaBase+gameaddr::LocalRva(0x001cf320),show,sizeof show,
+            reinterpret_cast<void*>(&ShowForSetup),reinterpret_cast<void**>(&g_originalShow));
+        LOG("notebook: first-run title navigation switch=%d show=%d",switched,shown);
+    }
+    LOG("capture-menu-109: native notebook observation %s", g_captureReady ? "installed" : "unavailable");
+    return g_installed;
+}
+
+static uint32_t VisibleMenuOwner() {
+    if (!g_captureReady) return 0;
+    AcquireSRWLockShared(&g_captureLock);
+    const uint32_t owner = g_captureMenus.VisibleOwner([](uint32_t address, void* out, size_t count) {
+        return Read(address, out, count);
+    });
+    ReleaseSRWLockShared(&g_captureLock);
+    return owner;
+}
+
+bool MenuOwnsInput() {
+    return VisibleMenuOwner() != 0;
+}
+
+bool MenuVisibleForCapture() {
+    const uint32_t owner=VisibleMenuOwner();
+    // Only the render thread records transitions.
+    static uint32_t previous = 0;
+    if (previous != owner) {
+        LOG("capture-menu-109: visible notebook owner %p", reinterpret_cast<void*>(owner));
+        previous = owner;
+    }
+    return owner != 0;
+}
+
+} // namespace notebook

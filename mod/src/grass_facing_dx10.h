@@ -2,20 +2,23 @@
 #include <d3d11shader.h>
 #include <d3dcompiler.h>
 #include "common/grass_facing.h"
+#include "common/grass_registry.h"
 
 // Reflection qualifies the provider layout; buffer creation clears recycled
 // pointer identities. No shader bytecode, vertex data or view matrix is patched.
 namespace grass_facing {
-struct Shader { void* shader;UINT slot; };
-struct Buffer { ID3D10Buffer* buffer;bool qualified; };
 inline SRWLOCK lock=SRWLOCK_INIT;
-inline std::vector<Shader> shaders;
-inline std::vector<Buffer> buffers;
-inline bool enabled=false,active=false;
+inline fc2vr::grass::Registry registry;
+inline std::atomic<bool> enabled{false};
+inline bool active=false;
 inline float headYaw=0,trackingAnchor=0,targetYaw=0;
 inline bool haveAnchor=false;
 inline bool Enabled(){return enabled;}
-inline void Configure(bool value){enabled=value;}
+inline void Configure(bool value){
+    AcquireSRWLockExclusive(&lock);
+    enabled.store(value);active=false;haveAnchor=false;
+    ReleaseSRWLockExclusive(&lock);
+}
 inline void Pose(float yaw,float worldYaw,bool valid){
     AcquireSRWLockExclusive(&lock);active=enabled && valid;
     // Mod recenter changes its reference, but must not spin grass back to zero.
@@ -29,17 +32,14 @@ inline void Pose(float yaw,float worldYaw,bool valid){
     }
     ReleaseSRWLockExclusive(&lock);
 }
-inline void Created(ID3D10Buffer* b){
-    if(!enabled)return;
+inline void Created(ID3D10Buffer* b,const D3D10_BUFFER_DESC& desc){
     AcquireSRWLockExclusive(&lock);
-    for(auto& item:buffers)if(item.buffer==b){item.qualified=false;ReleaseSRWLockExclusive(&lock);return;}
-    if(buffers.size()<4096)buffers.push_back({b,false});
+    registry.Created((uintptr_t)b,desc.ByteWidth==1008 && (desc.BindFlags&D3D10_BIND_CONSTANT_BUFFER));
     ReleaseSRWLockExclusive(&lock);
 }
 inline void ShaderCreated(void* shader,const void* code,SIZE_T size){
-    if(!enabled)return;
     AcquireSRWLockExclusive(&lock);
-    shaders.erase(std::remove_if(shaders.begin(),shaders.end(),[&](const Shader& s){return s.shader==shader;}),shaders.end());
+    registry.Shader((uintptr_t)shader,16);
     ReleaseSRWLockExclusive(&lock);
     using Reflect=HRESULT(WINAPI*)(LPCVOID,SIZE_T,REFIID,void**);
     static HMODULE module=LoadLibraryExW(L"d3dcompiler_47.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -62,28 +62,32 @@ inline void ShaderCreated(void* shader,const void* code,SIZE_T size){
         D3D11_SHADER_INPUT_BIND_DESC binding{};
         if(SUCCEEDED(r->GetResourceBindingDesc(i,&binding)) && binding.Type==D3D_SIT_CBUFFER && binding.BindCount==1 && !strcmp(binding.Name,"ViewportShaderParameterProvider"))slot=binding.BindPoint;
     }
-    if(ok && slot<16){AcquireSRWLockExclusive(&lock);shaders.push_back({shader,slot});ReleaseSRWLockExclusive(&lock);}
+    if(ok && slot<16){AcquireSRWLockExclusive(&lock);registry.Shader((uintptr_t)shader,slot);ReleaseSRWLockExclusive(&lock);}
     r->Release();
 }
 inline void Bound(void* shader,UINT start,UINT count,ID3D10Buffer* const* b){
-    if(!enabled || !b)return;
+    if(!b)return;
     AcquireSRWLockExclusive(&lock);
-    for(const auto& s:shaders)if(s.shader==shader && s.slot>=start && s.slot-start<count){
-        auto* target=b[s.slot-start];if(!target)break;
-        D3D10_BUFFER_DESC desc{};target->GetDesc(&desc);
-        if(desc.ByteWidth!=1008 || !(desc.BindFlags&D3D10_BIND_CONSTANT_BUFFER))break;
-        bool found=false;
-        for(auto& item:buffers)if(item.buffer==target){item.qualified=true;found=true;break;}
-        if(!found && buffers.size()<4096)buffers.push_back({target,true});
-        break;
-    }
+    uintptr_t keys[16]{};const UINT n=std::min(count,16u);
+    for(UINT i=0;i<n;++i)keys[i]=(uintptr_t)b[i];
+    registry.Bound((uintptr_t)shader,start,n,keys);
     ReleaseSRWLockExclusive(&lock);
+}
+inline bool Candidate(const void* buffer){
+    if(!enabled)return false;
+    AcquireSRWLockShared(&lock);const bool result=registry.Candidate((uintptr_t)buffer);ReleaseSRWLockShared(&lock);
+    return result;
+}
+inline bool Qualified(const void* buffer){
+    if(!enabled)return false;
+    AcquireSRWLockShared(&lock);const bool result=registry.Qualified((uintptr_t)buffer);ReleaseSRWLockShared(&lock);
+    return result;
 }
 inline bool Patch(ID3D10Buffer* buffer,void* data){
     if(!enabled || !data)return false;
     bool qualified=false;float yaw=0,target=0;
     AcquireSRWLockShared(&lock);
-    if(active){for(const auto& item:buffers)if(item.buffer==buffer){qualified=item.qualified;break;}yaw=headYaw;target=targetYaw;}
+    if(active){qualified=registry.Qualified((uintptr_t)buffer);yaw=headYaw;target=targetYaw;}
     ReleaseSRWLockShared(&lock);
     if(!qualified)return false;
     auto* matrix=(float*)((BYTE*)data+512);

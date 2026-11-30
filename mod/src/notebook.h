@@ -1,0 +1,37 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include "common/play_setup.h"
+#include "common/weapon_alignment.h"
+
+namespace notebook {
+
+struct Callbacks {
+    Values (*read)();
+    // Called on the native menu thread by Apply changes. Edits remain staged
+    // until then. False keeps the staged values and shows a retryable error.
+    bool (*apply)(Page,const Values&);
+    // Hide controls which have no effect in the current rendering mode or
+    // whose required native hook did not install. They never silently apply.
+    bool (*available)(Id);
+    bool (*readAlignment)(fc2vr::alignment::Weapon&);
+    bool (*saveAlignment)(const fc2vr::alignment::Weapon&,const fc2vr::alignment::Sliders&);
+    bool (*alignInPlay)();
+    unsigned (*setupVersion)();
+    bool (*saveSetup)(const setup::Choices*); // null keeps the player's current settings
+};
+
+using PatchFn = bool (*)(uintptr_t, const uint8_t*, size_t, void*, void**);
+
+// Verified GOG and Steam 1.03. Unsupported images fail before any patch is attempted.
+// Adds a real Options row and native Magma controls, not an OpenXR overlay.
+bool Install(uintptr_t duniaBase, PatchFn patch, Callbacks callbacks);
+
+// The title notebook shares an action map with loading screens. Its active
+// native page must be attached to the menu input owner.
+bool MenuOwnsInput();
+// Render-side visibility also records transitions for capture diagnostics.
+bool MenuVisibleForCapture();
+
+} // namespace notebook

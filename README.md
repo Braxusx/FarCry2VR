@@ -1,38 +1,38 @@
 # Far Cry 2 VR
 
-A native stereo VR mod for **Far Cry 2** (Dunia engine) with full motion controls, by **Braxus** and **[thefreemike](https://github.com/thefreemike31)**.
+A native stereo OpenXR mod for **Far Cry 2**, developed by **Braxus** and **[thefreemike](https://github.com/thefreemike31)**.
+
+**[Download Far Cry 2 VR 1.1 for Steam and GOG](https://github.com/Braxusx/FarCry2VR/releases/download/v1.1/FarCry2VR-Launcher_1.1.exe)**  | [Patch notes](https://github.com/Braxusx/FarCry2VR/releases/tag/v1.1)
 
 The game renders each eye itself through its own engine, with the headset's per-eye projection, so the image has correct depth and scale. It is not a 3D re-projection. Output goes through **OpenXR**. Development and testing used a Meta Quest 3 through Virtual Desktop (VDXR), but any OpenXR runtime should work.
 
-**Version 1.0.3.1**, mod build v233. Supports the **Steam** and **GOG** versions with the same DLL.
+**Version 1.1** supports the Steam and GOG 1.03 editions with the same launcher. Read the [changes since 1.0.4](docs/RELEASE_NOTES_1.1.md) for the Pala performance results, physical inventory, HUD options and DLSS changes.
 
-Optional headset-driven body rotation is available for the supported Steam
-binary. In `[VR]` in `fc2vr.ini`, set `HeadsetBodyYaw=1` and
-`GrassHeadYawFix=1` together to turn the on-foot body with your physical heading
-while keeping grass facing stable. Both default off. This adapter is not yet
-supported on GOG; see [behavior, limits and tests](mod/tests/BODY_YAW.md).
+
+On first launch, including an upgrade from 1.0.4, choose **Immersive** for hands-on controls or **Classic** for button controls. Each opens a preview. Mix choices for weapons, reloads, jams, doors, driving, climbing and comfort before selecting **Save and finish**. Press **B** on the opening page to keep your current settings. Reopen setup under **Options > VR Settings > Play style setup**.
 
 ## Features
 
 - **Native stereo rendering:**
   - every eye is a real engine render with the headset's off-axis projection;
   - one wide culling camera shared by both eyes;
-  - sun shadows shared between the eyes, which brings busy towns to a solid 90 fps.
+  - sun shadows shared between the eyes and binocular visibility checks for the Pala approach.
 - **Smooth motion:** frame pacing (even movement steps at the headset's rate), steady arms and hands (float-precision fix, steadied shoulders, a hand stabiliser), and a steady view in cars, taxis and buses.
 - **Head tracking,** with recentering (hold the left stick for 1 s, or F8).
 - **Room-scale walking (optional):** walking around your room moves you in the game; walls stop you, and leaning stays leaning.
 - **Head-based movement (optional):** the left stick walks you where you look instead of where your body faces.
 - **Motion controls:** the Quest controllers drive the game's own gamepad input, so every menu, vehicle and button prompt works.
   - **Weapons in your hands:** each weapon has its own grip pose, two-handed holds, and aiming down sights and scopes by raising the gun to your eye.
-  - **Body holsters:** rifle over the right shoulder, pistol at the right hip, machete in front of the chest.
-  - **Physical machete swings.**
-  - **Grenades and molotovs:** thrown with an arc preview.
+  - **Body holsters.** Separate shoulders and hips, adjustable reach and hip depth, and chest-mounted gear for your selected throwable and ammo.
+  - **Physical machete swings.** The blade follows the controller grip.
+  - **Grenades and Molotovs.** Reach to your left chest, squeeze either free hand, then swing and release. Release at your chest to put the item back. An optional mode offers an arc preview.
   - **Optional VR climbing and NPC grabbing.**
-  - **Map and GPS** held in the hand.
-  - **Monocular:** with the map up, the right grip brings it to your eye, where the right trigger tags targets.
+  - **Map and GPS** held in the hand, with health, syrettes and time along the map's lower edge.
+  - **VR HUD** shows ammo beside your weapon and the grenade or Molotov count at the wrist that holds it. Native warnings, tutorials, objectives and subtitles still appear in view.
+  - **Monocular:** open the map, hold your right hand in front of you, and squeeze the right grip clear of the holsters. Bring the monocular to your eye, then use the right trigger to tag points of interest. In Hold mode, release the grip to go back to the map. In Sticky mode, squeeze again.
   - **Mounted guns,** aimed with either stick.
   - **Optional flashlight:** raise the left hand to your left temple and pull the trigger.
-- **HUD and menus on floating panels;** the aiming dot follows the gun.
+- **Menus and game messages** appear on floating panels. The aiming dot follows the gun. Wrist and map counters are the default. Incoming hits briefly light the edge of the headset toward the attacker. You can select the original floating status HUD in settings.
 - **DLSS / DLAA** (NVIDIA RTX) through a small 64-bit helper process, with per-eye history.
 - **Smooth or snap turning,** with an adjustable smooth-turn speed (Home key, then Left / Right arrows).
 - **Optional graphics fixes:**
@@ -70,7 +70,7 @@ Far Cry 2 can run in DirectX 9 or DirectX 10. **The VR mod only works in DirectX
 
 ## Shaky picture while driving or moving? Check the frame rate
 
-The game has to keep up with the headset's refresh rate (90 Hz on most headsets). Below it, frames reach the headset unevenly and everything that moves judders, most of all in vehicles. The launcher's **Collect logs** zip shows it in the `PACE` lines of `fc2vr.log` (fps vs. runtime refresh). If you can't hold the rate, set the headset to a lower refresh rate (72 or 80 Hz, e.g. in Pimax Play, the Oculus app, Virtual Desktop or `DisplayRefreshRate=72` in `fc2vr.ini`), lower the render resolution or use a lower DLSS quality mode.
+The game has to keep up with the headset's refresh rate (90 Hz on most headsets). Below it, frames reach the headset unevenly and everything that moves judders, most of all in vehicles. In **Startup settings**, turn on **Record diagnostic logs**, apply it and reproduce the issue. **Help & about > Collect logs** includes the `PACE` lines of `fc2vr.log` (fps vs. runtime refresh). If you can't hold the rate, set the headset to a lower refresh rate (72 or 80 Hz, e.g. in Pimax Play, the Oculus app, Virtual Desktop or `DisplayRefreshRate=72` in `fc2vr.ini`), lower the render resolution or use a lower DLSS quality mode.
 
 ## Frame rate capped at about 64-65 fps?
 
@@ -80,57 +80,68 @@ Version 1.0.1 fixes the most common cause: Windows 11 slows the game's timer whi
 - **No frame-rate limiter:** "Max Frame Rate" in the NVIDIA Control Panel / NVIDIA app (global or for FarCry2VR.exe), RivaTuner / MSI Afterburner, Lossless Scaling and similar tools.
 - **Virtual Desktop:** frame rate set to 90 Hz (or the rate you want), and its performance overlay to see whether network or decoding is the limit.
 
-Then send the launcher's **Collect logs** zip: it now includes the frame pacing, the headset refresh rate, NVIDIA driver settings and running overlay / limiter tools.
+For a support report, enable **Startup settings > Record diagnostic logs**, apply the setting, reproduce the issue, then select **Help & about > Collect logs**. The resulting ZIP includes the frame pacing, the headset refresh rate, NVIDIA driver settings and running overlay / limiter tools.
 
 ## Install
 
-1. Download `FarCry2VR-1.0.3.1.zip` from the [Releases](../../releases) page and unzip it.
-2. Run `FarCry2VR-Launcher_1.0.3.1.exe`, pick your Far Cry 2 folder (Steam or GOG), and press **Install**.
+1. Download **FarCry2VR-Launcher_1.1.exe** from the [GitHub releases page](https://github.com/Braxusx/FarCry2VR/releases).
+2. Close Far Cry 2. Open the launcher, choose the Steam or GOG game folder and select **Install**. Use the same process to upgrade. Existing settings and saved weapon holds are kept.
 3. Make sure the game is set to **DirectX 10** (see above).
 4. Start your OpenXR runtime (for example Virtual Desktop), then start the game from the launcher.
 
-To install by hand instead, copy everything in the zip's `manual_install` folder into the game's `bin` folder: `dinput8.dll`, `fc2vr.ini`, `openxr_loader.dll`, `nvngx_dlss.dll` and `fc2vr_dlss_host64.exe`. Use the launcher to uninstall, or delete those files.
+Fresh installs use the immersive controls. Draw with the right grip at a shoulder or hip and release to stow. For a weapon that stays in hand, choose **VR Settings > Weapons > Weapon grip > Sticky**. For button cycling from empty hands, combine **Sticky** with **Holster layout > Classic cycling**. The first holster field note explains the active controls and where to change them. Room-scale walking, head-directed movement, arm-swing sprint, grip interaction, motion steering and supported manual rifle reloads are enabled by default.
 
-The NVIDIA DLSS runtime (`nvngx_dlss.dll`) is redistributed only inside the release zip, as part of the mod. It is never in this source tree.
+Install and Repair build the hand poses, reload props, repair ratchet and reload sounds from your installed game files. The same launcher does this automatically for GOG and Steam. The launcher supplies 51 calibrated grip, axis, offset and map entries plus five sights. Upgrades add missing entries and preserve your own adjustments.
+
+If you own both editions, select and install to each game folder. Open **Options > VR Settings** in the game to adjust movement, hands, HUD, buttons and vehicles. Resolution and DLSS quality are in the desktop launcher.
 
 ## Controls (Quest controllers, on foot)
 
 | Control | Action |
 |---|---|
-| Left stick | Move. Click: sprint. Hold in for 1 s: recenter. |
-| Right stick | Turn. Pull down: crouch. Click: syrette (heal). |
-| Right trigger | Fire. With the machete, swing it instead. |
-| Left trigger | Reload / clear a jam. With the right grip held: throw. At your left temple: flashlight. |
-| A | Jump. Left grip + A: re-take the weapon's hold. |
-| B | Tap: next weapon. Hold: grenade / molotov. Left grip + B: weapon away / back. |
-| X | Use: doors, turrets, pick-ups, vehicles. |
-| Y | Map / GPS. Also answers the phone. |
-| Left grip | Two-handed hold, grab, climb. |
-| Right grip | At a holster spot: draw that weapon. Gun at your eye: sights / scope. With the map up: monocular. |
-| Menu | Pause menu. |
+| Left stick | Move. Click to sprint or hold the click for one second to recenter. |
+| Right stick | Turn. Push up to jump or down to crouch. In Sticky mode, tap the click to cycle your drawn weapon. To take or exchange a loose weapon, point your right hand or held gun at it and hold the click (0.4 seconds by default). The shoulder-cycling layout also supports tap-to-cycle. |
+| Right trigger | Fire, use the held IED charge or remote, or tag through the monocular. Swing the machete to attack. |
+| Left trigger | Switch between the IED charge and remote. In button-throw mode, use it to throw. At your left temple it toggles the flashlight when enabled. |
+| A | Use the world object you are looking at. With grip interaction enabled, either empty hand can open a door. |
+| B | Reload, use button-based jam clearing, or change scale with the map open. |
+| X | Heal with a syrette. |
+| Y | Open the map and GPS or answer a ringing phone. |
+| Left grip | Support a weapon or grab an object. |
+| Right grip | Draw from a holster. Grip in front of you with the map open to take out the monocular. |
+| Menu | Pause. On SteamVR, press A and X together. |
 
-**Vehicles:**
+With **Grab to climb** and grip interaction enabled, reach for the door the game is offering and squeeze either empty hand to open it. Grip a nearby cliff face or wall to climb. While hanging, the next grip takes another hold. Once seated, use the wheel or boat lever as usual.
+
+An **IED** replaces your sidearm. Draw it from your right hip. With controller aiming, touch the charge to the ground, a wall or a solid object and press the right trigger. You can press the side of the charge against the surface while pointing your hand along it. Pressing in open space tosses it. The left trigger switches between the charge and remote. With the remote in hand, press the right trigger to activate your placed charges.
+
+With physical jam clearing active on a supported pistol or the Ithaca, tap the jammed gun with your open support hand or grip it with both hands and shake. Repeat until it clears. Each VR field note appears once for up to eight seconds. The mod remembers which notes you have seen across saves and restarts. If you remap **Cycle / swap weapon**, the swap lesson shows your chosen button. In safe houses you can draw from either shoulder, stow the gun and crouch as usual. Point at a loose gun to see its name and the weapon it will replace before you hold the swap button. The pickup uses its native inventory slot. A launcher in the special slot replaces the flamethrower even while you are holding a primary shotgun.
+
+**Driving**
 
 | Control | Action |
 |---|---|
-| Right trigger | Accelerate |
-| Left trigger | Brake / reverse |
-| Either stick | Steer |
-| Left grip | Handbrake |
-| Right grip or A | Change seat |
-| X | Get out |
-| B | Headlights |
+| Right and left triggers | Accelerate and brake or reverse. |
+| Either stick | Steer. With motion steering enabled, grip and turn the wheel. |
+| X | Exit the vehicle. |
+| Y | Open the map. |
+| B | Toggle headlights or change the scale of the open map. |
+| Right stick click | Heal. |
+
+The launcher's controls guide shows the handbrake and seat-change bindings for your steering layout.
 
 **Keyboard:**
 
 | Key | Action |
 |---|---|
 | F8 | Recenter |
-| End | Hand-angle menu |
+| F1 | Weapon alignment menu |
 | Home | Smooth turning speed |
 | F9 | Stereo on/off |
 
-All settings live in `fc2vr.ini`, which has a comment on each key. The launcher edits them for you.
+The notebook's **Button mapping** and **Button guide** pages show the available bindings. The **Movement** and **Vehicles** pages include arm-swing sprint, steering range and the handbrake layout. Each installation keeps its settings in `bin/fc2vr.ini`.
+
+The supplied grips, sights and manual-reload poses are ready to play. To fine-tune one gun, draw it and open **Options > VR Settings > Weapons > Weapon alignment**. Use the four sliders for the gun and dot, then select **Save for this gun**. For a live view, select **Adjust while aiming** and resume play. Use the left stick to choose the gun or dot, **A** to edit, the right stick to adjust and **A** again to save. **B** cancels the current edit and closes the panel. The **Aiming dot** switch is under **HUD and notebook**.
 
 ## Building from source
 
@@ -138,23 +149,20 @@ The build uses [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) and runs on 
 
 ```sh
 # the mod (32-bit dinput8.dll proxy) and, with NGX set, the 64-bit DLSS helper
-TC=/path/to/llvm-mingw/bin NGX=/path/to/ngx sh mod/build.sh
+NOTEBOOK_ASSETS=/path/to/generated-notebook TC=/path/to/llvm-mingw/bin NGX=/path/to/ngx sh mod/build.sh
 
 # the launcher: put the five payload files into launcher/payload, pack them, build
 python3 tools/pack_payload.py
 TC=/path/to/llvm-mingw/bin sh launcher/build.sh
 ```
 
-`NGX` is a folder containing the NVIDIA DLSS SDK (`sdk/include`, `sdk/lib`) from https://github.com/NVIDIA/DLSS, plus an empty `dummy` folder. It is not included here. Without `NGX`, only the mod DLL is built.
+`NGX` points to a checkout of the [NVIDIA DLSS SDK](https://github.com/NVIDIA/DLSS/tree/v310.9.1) with its `include` and `lib` directories. It is not included here. Without `NGX`, only the mod DLL is built.
 
-Contributor tracking fixes and offline verification are recorded in
-[contribution status](docs/CONTRIBUTION_STATUS.md). This branch is not a new release.
-The isolated math tests need CMake and a C++17 compiler, but no game or OpenXR runtime:
+Generate the notebook headers using the [notebook build instructions](mod/assets/notebook/README.md).
+To check the five files embedded in the standalone launcher, run:
 
 ```sh
-cmake -S mod/tests -B build/tracking-tests
-cmake --build build/tracking-tests --config Release
-ctest --test-dir build/tracking-tests -C Release --output-on-failure
+python3 tools/verify_launcher.py launcher/build/FarCry2VR-Launcher.exe --expected launcher/payload
 ```
 
 **Source layout:**
