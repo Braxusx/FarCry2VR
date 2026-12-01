@@ -109,16 +109,16 @@ void Bindings(float uiScale, const char* turnText, bool motionSteering, bool han
     C left[] = {
         { LP(32, -87), "LEFT TRIGGER", "Switch between IED and remote. In button-throw mode, throw. At your left temple, toggle the flashlight when enabled." },
         { LP(-30, -12), "LEFT STICK", "Move. Click: sprint. Hold in (1 s): recenter." },
-        { LP(30, -26), "Y", "Map / GPS. Also answers the phone." },
+        { LP(30, -26), "Y", "Map / GPS or answer the phone. With manual mortar reloads, change the shell in your hand." },
         { LP(16, 16), "X", "Tap: syrette (heal). Hold: change throwable type." },
         { LP(-14, 40), "MENU", "Pause menu." },
         { LP(37, 131), "LEFT GRIP", "Two-handed hold, grab things, climb, grab people. Empty hand: grip + trigger aims a throw." },
     };
     C right[] = {
-        { RP(32, -87), "RIGHT TRIGGER", "Fire, use the IED or activate its remote. Swing the machete to attack." },
+        { RP(32, -87), "RIGHT TRIGGER", "Fire, use the IED or activate its remote. With trigger-based machete attacks, press to strike." },
         { RP(-30, -12), "RIGHT STICK", rstick },
-        { RP(30, -26), "B", "Reload. Hold for button-based jam clearing." },
-        { RP(16, 16), "A", "Use doors, turrets, pickups and vehicles." },
+        { RP(30, -26), "B", "Reload or hold to clear a jam in button mode. With the mortar planted, change shells. In manual mode, take a shell first." },
+        { RP(16, 16), "A", "Use doors, vehicles and computers. At the dealer, select an item or confirm your reviewed order." },
         { RP(-14, 40), "META", "Quest system menu." },
         { RP(37, 131), "RIGHT GRIP", "At a holster spot: draw that weapon (below). Gun up to your eye: sights / scope." },
     };
@@ -142,7 +142,7 @@ void Bindings(float uiScale, const char* turnText, bool motionSteering, bool han
         "With the map out, press Reload (B by default) to change scale. Squeeze right grip clear of the holsters, then raise the monocular to your eye and use the right trigger to tag. Release in Hold mode or squeeze again in Sticky mode to return to the map.",
     };
     static const char* motion[] = {
-        "Swing the machete to attack: a fast swing whooshes, and hitting an enemy lands the blow (the trigger does nothing with the machete).",
+        "For physical machete attacks, swing the blade. With trigger attacks enabled, press the right trigger. Choose the attack style in play setup.",
         "Grip a ledge or wall and pull yourself up (Optional page: VR Climbing).",
         "Grab people with a free hand: drag, shove, or pull them down (Optional page: NPC Grabbing).",
         "Grenades: free hand grips left chest, move and release to throw; release at chest to put back. Grip + trigger arc remains optional. Notebook: Hands and interaction.",
@@ -165,6 +165,7 @@ void Bindings(float uiScale, const char* turnText, bool motionSteering, bool han
     Card("Weapons & holsters", holsters, cw); ImGui::SameLine(0, cg); Card("Hands & motion", motion, cw);
     ImGui::Dummy(ImVec2(1, 10 * uiScale));
     Card("Vehicles", vehicles, cw); ImGui::SameLine(0, cg); Card("Keyboard (on the PC)", keys, cw);
+    theme::Wrapped("At the dealer's computer, use the left stick to browse and change categories. A marks items. Click the left stick to review, then press A to buy. B goes back.",theme::Faded());
     if(armSprint) theme::Wrapped("Arm-swing sprint is on: hold the movement stick forward and pump both arms. Stick-click sprint also works.",theme::Faded());
 }
 

@@ -56,7 +56,7 @@ struct Pose {
     std::array<uint8_t, MaxWorldBytes> world{};
     std::array<uint8_t, CameraBytes> camera{};
     std::array<uint8_t, PaletteBytes> skin{};
-    uint32_t frame = 0;
+    uint32_t frame = NoPreviousFrame;
     bool ambiguous = false;
 };
 struct MotionTexture {
@@ -83,7 +83,8 @@ struct Renderer {
     int eye = -1;
     uint32_t frame = 0;
     unsigned width = 0, height = 0;
-    bool history = false, replacing = false, saturated = false;
+    uint32_t previousFrame = NoPreviousFrame;
+    bool replacing = false, saturated = false;
 };
 thread_local Renderer render;
 
@@ -230,6 +231,10 @@ bool CloseWorld(const Pose& a, const Pose& b, unsigned col) {
     }
     return true;
 }
+bool ContinuousPose(const Pose& prior, const Pose& current, unsigned column) {
+    return render.previousFrame != NoPreviousFrame && prior.frame == render.previousFrame &&
+           !prior.ambiguous && CloseWorld(prior, current, column);
+}
 }
 
 bool Enabled() { return enabled.load(std::memory_order_relaxed); }
@@ -327,7 +332,7 @@ void ProviderFilled(uintptr_t provider, const void* pose) {
     if (entry != render.providers.end()) StoreProvider(entry->second, pose);
 }
 
-void BeginEye(ID3D10Device* device, int eye, uint32_t frame, unsigned width, unsigned height, bool history) {
+void BeginEye(ID3D10Device* device, int eye, uint32_t frame, unsigned width, unsigned height, uint32_t previousFrame) {
     if (!Enabled() || !device || !width || !height) return;
     if (render.device != device) {
         for (auto& buffer : render.prior) Release(buffer);
@@ -336,13 +341,14 @@ void BeginEye(ID3D10Device* device, int eye, uint32_t frame, unsigned width, uns
         render.device = device;
     }
     render.eye = eye; render.frame = frame; render.width = width; render.height = height;
-    render.history = history; render.saturated = false;
+    render.previousFrame = previousFrame; render.saturated = false;
     render.providers.clear(); render.targets.clear();
     auto& state = eyes[eye];
     state.texture.wrote = false;
-    if (!history) state.poses.clear();
+    // Match the very image DLSS uses for this eye, including the alternating
+    // cadence. A same-age pose from a different eye or actor is never eligible.
     for (auto it = state.poses.begin(); it != state.poses.end();) {
-        if (frame - it->second.frame > 1) it = state.poses.erase(it);
+        if (previousFrame == NoPreviousFrame || it->second.frame != previousFrame) it = state.poses.erase(it);
         else ++it;
     }
 }
@@ -398,9 +404,8 @@ bool WriteDraw(ID3D10Device* dev, UINT count, UINT first, INT baseVertex) {
     }
     const Pose prior = saved;
     saved = std::move(live);
-    const bool continuous = prior.frame && prior.frame + 1 == render.frame && !prior.ambiguous &&
-                            CloseWorld(prior, saved, shader.layout.worldColumn);
-    if (!render.history) {
+    const bool continuous = ContinuousPose(prior, saved, shader.layout.worldColumn);
+    if (render.previousFrame == NoPreviousFrame) {
         Release(targets[0]); Release(depth);
         return false;
     }

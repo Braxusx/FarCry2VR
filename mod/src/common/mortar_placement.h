@@ -7,13 +7,16 @@ namespace fc2vr::mortar {
 struct AuthoredPose {
     static constexpr int BoneCount=8;
     static constexpr size_t ModelBytes=(1+BoneCount)*sizeof(presentation::Matrix);
-    static constexpr size_t FileBytes=8+ModelBytes+12+presentation::NativePistolPoses::RecordBytes;
+    static constexpr size_t LegacyBytes=8+ModelBytes+12+presentation::NativePistolPoses::RecordBytes;
+    static constexpr size_t FileBytes=LegacyBytes+presentation::NativePistolPoses::RecordBytes;
     presentation::Matrix basis{},bones[BoneCount]{};
-    presentation::NativePistolPose shell{};
+    presentation::NativePistolPose shell{},rightGrip{};
 };
 
 inline bool ParseAuthoredPose(const uint8_t* bytes,size_t size,AuthoredPose& out) {
-    if(!bytes || size!=AuthoredPose::FileBytes || std::memcmp(bytes,"FCMP\x01\0\0\0",8))return false;
+    if(!bytes || (size!=AuthoredPose::LegacyBytes && size!=AuthoredPose::FileBytes))return false;
+    const bool withGrip=size==AuthoredPose::FileBytes;
+    if(std::memcmp(bytes,withGrip?"FCMP\x02\0\0\0":"FCMP\x01\0\0\0",8))return false;
     AuthoredPose pose;
     std::memcpy(pose.basis.data(),bytes+8,sizeof pose.basis);
     std::memcpy(pose.bones,bytes+8+sizeof pose.basis,sizeof pose.bones);
@@ -24,6 +27,11 @@ inline bool ParseAuthoredPose(const uint8_t* bytes,size_t size,AuthoredPose& out
     constexpr auto shellOffset=8+AuthoredPose::ModelBytes;
     if(!presentation::ParseNativePistolPoses(bytes+shellOffset,size-shellOffset,shell) || !shell.Find(11))return false;
     pose.shell=*shell.Find(11);
+    if(withGrip) {
+        const auto* right=shell.Find(12);
+        if(!right)return false;
+        pose.rightGrip=*right;
+    }
     // Fitted with the shipped shell and skinned glove in this authored pose.
     // The joint average lies toward the heel of the hand and buries the shell.
     pose.shell.wrist[12]=.106f;

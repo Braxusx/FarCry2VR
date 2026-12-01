@@ -1,5 +1,9 @@
 #pragma once
 namespace fc2vr::presentation {
+inline unsigned ItemHandMask(bool planted,bool supportItem,int throwableHand) {
+    const unsigned throwable=throwableHand==0?1u:throwableHand==1?2u:0u;
+    return (planted?3u:0u)|(supportItem?1u:0u)|throwable;
+}
 enum class LeftHold { Native, Saved, Free, Map };
 // The transient equipped-weapon pointer and sight-calibration state are not
 // inputs: neither changes an independently tracked free hand's wrist basis.

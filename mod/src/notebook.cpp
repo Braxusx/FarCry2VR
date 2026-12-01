@@ -13,10 +13,12 @@
 
 #include "notebook.h"
 #include "gameaddr.h"
+#include "common/mission_prompt.h"
 #include "common/notebook_capture.h"
 #include "notebook_package.h"
 #include "log.h"
 
+#include <atomic>
 #include <cstdio>
 #include <cwchar>
 #include <cstring>
@@ -170,6 +172,8 @@ struct PageState {
 };
 
 uintptr_t g_base = 0;
+std::atomic<std::uint32_t> g_magmaEngineSlot{0};
+std::atomic<std::uint32_t> g_messageManagerSlot{0}, g_confirmationVtable{0};
 Callbacks g_callbacks{};
 PageFn g_originalOptions = nullptr;
 PageFn g_originalMenuClear = nullptr, g_originalMenuDestroy = nullptr;
@@ -787,6 +791,12 @@ bool Install(uintptr_t duniaBase, PatchFn patch, Callbacks callbacks) {
     if (!patch || !callbacks.read || !callbacks.apply || !callbacks.available ||
         !ValidateProfile(duniaBase)) return false;
     g_base = duniaBase;
+    g_messageManagerSlot.store(static_cast<std::uint32_t>(
+        gameaddr::LocalAddress(duniaBase,capture::kMessageManagerVa)),std::memory_order_relaxed);
+    g_confirmationVtable.store(static_cast<std::uint32_t>(
+        gameaddr::LocalAddress(duniaBase,capture::kConfirmationVtableVa)),std::memory_order_relaxed);
+    g_magmaEngineSlot.store(static_cast<std::uint32_t>(gameaddr::LocalAddress(duniaBase,
+        0x10000000u+notebook_package::kEngineSingleton)),std::memory_order_relaxed);
     g_callbacks = callbacks;
     if (!notebook_package::Install(duniaBase, patch)) {
         LOG("notebook: native package adapter unavailable; Options unchanged");
@@ -830,6 +840,16 @@ static uint32_t VisibleMenuOwner() {
 
 bool MenuOwnsInput() {
     return VisibleMenuOwner() != 0;
+}
+
+bool MissionPromptOwnsInput() {
+    return capture::MissionPromptActive(g_messageManagerSlot.load(std::memory_order_relaxed),
+        g_confirmationVtable.load(std::memory_order_relaxed),
+        g_magmaEngineSlot.load(std::memory_order_relaxed),Read);
+}
+
+fc2vr::dealer::Page DealerPage() {
+    return fc2vr::dealer::ReadPage(g_magmaEngineSlot.load(std::memory_order_relaxed), Read);
 }
 
 bool MenuVisibleForCapture() {

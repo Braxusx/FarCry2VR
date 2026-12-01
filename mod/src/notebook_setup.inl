@@ -84,7 +84,10 @@ static bool SaveSetup(PageState& state,const setup::Choices* choices) {
 }
 static void BackFromSetup(PageState& state) {
     if(g_setup.step==setup::Step::Style) {
-        if(!g_setup.automatic || SaveSetup(state,nullptr)) ExitSetup(state);
+        // Keeping the current settings must also work when Windows cannot write
+        // the marker. The first-run offer can be tried again on the next launch.
+        if(g_setup.automatic) SaveSetup(state,nullptr);
+        ExitSetup(state);
         return;
     }
     // Leaving a settings page never commits it. Preserve valid edits when

@@ -6,13 +6,13 @@
 #include <set>
 
 namespace fc2::assets {
-std::string Sha256(const Bytes& bytes) {
+std::string Sha256(const void* data, size_t size) {
     std::array<unsigned char, 32> digest{};
     BCRYPT_ALG_HANDLE provider = nullptr;
     Require(BCryptOpenAlgorithmProvider(&provider, BCRYPT_SHA256_ALGORITHM, nullptr, 0) >= 0,
             "Windows SHA-256 is unavailable.");
-    NTSTATUS status = BCryptHash(provider, nullptr, 0, const_cast<PUCHAR>(bytes.data()),
-                                 static_cast<ULONG>(bytes.size()), digest.data(), digest.size());
+    NTSTATUS status = BCryptHash(provider, nullptr, 0, static_cast<PUCHAR>(const_cast<void*>(data)),
+                                 static_cast<ULONG>(size), digest.data(), digest.size());
     BCryptCloseAlgorithmProvider(provider, 0);
     Require(status >= 0, "Could not verify a game asset.");
     const char* hex = "0123456789abcdef";

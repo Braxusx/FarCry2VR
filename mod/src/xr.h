@@ -99,6 +99,7 @@ void SetClockImage(const uint32_t* px);                      // v234: clock unde
 void SetClockLayer(const XrPosef& pose, float width);
 void SetAmmoImage(const uint32_t* px);   // the mod's own ammo counter (RGBA premultiplied, AmmoW x AmmoH)
 void SetMenu(const uint32_t* px, const XrPosef& pose, float width);   // this frame: show the mod menu (px: new RGBA premultiplied pixels, or null to keep)
+void SetMenuFooter(const uint32_t* pixels,int rows,uint32_t revision);
 void SetScopeCrosshair(int style);
 void SetMonoTarget(bool on);
 void SetHudTopBand(float band, float drop);

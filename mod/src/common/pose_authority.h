@@ -11,6 +11,24 @@ struct Stamp {
     std::int64_t predictedTime = 0;   // XR display clock; never used for elapsed freshness
     bool focused = false, synced = false;
     std::uint64_t publicationGaps = 0;
+    std::uint64_t supportSqueeze = 0;  // Same physical left press, including while only its pose is lost.
+};
+class SupportSqueeze {
+    std::uint64_t serial = 0, held = 0;
+public:
+    void Update(float value) {
+        if (!(value > .35f)) held = 0;
+        else if (!held) held = ++serial;
+    }
+    std::uint64_t Held() const { return held; }
+    template<class Owns> bool ResumePose(const Stamp& previous,bool tracked,bool wasTracked,
+            float trigger,std::uint64_t now,Owns owns) const {
+        if (!tracked || !(trigger <= .15f)) return false;
+        // A release can complete on a continuously tracked hand. A release
+        // first observed while the hand was hidden never commits a gesture.
+        const auto press=held?held:(wasTracked?previous.supportSqueeze:0);
+        return press && owns(previous,press,now);
+    }
 };
 inline bool SameContext(const Stamp& source, const Stamp& current, int hand = -1) {
     return source.sequence && source.sequence <= current.sequence && source.receivedMs <= current.receivedMs

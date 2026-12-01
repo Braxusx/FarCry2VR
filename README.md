@@ -2,11 +2,11 @@
 
 A native stereo OpenXR mod for **Far Cry 2**, developed by **Braxus** and **[thefreemike](https://github.com/thefreemike31)**.
 
-**[Download Far Cry 2 VR 1.1 for Steam and GOG](https://github.com/Braxusx/FarCry2VR/releases/download/v1.1/FarCry2VR-Launcher_1.1.exe)**  | [Patch notes](https://github.com/Braxusx/FarCry2VR/releases/tag/v1.1)
+**[Download Far Cry 2 VR 1.1.1 for Steam and GOG](https://github.com/Braxusx/FarCry2VR/releases/download/v1.1.1/FarCry2VR-Launcher_1.1.1.exe)** | [Patch notes](docs/RELEASE_NOTES_1.1.1.md)
 
 The game renders each eye itself through its own engine, with the headset's per-eye projection, so the image has correct depth and scale. It is not a 3D re-projection. Output goes through **OpenXR**. Development and testing used a Meta Quest 3 through Virtual Desktop (VDXR), but any OpenXR runtime should work.
 
-**Version 1.1** supports the Steam and GOG 1.03 editions with the same launcher. Read the [changes since 1.0.4](docs/RELEASE_NOTES_1.1.md) for the Pala performance results, physical inventory, HUD options and DLSS changes.
+**Version 1.1.1** supports the Steam and GOG 1.03 editions with one launcher. It adds controller navigation at the dealer, makes the opening objectives easier to follow, and fixes the manual mortar reload. [Full 1.1.1 changes](docs/RELEASE_NOTES_1.1.1.md) · [Previous 1.1 release notes](docs/RELEASE_NOTES_1.1.md)
 
 
 On first launch, including an upgrade from 1.0.4, choose **Immersive** for hands-on controls or **Classic** for button controls. Each opens a preview. Mix choices for weapons, reloads, jams, doors, driving, climbing and comfort before selecting **Save and finish**. Press **B** on the opening page to keep your current settings. Reopen setup under **Options > VR Settings > Play style setup**.
@@ -84,8 +84,8 @@ For a support report, enable **Startup settings > Record diagnostic logs**, appl
 
 ## Install
 
-1. Download **FarCry2VR-Launcher_1.1.exe** from the [GitHub releases page](https://github.com/Braxusx/FarCry2VR/releases).
-2. Close Far Cry 2. Open the launcher, choose the Steam or GOG game folder and select **Install**. Use the same process to upgrade. Existing settings and saved weapon holds are kept.
+1. Download **FarCry2VR-Launcher_1.1.1.exe** from the [GitHub releases page](https://github.com/Braxusx/FarCry2VR/releases).
+2. Close Far Cry 2. Open the launcher, choose your Steam or GOG game folder and select **Install VR mod** for a new installation or **Reinstall / update** to upgrade. The launcher keeps your settings and saved weapon holds.
 3. Make sure the game is set to **DirectX 10** (see above).
 4. Start your OpenXR runtime (for example Virtual Desktop), then start the game from the launcher.
 
@@ -95,18 +95,42 @@ Install and Repair build the hand poses, reload props, repair ratchet and reload
 
 If you own both editions, select and install to each game folder. Open **Options > VR Settings** in the game to adjust movement, hands, HUD, buttons and vehicles. Resolution and DLSS quality are in the desktop launcher.
 
+## At the first safe house
+
+The starter car can still be locked after you repair the engine. The opening mission also asks you to check your orders and use the paper map.
+
+With **Empty grip interacts** enabled in VR Settings, face a door or usable object and squeeze either empty hand's grip within reach. The **Doors and objects** tutorial shows this once. With grip interaction off, press your **Use** button (**A** by default).
+
+1. Press **Menu on the left controller** to pause. On SteamVR, press **A and X together**. Your current objectives are on the first notebook page. Return here whenever you miss an update.
+2. Press **B** to resume. When asked, press **Y** to take out the paper map. Tap **B** to cycle its scales until the game asks you to put it away, then press **Y** again. If you changed your on-foot bindings, use **Map**, **Reload**, then **Map**.
+3. Press **A** on **Continue** when the sprint tip appears. Once the car is repaired and the map lesson is finished, wait for the phone tip. Press **A** on **OK**, then press **Map** to answer when it rings. The car becomes available when the call ends.
+
+## Using the dealer's computer
+
+At the weapon shop near Mike's Bar, face the computer and press your **Use** button (**A** by default). If the dealer's welcome message appears, press **A** on **OK**.
+
+| At the computer | Quest controls |
+|---|---|
+| Browse merchandise | Move the **left stick up or down** to highlight an item. Move it **left or right** to change category. |
+| Add or remove the highlighted item | Press **A**. You can mark several items before checking out. |
+| Review your order | **Click the left stick** to open Checkout. |
+| Change which items to buy | Highlight a cart row with the **left stick** and press **X** to toggle it. |
+| Finish | Press **A** on the Checkout review to buy the checked items with diamonds. Press **B** to go back. |
+
+Mission conversations and folders still use the normal **Use** action. If a mission asks whether to replace an existing job, use the **left stick** to highlight your choice, **A** to confirm or **B** to cancel.
+
 ## Controls (Quest controllers, on foot)
 
 | Control | Action |
 |---|---|
 | Left stick | Move. Click to sprint or hold the click for one second to recenter. |
 | Right stick | Turn. Push up to jump or down to crouch. In Sticky mode, tap the click to cycle your drawn weapon. To take or exchange a loose weapon, point your right hand or held gun at it and hold the click (0.4 seconds by default). The shoulder-cycling layout also supports tap-to-cycle. |
-| Right trigger | Fire, use the held IED charge or remote, or tag through the monocular. Swing the machete to attack. |
+| Right trigger | Fire, use the held IED charge or remote, or tag through the monocular. Classic uses the trigger for the machete. With swing attacks enabled, swing the blade. |
 | Left trigger | Switch between the IED charge and remote. In button-throw mode, use it to throw. At your left temple it toggles the flashlight when enabled. |
 | A | Use the world object you are looking at. With grip interaction enabled, either empty hand can open a door. |
-| B | Reload, use button-based jam clearing, or change scale with the map open. |
+| B | Reload, clear a jam in button mode, or change scale with the map open. With the mortar planted, B changes a shell held in your left hand or switches a loaded shell. In button reload mode it also loads an empty tube. |
 | X | Heal with a syrette. |
-| Y | Open the map and GPS or answer a ringing phone. |
+| Y | Open the map and GPS or answer a ringing phone. With manual mortar reloads, Y also changes the shell in your left hand. The map is available again after you lift or stow the mortar. |
 | Left grip | Support a weapon or grab an object. |
 | Right grip | Draw from a holster. Grip in front of you with the map open to take out the monocular. |
 | Menu | Pause. On SteamVR, press A and X together. |

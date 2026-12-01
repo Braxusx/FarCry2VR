@@ -109,6 +109,14 @@ bool ReadVehicleRepairVisual(RepairVisual& visual) {
     }
     return true;
 }
+static bool MatchRightFingers(const fc2vr::presentation::NativePistolPose* pose,Bone* bones,int n,int right,int (&digits)[15]) {
+    PistolGripPose live;
+    if(!pose || !CapturePistolGrip(bones,n,g_slot[20],right,live))return false;
+    for(auto& finger:live.local)finger=fc2vr::presentation::MirrorFinger(finger);
+    if(!fc2vr::presentation::NativePistolFits(*pose,live.local))return false;
+    memcpy(digits,live.right,sizeof digits);
+    return true;
+}
 static bool ApplyRepairWrist(Bone* bones,int n,M4* world,int right,const Frame& f,const float* origin,int (&digits)[15]) {
     RepairVisual visual;
     if(f.weapon || f.twoHand || f.map || f.phone || !f.handValid || f.handSynth
@@ -122,26 +130,24 @@ static bool ApplyRepairWrist(Bone* bones,int n,M4* world,int right,const Frame& 
     }
     if(!repair::Near(tool.handle,free.handle,.27f)) return false;
     const auto* pose=g_nativeRepairPoses.Find(RepairPoseKey);
-    PistolGripPose live;
-    if(!pose || !CapturePistolGrip(bones,n,g_slot[20],right,live)) return false;
-    for(auto& finger:live.local) finger=fc2vr::presentation::MirrorFinger(finger);
-    if(!fc2vr::presentation::NativePistolFits(*pose,live.local)) return false;
+    if(!MatchRightFingers(pose,bones,n,right,digits))return false;
     const float x[]{tool.x.x,tool.x.y,tool.x.z},y[]{tool.y.x,tool.y.y,tool.y.z},z[]{tool.z.x,tool.z.y,tool.z.z};
     const float handle[]{tool.handle.x,tool.handle.y,tool.handle.z};
     M4 authored,inverse;
     memcpy(authored.m,pose->wrist.data(),64);
-    if(!Inv(world[right],inverse)) return false;
+    if(!Inv(world[right],inverse)) {digits[0]=0;return false;}
     SubtreeXform(world,bones,n,right,Mul(inverse,Mul(authored,FromRows(x,y,z,handle))));
-    memcpy(digits,live.right,sizeof digits);
     return visual.seated;
 }
-static void ApplyRepairFingers(M4* world,int right,const int (&digits)[15]) {
-    const auto* pose=g_nativeRepairPoses.Find(RepairPoseKey);
+static void ApplyRightFingers(const fc2vr::presentation::NativePistolPose* pose,M4* world,int right,const int (&digits)[15]) {
     if(!pose || !digits[0]) return;
     for(int f=0;f<15;++f) {
         M4 relative;memcpy(relative.m,pose->fingers[f].data(),64);
         world[digits[f]]=Mul(relative,world[right]);
     }
+}
+static void ApplyRepairFingers(M4* world,int right,const int (&digits)[15]) {
+    ApplyRightFingers(g_nativeRepairPoses.Find(RepairPoseKey),world,right,digits);
 }
 static bool DirtyRepairHood(uint8_t* gfx) {
     if(!gfx || IsBadReadPtr(gfx+0x3c,2) || !(gfx[0x3d]&1)

@@ -37,7 +37,7 @@ struct Cycle {
     std::uint64_t sequence=0;
     std::uint64_t gripUntil=0,swingStarted=0;
     bool down=true,atStop=false,armed=false,emptyCharge=false;
-    bool boxRemoved=false;
+    bool boxRemoved=false,mortarGripUsed=false;
     float fraction=0,start=0;
 
     bool CanFire() const {return stage==Stage::Idle && grip!=Grip::Action && !swingStarted;}
@@ -66,7 +66,7 @@ struct Cycle {
     void Cancel() {
         if(stage!=Stage::Charge)stage=Stage::Idle;
         staged=0;
-        boxRemoved=false;
+        boxRemoved=mortarGripUsed=false;
         Suspend();
     }
     void StartSwing(std::uint64_t now) {
@@ -96,6 +96,7 @@ struct Cycle {
         const bool press=in.grip&&!down,release=!in.grip&&down;
         down=in.grip;
         if(release)gripUntil=0;
+        if(!in.grip)mortarGripUsed=false;
         if(grip==Grip::OldBox) {
             if(in.boxClear && in.grip && !boxRemoved){boxRemoved=true;out.boxRemoved=true;}
             if(release)grip=Grip::Free;
@@ -125,7 +126,9 @@ struct Cycle {
             } else if(actionPress && in.action && CanGrabAction(kind,in.clip,in.missing,in.reserve)) {
                 gripUntil=0;
                 grip=Grip::Action;atStop=false;start=in.motion;out.actionGrab=true;
-            } else if(press && in.pouch && CanTakeAmmo(kind,in.missing,in.reserve)) {
+            } else if(in.pouch && (press || (kind==Kind::Mortar && !mortarGripUsed))
+                && CanTakeAmmo(kind,in.missing,in.reserve)) {
+                mortarGripUsed=kind==Kind::Mortar;
                 gripUntil=0;
                 grip=Grip::Ammo;armed=in.slot<0;out.pickup=true;
             }

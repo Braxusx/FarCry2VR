@@ -1,3 +1,16 @@
+// The phone and paper map share an input. Read map-specific fields only from
+// the installed edition's map strategy when its gadget belongs to this pawn.
+static uint8_t* LocalMapGadget(uint8_t* strategy,uintptr_t mapType,const uint8_t* player) {
+    if(!mapType || !player || controls::LoadingControls() || !strategy
+        || IsBadReadPtr(strategy,sizeof(uintptr_t)) || *reinterpret_cast<uintptr_t*>(strategy)!=mapType
+        || IsBadReadPtr(strategy,0x2DA)) return nullptr;
+    const auto gadget=*reinterpret_cast<uint8_t**>(strategy+0x38);
+    if(!gadget || IsBadReadPtr(gadget+0x18,4)) return nullptr;
+    const auto owner=*reinterpret_cast<uint8_t**>(gadget+0x18);
+    if(!owner || IsBadReadPtr(owner+0xC,4) || *reinterpret_cast<uint8_t**>(owner+0xC)!=player) return nullptr;
+    return gadget;
+}
+
 // The map's native idle wrist is distinct from the saved empty-hand wrist.
 // Keep the calibration private alongside other saved holds, never in a stock
 // INI or a compiled game-animation table. An uncalibrated install retains the

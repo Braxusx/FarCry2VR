@@ -4,6 +4,7 @@
 // so the game's gamepad bindings, hints and menus all work unchanged.
 #include "controls.h"
 #include "notebook.h"
+#include "dealer_controls.h"
 #include "arms.h"
 #include "xr.h"
 #include "log.h"
@@ -148,6 +149,7 @@ static std::atomic<unsigned> g_physicalClaim{0};
 static std::atomic<uint64_t> g_physicalUntil{0};
 static volatile bool g_rightFree = false;
 static fc2vr::notebook_controls::HandRearm g_notebookRearm[2],g_alignmentRearm[2];
+static fc2vr::dealer::Navigation g_dealer;
 static std::atomic<uint64_t> g_holdPublication{0}; // packed tick and intent: one coherent read
 static bool g_holsterArmed=false;
 static int g_pendingSlot=-1;
@@ -404,6 +406,9 @@ bool PistolMagazinePouch(fc2vr::body_gear::Pouch& pose,bool& isNear) {
         || !chest.owner.Matches(owner.skeleton,owner.graphics) || chest.roomEpoch!=epoch) return false;
     pose=chest.Place(center);isNear=handNearPouch;return true;
 }
+static void HolsterCue(int hand,float strength,float seconds) {
+    if(g_c.holsterHaptics && g_c.rumble>0) xr::Haptic(hand,strength*g_c.rumble,seconds);
+}
 static void UpdatePhysicalThrow(const xr::HandState* hands,bool allowed,const xr::InputStamp& stamp,uint64_t now) {
     fc2vr::throwing::Input in;in.source=stamp;
     fc2vr::body_gear::Space gear;
@@ -471,15 +476,15 @@ static void UpdatePhysicalThrow(const xr::HandState* hands,bool allowed,const xr
         DLOG("throw: held grip cancelled hand=%d allowed=%d tracked=%d free=%d sameItem=%d sameGeneration=%d",was,
             int(in.allowed),int(in.tracked[was]),int(in.free[was]),int(in.item==previousItem),int(sameGeneration));
     }
-    if(result.acquired>=0){claimed|=1u<<result.acquired;xr::Haptic(result.acquired,.55f,.055f);LOG("throw-149: chest grab hand=%d item=%llx",result.acquired,(unsigned long long)in.item);}
-    if(result.returned>=0)xr::Haptic(result.returned,.35f,.045f);
+    if(result.acquired>=0){claimed|=1u<<result.acquired;HolsterCue(result.acquired,.55f,.055f);LOG("throw-149: chest grab hand=%d item=%llx",result.acquired,(unsigned long long)in.item);}
+    if(result.returned>=0)HolsterCue(result.returned,.35f,.045f);
     if(result.rejected>=0)xr::Haptic(result.rejected,.15f,.09f);
     if(result.released) {
         AcquireSRWLockExclusive(&g_physicalLock);g_physicalRelease=result.launch;g_physicalPending=true;ReleaseSRWLockExclusive(&g_physicalLock);
         g_physicalUntil=now+3500;xr::Haptic(result.launch.hand,.6f,.06f);
     }
-    for(int h=0;h<2;++h)if(in.allowed && in.tracked[h] && in.squeeze[h]<.35f && oldHover[h]!=g_physicalThrow.hover[h] && g_c.holsterHaptics)
-        xr::Haptic(h,g_physicalThrow.hover[h]?.22f:.12f,.025f);
+    for(int h=0;h<2;++h)if(in.allowed && in.tracked[h] && in.squeeze[h]<.35f && oldHover[h]!=g_physicalThrow.hover[h])
+        HolsterCue(h,g_physicalThrow.hover[h]?.22f:.12f,.025f);
     g_physicalClaim=claimed;g_physicalHand=g_physicalThrow.hand;
     XrPosef visual{{0,0,0,1},{0,0,0}};
     // Available inventory stays visible on the chest; proximity only controls
@@ -549,9 +554,6 @@ static void SelectWeapon(int slot,ULONGLONG now) {
     if(g_c.weaponGrip && !g_weaponHold.Select()) return;
     ClearWeaponPulses();g_pendingSlot=slot;g_pendingSlotUntil=now+1200;
     g_cycle=slot;InterlockedExchange(&g_selectReq,slot+1);PublishWeaponHold(now);
-}
-static void HolsterCue(float strength,float seconds) {
-    if(g_c.holsterHaptics && g_c.rumble>0) xr::Haptic(1,strength*g_c.rumble,seconds);
 }
 
 // While the weapon is put away, the game's holster lock also keeps the map / GPS (diamond tracker) and the
@@ -697,6 +699,8 @@ struct MappingHistory {
     ULONGLONG sprintReleaseUntil=0;
     bool recenterFired = false, driverMap = false, gadgetHeld = false, gadgetDelayed = false, mapPrev = false;
     bool mapZoomHeld = false, mapReloadClaimed = false;
+    bool mapDown = false, mortarMapClaimed = false;
+    uint32_t mortarPitchClaim=0;
     bool driverB = false, driverMapZoom = false;
     int lastMap = -1, turnDir = 0, snapDir = 0;
     bool aPrev = false, aCombo = false, rThrow = false, lThrow = false, trigFlash = false, bCombo = false, usePrev = false;
@@ -1073,6 +1077,17 @@ static void MapHeadMovement(XINPUT_GAMEPAD& pad,const XrPosef& head) {
 }
 struct NativePadLease { XINPUT_STATE* pointer=nullptr;XINPUT_STATE value{};xr::InputStamp source{};uint8_t axes=0; };
 static thread_local NativePadLease g_nativePad;
+static bool NativeMenuPacketExpired(const XINPUT_GAMEPAD& pad) {
+    if(!pad.wButtons && !pad.sThumbLX && !pad.sThumbLY) return false;
+    const bool dealer=g_dealer.page!=fc2vr::dealer::Page::None;
+    // World Use is native Y. The same native Y opens Checkout, then buys.
+    if((dealer || (pad.wButtons && (g_menuMap || (pad.wButtons&XINPUT_GAMEPAD_Y))))
+        && notebook::DealerPage()!=g_dealer.page) return true;
+    // A mission can put a Yes/No question over a previously cached A or B.
+    return (g_dealer.prompt || (pad.wButtons&(XINPUT_GAMEPAD_A|XINPUT_GAMEPAD_B)))
+        && notebook::MissionPromptOwnsInput()!=g_dealer.prompt;
+}
+
 static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head, bool headValid, const xr::InputStamp& stamp) {
     memset(&g, 0, sizeof g);
     g_lastHeadMove=false;
@@ -1175,6 +1190,11 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
     }
     const xr::HandState rawRight=h[1];
     const float turretSqueeze[]={h[0].squeeze,h[1].squeeze};
+    const auto dealerPage=g_menuMap?notebook::DealerPage():fc2vr::dealer::Page::None;
+    const bool missionPrompt=g_actionMapId==kLoadingActionMap && notebook::MissionPromptOwnsInput();
+    // Use opens the shop and Checkout changes what A means. Carry only
+    // physical inputs released since the new native page took ownership.
+    g_dealer.Update(dealerPage,missionPrompt,stamp.handGeneration,g_notebookRearm);
     xr::HandState hm[2] = {h[0], h[1]};
     for(int side=0;side<2;++side) g_notebookRearm[side].Filter(hm[side]);
     if (g_menuMode) { for (auto& x : hm) { x.stick.x = x.stick.y = 0; x.stickClick = false; } }   // the sticks drive the mod's menu
@@ -1216,7 +1236,7 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
         // All other mapped inputs keep their existing owners.
         hm[0].trigger=hm[1].trigger=0;
     }
-    if(returned) { ClearWeaponPulses();InterlockedExchange(&g_selectReq,0);HolsterCue(.45f,.055f); }
+    if(returned) { ClearWeaponPulses();InterlockedExchange(&g_selectReq,0);HolsterCue(1,.45f,.055f); }
     if(g_c.weaponGrip && g_weaponHold.intent!=holsters::Intent::Held) ClearWeaponPulses();
     if(!holdContext && !MapControls()) {g_holsterArmed=false;g_hoverZone=Z_NONE;}
     if(!holsterCurrent) g_holsterArmed=false;
@@ -1236,8 +1256,12 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
     // It never reaches gameplay tap/hold, grips, throws or weapon selection.
     // The title notebook shares its action map with loading screens. Check
     // which UI owns input before mapping its physical Back and Accept buttons.
-    if(g_menuMap || (g_actionMapId==kLoadingActionMap && notebook::MenuOwnsInput())) {
+    if(g_menuMap || missionPrompt || (g_actionMapId==kLoadingActionMap && notebook::MenuOwnsInput())) {
         g_chargingRoute.Retire();g_chargingTriggerOwner.store(nullptr);
+        if(dealerPage!=fc2vr::dealer::Page::None || missionPrompt) {
+            g=fc2vr::dealer::Pad(g_dealer,L,R);
+            return;
+        }
         g.sThumbLX=Axis(L.stick.x);g.sThumbLY=Axis(L.stick.y);
         g.sThumbRX=Axis(R.stick.x);g.sThumbRY=Axis(R.stick.y);
         if(R.btn1) g.wButtons|=XINPUT_GAMEPAD_A;
@@ -1287,7 +1311,14 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
     const bool swapButton=swapContext && mapped(bindings::Action::WeaponCycle);
     g_swapAiming=swapButton;
     const bool useButton=!swapButton && !repairing && (gameplayBindings?mapped(bindings::Action::Use):L.btn1);
-    const bool mapButton=gameplayBindings?mapped(bindings::Action::Map):L.btn2;
+    const bool physicalMortar=g_mortarMap && arms::MortarPhysicalMode();
+    const bool mortarAiming=physicalMortar && gameplayBindings && !g_rightFree && arms::MortarPlantRequested();
+    const bool rawMap=gameplayBindings?mapped(bindings::Action::Map):L.btn2;
+    const bool mortarMapPress=rawMap && !g_history.mapDown && mortarAiming && !MapControls() && !g_mapOpen;
+    // Keep the whole press with its original owner, even if the player releases the planted grip first.
+    g_history.mortarMapClaimed=rawMap && (mortarMapPress || g_history.mortarMapClaimed);
+    g_history.mapDown=rawMap;
+    const bool mapButton=rawMap && !g_history.mortarMapClaimed;
     fc2vr::turret::GrabInput grab;
     grab.now=now;grab.enabled=g_c.turretMotion!=0;grab.mounted=g_mounted;
     grab.generation=stamp.generation;grab.handGeneration[0]=stamp.handGeneration[0];grab.handGeneration[1]=stamp.handGeneration[1];
@@ -1468,8 +1499,6 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
     }
     // right hand
     // right stick: left/right turns; pulled down = crouch (pad B; looking up/down is done with the head)
-    const bool physicalMortar=g_mortarMap && arms::MortarPhysicalMode();
-    const bool mortarAiming=physicalMortar && gameplayBindings && !g_rightFree && arms::MortarPlantRequested();
     bool down = !mortarAiming && (gameplayBindings ? mapped(bindings::Action::Crouch) :
         !g_mounted && R.stick.y < (g_crouchDown ? -0.45f : -0.7f) && fabsf(R.stick.x) < fabsf(R.stick.y));
     g_crouchDown = down;
@@ -1602,7 +1631,7 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
     bool grip = R.squeeze > (g_rGripDown ? 0.35f : 0.6f);
     const bool fresh=grip && !g_rGripDown && g_holsterArmed && holsterCurrent && !PhysicalThrowClaimed(1);
     if(z!=g_hoverZone && holsterCurrent && holsterContext && !grip && !returned) {
-        if(z!=Z_NONE) HolsterCue(.22f,.025f);else if(g_hoverZone!=Z_NONE) HolsterCue(.12f,.018f);
+        if(z!=Z_NONE) HolsterCue(1,.22f,.025f);else if(g_hoverZone!=Z_NONE) HolsterCue(1,.12f,.018f);
     }
     g_hoverZone=z;
     // The monocular belongs to the map strategy. Hold mode returns it to the
@@ -1610,17 +1639,17 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
     bool monoToggle = fresh && z==Z_NONE && g_c.monocular && holsterContext
         && (g_mono || (g_mapCompass==1 && g_mapReal && !g_phoneOut));
     if(g_c.weaponGrip && g_mono && !grip && holsterCurrent) {
-        g_mono=false;g_monoFace=false;HolsterCue(.45f,.055f);
+        g_mono=false;g_monoFace=false;HolsterCue(1,.45f,.055f);
     }
     if (monoToggle) {
-        g_mono = !g_mono; g_monoFace = false; g_rGripAim = false; HolsterCue(.6f,.06f);
+        g_mono = !g_mono; g_monoFace = false; g_rGripAim = false; HolsterCue(1,.6f,.06f);
         LOG("controls: monocular %s (right grip)", g_mono ? "out" : "away - map and GPS back");
     } else if (fresh) {
         if (z != Z_NONE && (!g_c.weaponGrip || holdContext)) {
             g_mapOpen=false;g_mono=false;
             int slot=holsters::Slot(z);
             if(z==Z_SHOULDER && !g_c.holsterLayout) {slot=g_shoulderNext?2:0;g_shoulderNext^=1;}
-            SelectWeapon(slot,now);g_rGripAim=false;HolsterCue(.6f,.06f);
+            SelectWeapon(slot,now);g_rGripAim=false;HolsterCue(1,.6f,.06f);
             LOG("controls: holster draw requested at %s, native slot %d",ZoneName(z),slot);
         } else g_rGripAim = !passiveRide;
     }
@@ -1724,8 +1753,16 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
         g_history.mapReloadClaimed = reload && (mapOwnsReload || g_history.mapReloadClaimed);
         if(g_history.mapZoomHeld) b|=XINPUT_GAMEPAD_X;
         const bool weaponReload = reload && !g_history.mapReloadClaimed;
-        if(weaponReload && !g_reloadDown) {
-            g_mortarReloadClaimed=mortarAiming && arms::QueueMortarAmmoCycle();
+        const bool reloadPress=weaponReload && !g_reloadDown;
+        const bool mortarCycle=(mortarMapPress || (mortarAiming && reloadPress)) && arms::QueueMortarAmmoCycle();
+        // A deliberate stick binding owns its direction only when it selects a held round.
+        // Before pickup that direction remains native pitch for the entire press.
+        g_history.mortarPitchClaim=bindings::MortarPitchClaim(g_history.mortarPitchClaim,g_bindingDown,
+            mortarCycle && mortarMapPress?g_c.bindings[bindings::Action::Map]:bindings::Input::Off,
+            mortarCycle && reloadPress?g_c.bindings[bindings::Action::Reload]:bindings::Input::Off);
+        if(mortarAiming && g_history.mortarPitchClaim)g.sThumbRY=0;
+        if(reloadPress) {
+            g_mortarReloadClaimed=mortarCycle || (mortarAiming && bindings::PitchDirection(g_c.bindings[bindings::Action::Reload]));
             if(!g_mortarReloadClaimed) {
                 InterlockedExchange(&g_reloadPress,1);
                 if(WeaponGripAllowsAttack() && !g_handsAway)arms::RequestSpecialNativeReload();
@@ -1744,6 +1781,7 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
     } else {
         g_reloadDown=false;
         g_mortarReloadClaimed=false;
+        g_history.mortarPitchClaim=0;
         g_history.mapZoomHeld=g_history.mapReloadClaimed=false;
         if (lt && !g_lTrigDown && !g_lTrigFlash) { g_lTrigGrenade = g_rGripAim; if (!g_lTrigGrenade) InterlockedExchange(&g_reloadPress, 1); }
         if (lt && !g_lTrigFlash) {
@@ -1871,6 +1909,8 @@ static DWORD WINAPI Hook_GetState(DWORD idx, XINPUT_STATE* st) {
     xr::HandState h[2]; XrPosef head; bool headValid = false;
     xr::InputStamp stamp;
     bool have = g_c.enable && xr::InputSnapshot(h, head, headValid, &stamp) && (h[0].active || h[1].active);
+    if(!have || g_mappingGeneration!=stamp.generation || g_mappingPublicationGaps!=stamp.publicationGaps)
+        g_dealer.LostInput(g_notebookRearm);
     if (!have) {
         g_steamPause.Reset();
         if(g_c.enable && g_active && g_mappingGeneration==stamp.generation
@@ -1915,6 +1955,9 @@ static DWORD WINAPI Hook_GetState(DWORD idx, XINPUT_STATE* st) {
         XINPUT_GAMEPAD g; Build(g,h,head,headValid,stamp);
         if(steamPause) g.wButtons|=XINPUT_GAMEPAD_START;
         g_last=g;
+    } else if(NativeMenuPacketExpired(g_last)) {
+        // A second poll in this XR sample belongs to a different native page.
+        g_last={};
     } else if((g_last.bLeftTrigger || g_last.bRightTrigger) && !CachedIedPressIsCurrent()) {
         g_last.bLeftTrigger=g_last.bRightTrigger=0;
         g_iedInput.changeMode={};g_iedInput.use={};g_iedHeld=false;

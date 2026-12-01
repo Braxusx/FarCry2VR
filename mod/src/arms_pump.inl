@@ -420,7 +420,7 @@ static void DriveCurrentPumpSlide(const AttachmentRest& saved,const fc2vr::weapo
 }
 static void InstallManualPump(uintptr_t base,bool knownImage,bool attachment,PatchFn patch) {
     InterlockedExchange(&g_pumpEnabled,g_c.manualShotgunPump!=0);
-    if(!knownImage || !attachment || !g_jamSupported || !g_c.weaponInHand || !g_c.handGrab) return;
+    if(!knownImage || !attachment || !g_jamSupported || !g_c.weaponInHand) return;
     const auto profile=gameaddr::Detect()==gameaddr::GOG?fc2vr::weapons::BulletFireGog:fc2vr::weapons::BulletFireSteam;
     g_bulletFireVtable=base+profile.vtableRva;uint32_t function=0;
     const bool matches=PumpRead(g_bulletFireVtable+0x20,&function,sizeof function) && function==base+profile.functionRva;

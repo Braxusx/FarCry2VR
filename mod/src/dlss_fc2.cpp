@@ -10,6 +10,7 @@
 #include "dlss_fc2.h"
 #include "xr.h"
 #include "dlss_client.h"
+#include "common/linear_depth_units.h"
 #include "log.h"
 #include "dlss_skin_impl.inl"
 
@@ -117,7 +118,8 @@ struct CB {
     float useSkinMotion, pad3[3];
 };
 static_assert(sizeof(CB) == 192);
-ID3D10Texture2D* g_lin = nullptr; ID3D10ShaderResourceView* g_linSrv = nullptr; float g_linScale = -1;   // -1 = not decided
+ID3D10Texture2D* g_lin = nullptr; ID3D10ShaderResourceView* g_linSrv = nullptr;
+fc2vr::depth::LinearDepthUnits g_linUnits;
 D3D10_TEXTURE2D_DESC g_linDesc{};
 
 struct Eye10 {
@@ -192,21 +194,30 @@ DXGI_FORMAT Typeless(DXGI_FORMAT f, DXGI_FORMAT* srv) {
     default: *srv = DXGI_FORMAT_UNKNOWN; return DXGI_FORMAT_UNKNOWN;
     }
 }
-// reads the centre 64x64 of a depth-family texture through a staging copy; 24-bit (D24S8) or 32-bit float
+// Sample the depth component, respecting the resource's actual pixel stride.
 bool DepthProbe(ID3D10Device* dev, ID3D10Texture2D* src, float* lo, float* hi, bool full = false) {
     D3D10_TEXTURE2D_DESC d; src->GetDesc(&d);
     D3D10_TEXTURE2D_DESC sd = d; sd.BindFlags = 0; sd.MiscFlags = 0; sd.Usage = D3D10_USAGE_STAGING; sd.CPUAccessFlags = D3D10_CPU_ACCESS_READ;
     DXGI_FORMAT srv; DXGI_FORMAT tl = Typeless(d.Format, &srv); if (tl != DXGI_FORMAT_UNKNOWN) sd.Format = tl;
+    const bool depth16 = tl == DXGI_FORMAT_R16_TYPELESS;
+    const bool depth24 = tl == DXGI_FORMAT_R24G8_TYPELESS;
+    const bool depthStencil64 = tl == DXGI_FORMAT_R32G8X24_TYPELESS;
+    if (!depth16 && !depth24 && !depthStencil64 && tl != DXGI_FORMAT_R32_TYPELESS && d.Format != DXGI_FORMAT_R32_FLOAT) return false;
+    const UINT stride = depth16 ? 2u : depthStencil64 ? 8u : 4u;
     ID3D10Texture2D* st = nullptr;
     if (FAILED(dev->CreateTexture2D(&sd, nullptr, &st)) || !st) return false;
     dev->CopyResource(st, src);
     D3D10_MAPPED_TEXTURE2D m; bool ok = SUCCEEDED(st->Map(0, D3D10_MAP_READ, 0, &m));
     if (ok) {
         *lo = 1e30f; *hi = -1e30f;
-        UINT y0 = full ? 0 : d.Height / 2 - 32, y1 = full ? d.Height : d.Height / 2 + 32, x0 = full ? 0 : d.Width / 2 - 32, x1 = full ? d.Width : d.Width / 2 + 32, st2 = full ? 4 : 1;
+        const UINT y0 = full || d.Height <= 64 ? 0 : d.Height / 2 - 32, y1 = full || d.Height <= 64 ? d.Height : y0 + 64;
+        const UINT x0 = full || d.Width <= 64 ? 0 : d.Width / 2 - 32, x1 = full || d.Width <= 64 ? d.Width : x0 + 64;
+        const UINT st2 = full ? 4 : 1;
         for (UINT y = y0; y < y1; y += st2) for (UINT x = x0; x < x1; x += st2) {
-            const uint8_t* p = (const uint8_t*)m.pData + (size_t)y * m.RowPitch + x * 4; float v;
-            if (tl == DXGI_FORMAT_R24G8_TYPELESS) v = (float)(*(const uint32_t*)p & 0xFFFFFF) / 16777215.0f; else memcpy(&v, p, 4);
+            const uint8_t* p = (const uint8_t*)m.pData + (size_t)y * m.RowPitch + x * stride; float v;
+            if (depth16) { uint16_t bits; memcpy(&bits,p,sizeof bits); v=float(bits)/65535.f; }
+            else if (depth24) { uint32_t bits; memcpy(&bits,p,sizeof bits); v=float(bits & 0xffffff)/16777215.f; }
+            else memcpy(&v, p, sizeof v);
             *lo = fminf(*lo, v); *hi = fmaxf(*hi, v);
         }
         st->Unmap(0);
@@ -485,27 +496,20 @@ void BeginFrame(float* sx, float* sy) {
 void SetLinearDepth(ID3D10Texture2D* t) {
     if (t == g_lin) return;
     Rel(g_linSrv); if (g_lin) g_lin->Release();
-    g_lin = t; g_linScale = -1;
+    g_lin = t; g_linUnits = {};
     g_linDesc = {};
     if (g_lin) { g_lin->AddRef(); g_lin->GetDesc(&g_linDesc); }
 }
 float LinearDepthScale(float farPlane) {
-    // Physical item presentation also works when DLSS is off. Identify the
-    // native depth units once, using the same readback as the existing guides.
-    static ID3D10Texture2D* probed=nullptr;static unsigned attempts=0;
-    if(probed!=g_lin){probed=g_lin;attempts=0;}
-    if(g_linScale<0 && g_lin && attempts<2) {
-        ++attempts;
-        float low=0,high=0;ID3D10Device* device=nullptr;g_lin->GetDevice(&device);
-        if(device) {
-            if(DepthProbe(device,g_lin,&low,&high,true) && high>0) {
-                g_linScale=high<=1.001f?farPlane:1.f;
-                LOG("throw-149: native depth units %s",g_linScale==1.f?"metres":"z / far");
-            }
-            device->Release();
-        }
-    }
-    return g_linScale==1.f?1.f:farPlane;
+    if (!g_lin) return farPlane;
+    return g_linUnits.Scale(farPlane,GetTickCount64(),[] {
+        float low=0,high=0;
+        ID3D10Device* dev=nullptr; g_lin->GetDevice(&dev);
+        if (!dev) return 0.f;
+        const bool read=DepthProbe(dev,g_lin,&low,&high,true);
+        dev->Release();
+        return read ? high : 0.f;
+    });
 }
 void PrepareEye10(ID3D10Device* dev, int ei, ID3D10Texture2D* depth, ID3D10Texture2D* color, const double vpCur[16], const double* vpPrev,
                   float nearMaxDepth, float jitterX, float jitterY, float camNear, float camFar, const float tan4[4]) {
@@ -545,7 +549,6 @@ void PrepareEye10(ID3D10Device* dev, int ei, ID3D10Texture2D* depth, ID3D10Textu
         cb.linMode = 1;
         for (int k = 0; k < 4; ++k) cb.tanR[k] = tan4[k];
         cb.radial = g_debug == 2 ? 1.0f : 0.0f;
-        cb.linScale = g_linScale > 0 ? g_linScale : farPlane;   // until decided: assume it holds z / far
     }
     auto* skinMotion = vpPrev && !e.reset && g_debug != 3 ? dlss_skin::MotionView(ei) : nullptr;
     cb.useSkinMotion = skinMotion != nullptr;
@@ -565,7 +568,8 @@ void PrepareEye10(ID3D10Device* dev, int ei, ID3D10Texture2D* depth, ID3D10Textu
     ID3D10ShaderResourceView* none[5] = {};
     dev->PSSetShaderResources(0, 5, none);
     static int checks = 0; static uint32_t n = 0;
-    const bool probeDepth = ei == 0 && checks < 8 && (n++ % 120) == 0;
+    const bool probeDepth = g_diagLog && ei == 0 && checks < 8 && (n++ % 120) == 0;
+    if (useLinearDepth) cb.linScale = LinearDepthScale(farPlane);
     // The linear-depth shader branch reads the native texture directly.
     if (!useLinearDepth || probeDepth) dev->CopyResource(e.depthCopy, depth);
     if (probeDepth) {
@@ -577,10 +581,6 @@ void PrepareEye10(ID3D10Device* dev, int ei, ID3D10Texture2D* depth, ID3D10Textu
             bool b = DepthProbe(dev, g_lin, &slo, &shi, true), c = DepthProbe(dev, g_lin, &clo, &chi);
             LOG("dlss: depth check %d: linear depth target %s whole image %.4f..%.4f, centre %.4f..%.4f (camera near %.3f far %.1f)",
                 checks, b && c ? "ok" : "unreadable", slo, shi, clo, chi, camNear, camFar);
-            if (b && shi > 0) {
-                float sc = shi <= 1.001f ? camFar : 1.0f;
-                if (sc != g_linScale) { g_linScale = sc; LOG("dlss: linear depth read as %s", shi <= 1.001f ? "z / far (0..1)" : "metres"); }
-            }
         }
     }
     dev->UpdateSubresource(g_cb, 0, nullptr, &cb, 0, 0);

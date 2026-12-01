@@ -252,13 +252,17 @@ void MakePoses(Archive& archive, Files& files) {
     std::fill_n(base[3], 3, 0.);
     Bytes mortar;
     Append(mortar, 0x504d4346u);
-    Append(mortar, 1u);
+    Append(mortar, 2u);
     PutMatrix(mortar, base);
     for (const auto& part : parts)
         PutMatrix(mortar, part * Inverse(parts.front()));
     auto plant = sample.At("3rdge_uppb_plant_+000fw_spmrt_i1.mab", 10);
     size_t block = Element(plant.clip, "shell", "L Hand");
-    auto hand = Pack({{11, plant.Parts(loose, block).front(), plant.Fingers()}});
+    // Store the planted right wrist relative to the moving tube, in the same
+    // character frame as the original deployed hand animation.
+    const Matrix rightWrist = deploy.body.at("R Hand") * Inverse(parts.at(4) * deploy.body.at("Pelvis"));
+    auto hand = Pack({{11, plant.Parts(loose, block).front(), plant.Fingers()},
+                      {12, rightWrist, deploy.Fingers('R')}});
     mortar.insert(mortar.end(), hand.begin(), hand.end());
     files.emplace("fc2vr_native_mortar_pose.bin", std::move(mortar));
 }

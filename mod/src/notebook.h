@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include "common/dealer_page.h"
 #include "common/play_setup.h"
 #include "common/weapon_alignment.h"
 
@@ -31,6 +32,10 @@ bool Install(uintptr_t duniaBase, PatchFn patch, Callbacks callbacks);
 // The title notebook shares an action map with loading screens. Its active
 // native page must be attached to the menu input owner.
 bool MenuOwnsInput();
+// A native two-choice campaign message currently owns the loading/title action map.
+bool MissionPromptOwnsInput();
+// The retail dealer uses the pause action map and has two distinct button layouts.
+fc2vr::dealer::Page DealerPage();
 // Render-side visibility also records transitions for capture diagnostics.
 bool MenuVisibleForCapture();
 

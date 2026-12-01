@@ -85,7 +85,7 @@ static const Setting kSettings[] = {
     { 0, "Picture", L"RenderScale", "Resolution scale (per side)", "Width and height relative to what the headset asks for. Higher is sharper and slower.", SSlider, 0.5f, 2.0f, "%.0f%%", 100, nullptr, 0, "1.0" },
     { 0, "Upscaling & anti-aliasing", L"Dlss", "Upscaler", "RTX graphics cards.", SCombo, 0, 0, nullptr, 0, kUpscaler, 2, "1" },
     { 0, "Upscaling & anti-aliasing", L"DlssQuality", "Upscaler quality", nullptr, SCombo, 0, 0, nullptr, 0, kQuality, 6, "0" },
-    { 0, "Upscaling & anti-aliasing", L"DlssPreset", "DLSS preset", "K and J are the tested models. M suits Performance and L suits Ultra Performance; \"NVIDIA recommended\" picks K, M or L by mode.", SCombo, 0, 0, nullptr, 0, kPreset, 5, "11" },
+    { 0, "Upscaling & anti-aliasing", L"DlssPreset", "DLSS preset", "K and J are the tested models. M suits Performance and L suits Ultra Performance; \"NVIDIA recommended\" picks K, M or L by mode.", SCombo, 0, 0, nullptr, 0, kPreset, 5, "10" },
     { 0, "Performance", L"Afw", "AFW (alternate frame warping)", "Renders one eye per frame and rebuilds the other: much lighter, with some artefacts in motion. Works with DLAA only (not the upscaling modes).", SCheck, 0, 0, nullptr, 0, nullptr, 0, "0" },
     { 0, "Performance", L"CpuPlacement", "Best CPU cores", "Keeps the game on the CPU's fastest cores for games: the performance cores on Intel CPUs with E-cores, the 3D V-Cache cores on AMD X3D CPUs. Other programs keep the rest.", SCheck, 0, 0, nullptr, 0, nullptr, 0, "1" },
     { 0, "Performance", L"CpuPriority", "Higher game priority", "Runs the game above normal priority, so background programs can't hold it up.", SCheck, 0, 0, nullptr, 0, nullptr, 0, "0" },
@@ -102,7 +102,21 @@ static void LoadSettings() {
 }
 static bool ShowLauncherSetting(const wchar_t* key);
 static bool SettingsDirty() { if (!g_set.loaded) return false; for (int i = 0; i < kNumSettings; ++i) if (ShowLauncherSetting(kSettings[i].key) && g_set.saved[i] != g_set.draft[i]) return true; return false; }
-static void ApplySettings() { for (int i = 0; i < kNumSettings; ++i) if (ShowLauncherSetting(kSettings[i].key) && g_set.saved[i] != g_set.draft[i]) { IniSet(g_app_game_for_settings(), kSettings[i].key, g_set.draft[i]); g_set.saved[i] = g_set.draft[i]; } }
+static bool ApplySettings() {
+    std::vector<std::pair<std::string,std::string>> edits;
+    for(int i=0;i<kNumSettings;++i) {
+        if(ShowLauncherSetting(kSettings[i].key) && g_set.saved[i]!=g_set.draft[i])
+            edits.emplace_back(Narrow(kSettings[i].key),Narrow(g_set.draft[i]));
+    }
+    if(!SaveIniSettings(g_app.game,edits,g_app.notice)) {
+        g_app.noticeCol=theme::Bad();
+        return false;
+    }
+    for(int i=0;i<kNumSettings;++i) g_set.saved[i]=g_set.draft[i];
+    g_app.notice="Settings saved. They apply the next time the game starts.";
+    g_app.noticeCol=theme::Good();
+    return true;
+}
 
 static void LoadPrefs() {
     LaunchOptions& o = g_app.launch;
@@ -131,8 +145,18 @@ static void NotebookSettingsNotice() {
 }
 static void ReadV234(V234Opt* o, int n) { for (int i = 0; i < n; ++i) { bool v = IniGet(g_app.game, o[i].key, o[i].def) != L"0"; o[i].on = o[i].inv ? !v : v; } }
 static bool DrawV234(V234Opt* o, int n) {
-    bool changed = false;
-    for (int i = 0; i < n; ++i) if (ShowLauncherSetting(o[i].key) && theme::Checkbox(o[i].label, &o[i].on, o[i].help)) { bool v = o[i].inv ? !o[i].on : o[i].on; IniSet(g_app.game, o[i].key, v ? L"1" : L"0"); changed = true; }
+    bool changed=false;
+    for(int i=0;i<n;++i) {
+        auto& opt=o[i];
+        if(!ShowLauncherSetting(opt.key) || !theme::Checkbox(opt.label,&opt.on,opt.help)) continue;
+        const bool value=opt.inv?!opt.on:opt.on;
+        if(!SaveIniSettings(g_app.game,{{Narrow(opt.key),value?"1":"0"}},g_app.notice)) {
+            opt.on=!opt.on;
+            g_app.noticeCol=theme::Bad();
+            return false;
+        }
+        changed=true;
+    }
     return changed;
 }
 static void ReadOptional() {
@@ -233,18 +257,52 @@ static void BrowseForGame(HWND hwnd) {
     }
     d->Release();
 }
+static bool ShortcutForGame(const std::wstring& path,const std::wstring& args) {
+    IShellLinkW* link=nullptr;
+    if(FAILED(CoCreateInstance(CLSID_ShellLink,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&link)))) return false;
+    IPersistFile* file=nullptr;
+    wchar_t existing[2048]={};
+    const bool same=SUCCEEDED(link->QueryInterface(IID_PPV_ARGS(&file)))
+        && SUCCEEDED(file->Load(path.c_str(),STGM_READ)) && SUCCEEDED(link->GetArguments(existing,2048))
+        && !_wcsicmp(existing,args.c_str());
+    if(file) file->Release();
+    link->Release();
+    return same;
+}
 static void DesktopShortcut() {
-    wchar_t self[MAX_PATH]; GetModuleFileNameW(nullptr, self, MAX_PATH);
-    PWSTR desk = nullptr; if (FAILED(SHGetKnownFolderPath(FOLDERID_Desktop, 0, nullptr, &desk))) return;
-    std::wstring lnk = std::wstring(desk) + L"\\Far Cry 2 VR.lnk"; CoTaskMemFree(desk);
-    IShellLinkW* sl = nullptr;
-    if (SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&sl)))) {
-        sl->SetPath(self); sl->SetIconLocation(self, 0); sl->SetDescription(L"Far Cry 2 VR launcher");
-        std::wstring dir = self; dir = dir.substr(0, dir.find_last_of(L'\\')); sl->SetWorkingDirectory(dir.c_str());
-        IPersistFile* pf = nullptr;
-        if (SUCCEEDED(sl->QueryInterface(IID_PPV_ARGS(&pf)))) { bool ok = SUCCEEDED(pf->Save(lnk.c_str(), TRUE)); pf->Release(); g_app.notice = ok ? "Desktop shortcut created." : "Couldn't create the shortcut."; g_app.noticeCol = ok ? theme::Good() : theme::Bad(); }
-        sl->Release();
+    wchar_t self[MAX_PATH];
+    PWSTR desktop=nullptr;
+    const DWORD length=GetModuleFileNameW(nullptr,self,MAX_PATH);
+    bool saved=false;
+    if(length && length<MAX_PATH && SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Desktop,0,nullptr,&desktop))) {
+        const auto& game=g_app.game;
+        const auto args=target::ShortcutArguments(game.root);
+        const wchar_t* edition=game.store==StoreSteam?L"Steam":game.store==StoreGog?L"GOG":L"Selected game";
+        std::wstring linkPath;
+        for(unsigned copy=1;copy<=100;++copy) {
+            const auto candidate=std::wstring(desktop)+L"\\"+target::ShortcutName(edition,copy);
+            if(GetFileAttributesW(candidate.c_str())==INVALID_FILE_ATTRIBUTES) {
+                if(GetLastError()==ERROR_FILE_NOT_FOUND) linkPath=candidate;
+                break;
+            }
+            if(ShortcutForGame(candidate,args)) {linkPath=candidate;break;}
+        }
+        IShellLinkW* link=nullptr;
+        if(!linkPath.empty() && SUCCEEDED(CoCreateInstance(CLSID_ShellLink,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&link)))) {
+            IPersistFile* file=nullptr;
+            const std::wstring executable=self;
+            const auto dir=executable.substr(0,executable.find_last_of(L"\\/"));
+            saved=SUCCEEDED(link->SetPath(self)) && SUCCEEDED(link->SetArguments(args.c_str()))
+                && SUCCEEDED(link->SetIconLocation(self,0)) && SUCCEEDED(link->SetDescription(L"Far Cry 2 VR launcher"))
+                && SUCCEEDED(link->SetWorkingDirectory(dir.c_str())) && SUCCEEDED(link->QueryInterface(IID_PPV_ARGS(&file)))
+                && SUCCEEDED(file->Save(linkPath.c_str(),TRUE));
+            if(file) file->Release();
+            link->Release();
+        }
+        CoTaskMemFree(desktop);
     }
+    g_app.notice=saved?"Desktop shortcut created for this game folder.":"Couldn't create the desktop shortcut.";
+    g_app.noticeCol=saved?theme::Good():theme::Bad();
 }
 
 // ---------------------------------------------------------------- pages
@@ -281,24 +339,30 @@ static void PageOverviewDraw(HWND hwnd) {
     if (g_app.game.valid) {
         theme::Section("VR mod");
         const State& s = g_app.state;
+        const bool hasInstall = s.installed || !s.installedVersion.empty() || (s.backupPresent && !s.foreignDinput);
         if (s.installed) {
             std::string t = "Installed" + (s.installedVersion.empty() ? std::string() : " (version " + s.installedVersion + ")") + ".";
             if (!s.installedVersion.empty() && s.installedVersion != kModVersion) t += std::string(" This launcher has version ") + kModVersion + ": Reinstall to update.";
             else if (s.outdated) t += " The installed mod files differ from the ones in this launcher; Reinstall / update installs this launcher's copy (your settings are kept).";
             StatusLine((s.installedVersion.empty() || s.installedVersion == kModVersion) && !s.outdated ? '+' : '!', t.c_str());
             if (!s.vrExe) StatusLine('!', "FarCry2VR.exe is missing: Reinstall to recreate it.");
-        } else StatusLine('!', "Not installed.");
-        if (s.foreignDinput) StatusLine('!', "Another mod's dinput8.dll is in the bin folder. Installing keeps it as a backup and puts it back on uninstall.");
+        } else if (!s.unreadableDinput) {
+            StatusLine('!', hasInstall ? "The VR installation is incomplete. Reinstall to repair it or choose Uninstall." : "Not installed.");
+        }
+        if (s.unreadableDinput) StatusLine('!', "Close applications using dinput8.dll so the launcher can identify it.");
+        if (s.foreignDinput) StatusLine('!', s.backupPresent
+            ? "An older dinput8.dll backup already exists. Install saves the current DLL as a separate .fc2vr-modified copy. Uninstall restores the older backup."
+            : "Another mod's dinput8.dll is in the bin folder. Installing keeps it as a backup and puts it back on uninstall.");
         if (s.needsElevation) StatusLine('!', "The game folder needs administrator rights to change; Windows will ask once.");
         if (g_app.running) StatusLine('!', "Far Cry 2 is running. Close it to install or remove the mod.");
         ImGui::Dummy(ImVec2(1, 4));
-        bool can = !g_app.busy && !g_app.running;
-        if (theme::Button(s.installed ? "Reinstall / update" : "Install VR mod", !s.installed, can)) { g_app.confirmUninstall = false; StartOp("install", false); }
-        if (s.installed) {
+        bool can = !g_app.busy && !g_app.running && !s.unreadableDinput;
+        if (theme::Button(hasInstall ? "Reinstall / update" : "Install VR mod", !hasInstall, can)) { g_app.confirmUninstall = false; StartOp("install", false); }
+        if (hasInstall) {
             ImGui::SameLine();
             if (theme::Button("Uninstall", false, can)) g_app.confirmUninstall = !g_app.confirmUninstall;
         }
-        if (g_app.confirmUninstall && s.installed) {
+        if (g_app.confirmUninstall && hasInstall) {
             ImGui::Dummy(ImVec2(1, 2));
             ImGui::Indent(14 * g_scale);
             theme::Wrapped("Remove Far Cry 2 VR from this game? The game itself and your save games are not touched.", theme::Sand());
@@ -503,7 +567,7 @@ static void DrawUI(HWND hwnd) {
     bool dirty = SettingsDirty();
     if (dirty) {
         ImGui::SetCursorPos(ImVec2(right - bw * 3.4f - 20 * g_scale, by));
-        if (theme::Button("Apply settings", false, true, bw * 1.4f)) { ApplySettings(); g_app.notice = "Settings saved. They apply the next time the game starts."; g_app.noticeCol = theme::Good(); }
+        if (theme::Button("Apply settings", false, true, bw * 1.4f)) ApplySettings();
         ImGui::SameLine();
         if (g_app.notice.empty()) { g_app.notice = "Unsaved settings. Apply before playing."; g_app.noticeCol = theme::Warn(); }
     } else if (g_app.notice == "Unsaved settings. Apply before playing.") g_app.notice.clear();
@@ -516,7 +580,7 @@ static void DrawUI(HWND hwnd) {
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
     if (ImGui::BeginPopupModal("Unsaved settings", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::TextUnformatted("You changed settings without applying them.");
-        if (theme::Button("Apply and play", true)) { ApplySettings(); doPlay = true; ImGui::CloseCurrentPopup(); }
+        if (theme::Button("Apply and play", true)) { doPlay = ApplySettings(); ImGui::CloseCurrentPopup(); }
         ImGui::SameLine(); if (theme::Button("Play with saved settings")) { for (int i = 0; i < kNumSettings; ++i) g_set.draft[i] = g_set.saved[i]; doPlay = true; ImGui::CloseCurrentPopup(); }
         ImGui::SameLine(); if (theme::Button("Cancel")) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();

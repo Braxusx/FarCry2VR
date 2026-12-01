@@ -2,6 +2,7 @@
 #pragma once
 #include <string>
 #include <vector>
+#include <utility>
 #include <cstdint>
 
 namespace fc2 {
@@ -17,9 +18,13 @@ struct Game {
     bool valid = false;       // bin\FarCry2.exe and bin\Dunia.dll present
 };
 
+inline constexpr wchar_t ProxyBackup[] = L"dinput8.dll.fc2vr-backup";
+inline constexpr wchar_t SharedRuntimeLedger[] = L"fc2vr_shared_files.txt";
+
 struct State {
-    bool installed = false;       // our dinput8.dll / install record present
+    bool installed = false;       // verified Far Cry 2 VR proxy present
     bool foreignDinput = false;   // a dinput8.dll that isn't ours (another mod)
+    bool unreadableDinput = false; // Windows couldn't read the proxy to verify ownership
     bool backupPresent = false;   // the original dinput8.dll we moved aside
     bool iniExists = false;
     bool vrExe = false;           // FarCry2VR.exe present
@@ -62,7 +67,7 @@ void SetPref(const wchar_t* section, const wchar_t* key, const std::wstring& val
 // the mod's ini in the game's bin folder
 std::wstring IniPath(const Game& g);
 std::wstring IniGet(const Game& g, const wchar_t* key, const wchar_t* def);
-void IniSet(const Game& g, const wchar_t* key, const std::wstring& value);
+bool SaveIniSettings(const Game& g, const std::vector<std::pair<std::string,std::string>>& edits, std::string& error);
 
 std::string Narrow(const std::wstring& w);
 std::string SystemReport();   // sysreport.cpp: extended system report for the log zip

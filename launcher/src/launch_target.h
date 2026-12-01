@@ -15,6 +15,12 @@ inline Arguments Parse(int argc,const wchar_t* const* argv) {
     }
     return result;
 }
+// Pin shortcuts to the same game and preference directory on every launch.
+inline std::wstring ShortcutArguments(const std::wstring& root) { return L"--game \""+root+L"\""; }
+inline std::wstring ShortcutName(const std::wstring& edition,unsigned copy=1) {
+    const auto suffix=copy>1?L" "+std::to_wstring(copy):L"";
+    return L"Far Cry 2 VR ("+edition+L")"+suffix+L".lnk";
+}
 // Stable path identity for preference directories and launcher mutexes. This
 // is not a security hash. Caller supplies a validated, absolute game root.
 inline std::wstring ProfileId(std::wstring root) {

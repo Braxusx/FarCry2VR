@@ -1,5 +1,6 @@
 // xr.cpp - OpenXR session, D3D11 device, keyed-mutex shared eye textures, layer submission.
 #include "xr.h"
+#include "arms.h"
 #include "log.h"
 #include "diag.h"
 #include <vector>
@@ -12,6 +13,9 @@
 #include "common/xr_runtime_probe.h"
 #include "common/panel_anchor.h"
 #include "common/loading_quad.h"
+#include "common/menu_footer.h"
+#include "common/xr_swapchain_image.h"
+#include "common/keyed_texture.h"
 #include "common/controller_alignment.h"
 #include "common/controller_anchor.h"
 #include "common/haptic_feedback.h"
@@ -26,7 +30,7 @@ static PFN_xrGetInstanceProcAddr p_xrGetInstanceProcAddr = nullptr;
     X(xrCreateInstance) X(xrDestroyInstance) X(xrGetSystem) X(xrCreateSession) X(xrDestroySession) \
     X(xrBeginSession) X(xrEndSession) X(xrPollEvent) X(xrWaitFrame) X(xrBeginFrame) X(xrEndFrame) \
     X(xrLocateViews) X(xrCreateReferenceSpace) X(xrEnumerateSwapchainFormats) X(xrCreateSwapchain) \
-    X(xrEnumerateSwapchainImages) X(xrAcquireSwapchainImage) X(xrWaitSwapchainImage) \
+    X(xrDestroySwapchain) X(xrEnumerateSwapchainImages) X(xrAcquireSwapchainImage) X(xrWaitSwapchainImage) \
     X(xrReleaseSwapchainImage) X(xrEnumerateViewConfigurationViews) X(xrGetInstanceProperties) \
     X(xrGetSystemProperties) X(xrResultToString) X(xrRequestExitSession) \
     X(xrStringToPath) X(xrCreateActionSet) X(xrCreateAction) X(xrSuggestInteractionProfileBindings) \
@@ -68,13 +72,14 @@ struct Shared {
     ID3D11Texture2D*  tex11 = nullptr;   // same memory opened on our D3D11 device
     IDXGIKeyedMutex*  km10 = nullptr;    // v234 test 63: keyed mutex (texture made with SHARED_KEYEDMUTEX), D3D10 side
     IDXGIKeyedMutex*  km11 = nullptr;    // and D3D11 side
-    bool held10 = false, held11 = false;
+    fc2vr::presentation::KeyedTexture ownership;
 };
 static Shared g_shared[5];   // 0,1 = eyes, 2 = screen quad, 3 = HUD, 4 = reticle
 
 struct Chain {
     XrSwapchain sc = XR_NULL_HANDLE;
     std::vector<XrSwapchainImageD3D11KHR> images;
+    fc2vr::presentation::SwapchainImage image;
     int32_t w = 0, h = 0;
 };
 static Chain g_eye[2];
@@ -86,6 +91,8 @@ static Chain g_dot; static ID3D11Texture2D* g_dotTex = nullptr;
 static bool g_dotOn = false; static XrPosef g_dotPose{}; static float g_dotSize = 0.06f;
 static Chain g_menu; static ID3D11Texture2D* g_menuTex = nullptr; static bool g_menuOn = false, g_menuDirty = false; static XrPosef g_menuPose{}; static float g_menuWidth = 0.6f;
 static uint32_t g_menuPx[MenuW * MenuH];
+static int g_menuFooterRows=0;
+static uint32_t g_menuFooterRevision=0;
 static Chain g_clk; static ID3D11Texture2D* g_clkTex = nullptr; static bool g_clkDirty = false, g_clkHave = false, g_clkOn = false; static uint32_t g_clkPx[ClockW * ClockH]; static XrPosef g_clkPose{}; static float g_clkWidth = 0.07f;
 static Chain g_hp; static ID3D11Texture2D* g_hpTex = nullptr; static bool g_hpDirty = false, g_hpHave = false, g_hpOn = false; static uint32_t g_hpPx[HealthW * HealthH]; static XrPosef g_hpPose{}; static float g_hpWidth = 0.07f;
 static Chain g_ammo; static ID3D11Texture2D* g_ammoTex = nullptr; static bool g_ammoDirty = false, g_ammoHave = false; static uint32_t g_ammoPx[AmmoW * AmmoH];
@@ -277,9 +284,9 @@ static ID3D10Query* g_evt10 = nullptr;
 
 static bool g_kmOk = true;   // every shared texture has a keyed mutex (else: the render thread waits for the GPU)
 static void ReleaseShared(Shared& s) {
-    if (s.km11 && s.held11) s.km11->ReleaseSync(0);
-    if (s.km10 && s.held10) s.km10->ReleaseSync(0);
-    s.held10 = s.held11 = false;
+    if (s.km11 && s.ownership.CompositorOwned()) s.km11->ReleaseSync(0);
+    if (s.km10 && s.ownership.GameOwned()) s.km10->ReleaseSync(0);
+    s.ownership = {};
     SafeRelease(s.km10); SafeRelease(s.km11); SafeRelease(s.tex10); SafeRelease(s.tex11);
 }
 static bool CreateSharedPlain(Shared& s, UINT w, UINT h, DXGI_FORMAT fmt) {
@@ -313,8 +320,8 @@ static bool CreateSharedKM(Shared& s, UINT w, UINT h, DXGI_FORMAT fmt, const cha
     if (SUCCEEDED(hr) && sh) { step = "D3D10 OpenSharedResource"; hr = g_dev10->OpenSharedResource(sh, __uuidof(ID3D10Texture2D), (void**)&s.tex10); }
     if (SUCCEEDED(hr) && s.tex10) { step = "keyed mutex"; hr = s.tex10->QueryInterface(__uuidof(IDXGIKeyedMutex), (void**)&s.km10); }
     if (SUCCEEDED(hr) && s.km10) hr = s.tex11->QueryInterface(__uuidof(IDXGIKeyedMutex), (void**)&s.km11);
-    if (SUCCEEDED(hr) && s.km11) { step = "first AcquireSync"; hr = s.km10->AcquireSync(0, 100); }
-    if (hr == S_OK) { s.held10 = true; return true; }
+    if (SUCCEEDED(hr) && s.km11) { step = "first AcquireSync"; hr = s.ownership.TakeGame(s.km10, 100); }
+    if (hr == S_OK && s.ownership.GameOwned()) return true;
     *stepOut = step; *hrOut = hr; ReleaseShared(s); return false;
 }
 static bool CreateShared(Shared& s, UINT w, UINT h, DXGI_FORMAT fmt) {
@@ -340,21 +347,23 @@ static bool CreateSharedKM10(Shared& s, UINT w, UINT h, DXGI_FORMAT fmt, const c
     if (SUCCEEDED(hr) && sh) { step = "D3D11 OpenSharedResource"; hr = g_dev11->OpenSharedResource(sh, __uuidof(ID3D11Texture2D), (void**)&s.tex11); }
     if (SUCCEEDED(hr) && s.tex11) { step = "keyed mutex"; hr = s.tex10->QueryInterface(__uuidof(IDXGIKeyedMutex), (void**)&s.km10); }
     if (SUCCEEDED(hr) && s.km10) hr = s.tex11->QueryInterface(__uuidof(IDXGIKeyedMutex), (void**)&s.km11);
-    if (SUCCEEDED(hr) && s.km11) { step = "first AcquireSync"; hr = s.km10->AcquireSync(0, 100); }
-    if (hr == S_OK) { s.held10 = true; return true; }
+    if (SUCCEEDED(hr) && s.km11) { step = "first AcquireSync"; hr = s.ownership.TakeGame(s.km10, 100); }
+    if (hr == S_OK && s.ownership.GameOwned()) return true;
     *stepOut = step; *hrOut = hr; ReleaseShared(s); return false;
 }
 
 // Make the D3D10 copies visible to D3D11: flush the game device and wait for its GPU work to finish.
-static void Sync10Wait() {
-    if (!g_evt10) { g_dev10->Flush(); return; }
+static bool Sync10Wait() {
+    if (!g_evt10) { g_dev10->Flush(); return false; }
     g_evt10->End();
     g_dev10->Flush();
     BOOL done = FALSE; DWORD t0 = GetTickCount();
-    while (g_evt10->GetData(&done, sizeof(done), 0) == S_FALSE) {
-        if (GetTickCount() - t0 > 100) break;
+    HRESULT hr;
+    while ((hr = g_evt10->GetData(&done, sizeof(done), 0)) == S_FALSE) {
+        if (GetTickCount() - t0 > 100) return false;
         YieldProcessor();
     }
+    return hr == S_OK && done;
 }
 // v234 test 54/63: GPU-side handover. The game's D3D10 device holds every shared texture's keyed mutex (key 0) while
 // it renders a frame. At the end it releases them with key 1 (queued behind its work), our D3D11 device acquires key 1
@@ -383,29 +392,73 @@ static void FrameQueryWaitPrevious() {
     g_frameQPending[p] = false;
     double d = QpcMs() - t0; g_aheadMs += d; if (d > g_aheadMax) g_aheadMax = d; ++g_aheadN; if (waited) ++g_aheadWaits;
 }
-static void HandoverDone() {
-    bool had = false;
-    ForAllShared([&had](Shared& s) { if (s.km11 && s.held11) { s.km11->ReleaseSync(0); s.held11 = false; had = true; } });
-    if (had) FrameQueryMark();
-    ForAllShared([](Shared& s) { if (s.km10 && !s.held10) {
-        if (s.km10->AcquireSync(0, 100) == S_OK) s.held10 = true;
-        else LOG("XR: handover: D3D10 could not take a shared texture back");
-    } });
+// Plain shared resources have no key. Fence their last D3D11 access before
+// the game can overwrite them, including after a timeout on the previous frame.
+static ID3D11Query* g_plainQuery = nullptr;
+static bool g_plainRead = false, g_plainPending = false;
+static bool PlainWorkDone() {
+    if (g_plainRead) {
+        g_ctx11->End(g_plainQuery);
+        g_ctx11->Flush();
+        g_plainPending = true;
+        g_plainRead = false;
+    }
+    if (!g_plainPending) return true;
+    const DWORD start = GetTickCount();
+    HRESULT hr;
+    while ((hr = g_ctx11->GetData(g_plainQuery, nullptr, 0, 0)) == S_FALSE) {
+        if (GetTickCount() - start >= 100) return false;
+        YieldProcessor();
+    }
+    if (hr != S_OK) return false;
+    g_plainPending = false;
+    return true;
 }
-static void Sync10() {
-    HandoverDone();
+static bool HandoverDone() {
+    bool ok = PlainWorkDone();
+    DWORD timeout = ok ? 100 : 0;
+    bool had = false;
+    ForAllShared([&](Shared& s) {
+        if (!s.km11) return;
+        had |= s.ownership.CompositorOwned();
+        if (s.ownership.ReturnToGame(s.km11, timeout) != S_OK) { ok = false; timeout = 0; }
+    });
+    if (had) FrameQueryMark();
+    ForAllShared([&](Shared& s) {
+        if (s.km10 && s.ownership.TakeGame(s.km10, timeout) != S_OK) { ok = false; timeout = 0; }
+    });
+    return ok;
+}
+static bool Sync10() {
+    if (!HandoverDone()) return false;
     double t0 = QpcMs();
     // DLSS / AFW move more textures between the devices (plain shared ones): those still need the GPU to be done
-    const bool wait = !g_gpuHandover || !g_kmOk || g_plainSharing || g_copyBack;
-    if (wait) Sync10Wait(); else { g_dev10->Flush(); FrameQueryWaitPrevious(); }
-    ForAllShared([](Shared& s) { if (s.km10 && s.held10) { s.km10->ReleaseSync(1); s.held10 = false; } });
+    const bool plain = !g_kmOk || g_plainSharing;
+    const bool wait = !g_gpuHandover || plain || g_copyBack;
+    if (wait) {
+        if (!Sync10Wait() && plain) return false;
+    } else { g_dev10->Flush(); FrameQueryWaitPrevious(); }
+    if (plain && !g_plainQuery) {
+        const D3D11_QUERY_DESC desc{D3D11_QUERY_EVENT, 0};
+        if (FAILED(g_dev11->CreateQuery(&desc, &g_plainQuery))) return false;
+    }
+    bool ok = true;
+    ForAllShared([&](Shared& s) {
+        if (s.km10 && s.ownership.ReleaseGame(s.km10) != S_OK) ok = false;
+    });
     g_dev10->Flush();
-    ForAllShared([](Shared& s) { if (s.km11 && !s.held11) {
-        HRESULT hr = s.km11->AcquireSync(1, 100);
-        if (hr == S_OK) s.held11 = true;
-        else { static int n = 0; if (n++ < 5) LOG("XR: handover: D3D11 acquire hr=%08lx", (unsigned long)hr); }
-    } });
+    DWORD timeout = ok ? 100 : 0;
+    ForAllShared([&](Shared& s) {
+        if (!s.km11) return;
+        const HRESULT hr = s.ownership.TakeCompositor(s.km11, timeout);
+        if (hr != S_OK) {
+            ok = false; timeout = 0;
+            static int n = 0; if (n++ < 5) LOG("XR: shared texture unavailable on D3D11 (hr=%08lx)", (unsigned long)hr);
+        }
+    });
+    g_plainRead = ok && plain;
     double d = QpcMs() - t0; g_hoMs += d; if (d > g_hoMax) g_hoMax = d; ++g_hoN; g_hoLastGpu = !wait;
+    return ok;
 }
 
 static bool CreateChain(Chain& c, int32_t w, int32_t h, int64_t fmt) {
@@ -414,9 +467,17 @@ static bool CreateChain(Chain& c, int32_t w, int32_t h, int64_t fmt) {
     ci.format = fmt; ci.sampleCount = 1; ci.width = w; ci.height = h; ci.faceCount = 1; ci.arraySize = 1; ci.mipCount = 1;
     if (!Check(p_xrCreateSwapchain(g_sess, &ci, &c.sc), "xrCreateSwapchain")) return false;
     uint32_t n = 0;
-    p_xrEnumerateSwapchainImages(c.sc, 0, &n, nullptr);
-    c.images.assign(n, XrSwapchainImageD3D11KHR{ XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR });
-    p_xrEnumerateSwapchainImages(c.sc, n, &n, (XrSwapchainImageBaseHeader*)c.images.data());
+    if (Check(p_xrEnumerateSwapchainImages(c.sc, 0, &n, nullptr), "xrEnumerateSwapchainImages") && n) {
+        c.images.assign(n, XrSwapchainImageD3D11KHR{ XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR });
+        if (!Check(p_xrEnumerateSwapchainImages(c.sc, n, &n, (XrSwapchainImageBaseHeader*)c.images.data()), "xrEnumerateSwapchainImages"))
+            n = 0;
+    }
+    if (!n || n > c.images.size()) {
+        p_xrDestroySwapchain(c.sc);
+        c = Chain{};
+        return false;
+    }
+    c.images.resize(n);
     c.w = w; c.h = h;
     return true;
 }
@@ -531,6 +592,7 @@ static XrVector2f GetV(XrAction a, int h, bool* anyActive) { XrActionStateGetInf
 static bool g_holdLost = true;
 static fc2vr::authority::PoseCache<XrPosef> g_poseCache[2][2];
 static fc2vr::authority::RearmGate g_buttonGate[2], g_poseGate[2];
+static fc2vr::authority::SupportSqueeze g_supportSqueeze;
 static bool g_wasTracked[2]{};
 static InputStamp g_stamp;
 static uint64_t g_generation = 1, g_handGeneration[2] = {1,1}, g_spaceGeneration = 1;
@@ -572,6 +634,7 @@ static void PublishInput(bool synced, const XrPosef& head, bool headValid, XrTim
     g_stamp.publicationGaps = g_publicationGaps;
     g_stamp.focused = g_state == XR_SESSION_STATE_FOCUSED;
     g_stamp.synced = synced;
+    g_stamp.supportSqueeze = synced ? g_supportSqueeze.Held() : 0;
     g_stamp.predictedTime = predictedTime;
     for (int h = 0; h < 2; ++h) {
         const bool tracked = headValid && g_hs[h].gripEvidence.Tracked() && g_hs[h].aimEvidence.Tracked();
@@ -599,6 +662,7 @@ static void InvalidateInput(const char* reason, bool clearPoses = false,bool pub
     // A frame stall invalidates actions and poses. Only an established grip
     // may survive, and only across a gap within the same focused input session.
     g_weaponHoldInputGap.store(publicationGap&&g_heldWeaponForGap.load());
+    g_supportSqueeze.Update(0);
     for (int h = 0; h < 2; ++h) {
         g_buttonGate[h].Clear(); g_poseGate[h].Clear();
         g_hs[h] = HandState{};
@@ -769,15 +833,21 @@ static void SyncInput(XrTime t) {
         s.menu = h == 0 && GetB(g_aMenu,-1,&buttonsActive);
         s.active |= buttonsActive;
         const bool tracked=headOk&&s.active&&s.gripEvidence.Tracked()&&s.aimEvidence.Tracked();
+        if(h==0)g_supportSqueeze.Update(s.squeeze);
         if(h==1&&!tracked)g_weaponHoldInputGap.store(false);
         const bool continuingGrip=h==1&&tracked&&WeaponHoldInputGap()&&g_heldWeaponForGap.load();
         const bool neutral = Neutral(s,continuingGrip);
         const bool poseNeutral = s.trigger <= 0.15f && (continuingGrip||s.squeeze <= 0.2f);
         s.poseAuthority = g_poseGate[h].Update(tracked,poseNeutral);
+        // Recover only a previously claimed support grip. Other uses of the hand
+        // still require a neutral pose sample after tracking has returned.
+        const bool mortarGrip=h==0 && !s.poseAuthority && g_supportSqueeze.ResumePose(previous,tracked,
+            g_wasTracked[0],s.trigger,now,arms::ContinueMortarSupportGrip);
+        s.poseAuthority|=mortarGrip;
         if (!g_buttonGate[h].Update(s.active,neutral)) {
             const float grip=s.squeeze;
             ClearButtons(s);
-            if(continuingGrip&&s.poseAuthority)s.squeeze=grip;
+            if((continuingGrip||mortarGrip)&&s.poseAuthority)s.squeeze=grip;
         }
         g_hs[h] = s;
     }
@@ -823,12 +893,16 @@ void Haptic(int side, float amplitude, float seconds, float frequency) {
 
 // ---------------------------------------------------------------- init
 static void Teardown() {
+    g_ready = false;
+    g_frameBegun = false;
+    SafeRelease(g_plainQuery); g_plainRead = g_plainPending = false; g_kmOk = true;
     g_controllerDetection.System("",false); ClearControllerProfiles();
     InvalidateInput("teardown",true); g_referenceChanges.clear(); ++g_spaceGeneration;
     for (int i = 0; i < 5; ++i) ReleaseShared(g_shared[i]);
     for (Shared& e : g_extra) ReleaseShared(e);
     for (auto& q : g_frameQ) SafeRelease(q); g_frameQPending[0] = g_frameQPending[1] = false;
     g_hud = Chain{}; g_ret = Chain{}; g_dot = Chain{}; SafeRelease(g_dotTex); g_menu = Chain{}; SafeRelease(g_menuTex); g_ammo = Chain{}; SafeRelease(g_ammoTex); g_clk = Chain{}; SafeRelease(g_clkTex); g_hp = Chain{}; SafeRelease(g_hpTex); g_vig = Chain{}; SafeRelease(g_vigTex); SafeRelease(g_vigPlainTex); SafeRelease(g_vigMonoTex[0]); SafeRelease(g_vigMonoTex[1]);
+    g_menuFooterRows=0;g_menuFooterRevision=0;g_menuOn=false;
     g_eye[0] = Chain{}; g_eye[1] = Chain{}; g_screen = Chain{};
     if (g_inst && p_xrDestroyInstance) p_xrDestroyInstance(g_inst);   // also destroys session/space/swapchains
     g_inst = XR_NULL_HANDLE; g_sess = XR_NULL_HANDLE; g_local = XR_NULL_HANDLE; g_view = XR_NULL_HANDLE; g_sys = XR_NULL_SYSTEM_ID;
@@ -981,6 +1055,7 @@ static bool SwapchainsImpl(const D3D10_TEXTURE2D_DESC& eye, const D3D10_TEXTURE2
     if (CreateChain(g_hud, (int32_t)g_eyeW, (int32_t)g_eyeH, fe) && CreateShared(g_shared[3], g_eyeW, g_eyeH, g_eyeFormat)) LOG("XR: HUD layer %ux%u ready", g_eyeW, g_eyeH);
     else { LOG("XR: HUD layer unavailable"); ReleaseShared(g_shared[3]); }
     if (CreateChain(g_ret, (int32_t)g_eyeW, (int32_t)g_eyeH, fe) && CreateShared(g_shared[4], g_eyeW, g_eyeH, g_eyeFormat)) LOG("XR: reticle layer ready");
+    else { LOG("XR: reticle layer unavailable"); ReleaseShared(g_shared[4]); }
     if (CreateChain(g_ammo, AmmoW, AmmoH, fe)) {
         D3D11_TEXTURE2D_DESC td{}; td.Width = AmmoW; td.Height = AmmoH; td.MipLevels = td.ArraySize = 1; td.Format = (DXGI_FORMAT)fe;
         td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
@@ -1045,7 +1120,7 @@ static bool SwapchainsImpl(const D3D10_TEXTURE2D_DESC& eye, const D3D10_TEXTURE2
             if (FAILED(g_dev11->CreateTexture2D(&td, &sd, &g_vigMonoTex[k]))) g_vigMonoTex[k] = nullptr;
         }
     }
-    else { LOG("XR: reticle layer unavailable"); ReleaseShared(g_shared[4]); }
+    else LOG("XR: scope window layer unavailable");
     g_ready = true; g_fatal = false;
     LOG("XR: ready");
     return true;
@@ -1059,8 +1134,19 @@ void SetHealthLayer(const XrPosef& pose, float width) { if (g_hp.sc && g_hpTex &
 void SetAmmoImage(const uint32_t* px) { if (px) { memcpy(g_ammoPx, px, sizeof g_ammoPx); g_ammoDirty = true; g_ammoHave = true; } }
 void SetMenu(const uint32_t* px, const XrPosef& pose, float width) {
     if (!g_menu.sc || !g_menuTex) return;
-    if (px) { memcpy(g_menuPx, px, sizeof g_menuPx); g_menuDirty = true; }
+    if (px) { memcpy(g_menuPx, px, sizeof g_menuPx); g_menuDirty = true; g_menuFooterRevision=0; }
+    g_menuFooterRows=0;
     g_menuOn = true; g_menuPose = pose; g_menuWidth = width;
+}
+void SetMenuFooter(const uint32_t* pixels,int rows,uint32_t revision) {
+    // A toast or editor already using this texture takes precedence.
+    if (g_menuOn || !g_menu.sc || !g_menuTex || !g_hudOn || !g_hudMenu || g_hudBandOn
+        || !pixels || !revision || rows<=0 || rows>MenuH) return;
+    if (g_menuFooterRevision!=revision) {
+        memcpy(g_menuPx,pixels,rows*MenuW*sizeof(*pixels));
+        g_menuDirty=true;g_menuFooterRevision=revision;
+    }
+    g_menuFooterRows=rows;g_menuOn=true;
 }
 void SetDotLayer(const XrPosef& pose, float size) { if (g_dot.sc && g_dotTex) { g_dotOn = true; g_dotPose = pose; g_dotSize = size; } }
 ID3D10Texture2D* ReticleTexture() { return g_shared[4].tex10; }
@@ -1137,6 +1223,8 @@ static bool WaitBegin(XrFrameState& fs) {
     XrFrameBeginInfo bi{ XR_TYPE_FRAME_BEGIN_INFO };
     XrResult r = p_xrBeginFrame(g_sess, &bi);
     if (!Check(r, "xrBeginFrame")) { InvalidateInput("begin failed"); return false; }
+    // A scope or flat-screen submission may have skipped the regular layer list.
+    if (g_menuFooterRows) {g_menuFooterRows=0;g_menuOn=false;}
     g_frameBegun = true;
     diag::GpuFrameStart(g_dev10);
     SyncInput(fs.predictedDisplayTime);
@@ -1144,11 +1232,19 @@ static bool WaitBegin(XrFrameState& fs) {
 }
 
 bool BeginFrame(FrameViews& out) {
-    HandoverDone();   // the game's device must hold the shared textures before it writes them this frame
     out = FrameViews{};
     if (!SessionRunning() || g_frameBegun) return false;
+    const bool gameOwnsTextures = HandoverDone();
     XrFrameState fs{ XR_TYPE_FRAME_STATE };
     if (!WaitBegin(fs)) return false;
+    if (!gameOwnsTextures) {
+        XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO};
+        end.displayTime = fs.predictedDisplayTime;
+        end.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+        Check(p_xrEndFrame(g_sess, &end), "xrEndFrame(shared textures unavailable)");
+        g_frameBegun = false;
+        return false;
+    }
     out.displayTime = fs.predictedDisplayTime;
     out.spaceGeneration = g_spaceGeneration;
     out.shouldRender = fs.shouldRender == XR_TRUE;
@@ -1177,27 +1273,22 @@ static void CopyInto(Shared& s, ID3D10Texture2D* src, bool msaa, DXGI_FORMAT fmt
 void CopyEye(int eye, ID3D10Texture2D* src) { if (g_ready) CopyInto(g_shared[eye], src, false, g_eyeFormat); }
 
 static void DrawEyeFeedback(ID3D11Texture2D* tex, int e, const XrRect2Di& rect, bool transparent=false);
+template<class Draw> static bool WriteChainImage(Chain& chain, Draw draw) {
+    const fc2vr::presentation::SwapchainCalls calls{
+        p_xrAcquireSwapchainImage, p_xrWaitSwapchainImage, p_xrReleaseSwapchainImage};
+    return chain.image.Write(chain.sc, calls, [&](uint32_t index) {
+        return index < chain.images.size() && chain.images[index].texture && draw(chain.images[index].texture);
+    }, Check);
+}
 static bool BlitStatic(Chain& c, ID3D11Texture2D* src, int arcEye = -1, const XrRect2Di* arcRect = nullptr) {
-    uint32_t idx = 0;
-    XrSwapchainImageAcquireInfo ai{ XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO };
-    if (!Check(p_xrAcquireSwapchainImage(c.sc, &ai, &idx), "xrAcquireSwapchainImage(dot)")) return false;
-    XrSwapchainImageWaitInfo wi{ XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO }; wi.timeout = 100000000;
-    bool ok = Check(p_xrWaitSwapchainImage(c.sc, &wi), "xrWaitSwapchainImage(dot)");
-    if (ok) { g_ctx11->CopyResource(c.images[idx].texture, src); if (arcEye >= 0 && arcRect) DrawEyeFeedback(c.images[idx].texture, arcEye, *arcRect); }
-    XrSwapchainImageReleaseInfo ri{ XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO };
-    p_xrReleaseSwapchainImage(c.sc, &ri);
-    return ok;
+    return WriteChainImage(c, [&](ID3D11Texture2D* dest) {
+        g_ctx11->CopyResource(dest, src);
+        if (arcEye >= 0 && arcRect) DrawEyeFeedback(dest, arcEye, *arcRect);
+        return true;
+    });
 }
 static bool BlitToChain(Chain& c, Shared& s, int arcEye = -1, const XrRect2Di* arcRect = nullptr) {
-    uint32_t idx = 0;
-    XrSwapchainImageAcquireInfo ai{ XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO };
-    if (!Check(p_xrAcquireSwapchainImage(c.sc, &ai, &idx), "xrAcquireSwapchainImage")) return false;
-    XrSwapchainImageWaitInfo wi{ XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO }; wi.timeout = 100000000; // 100 ms
-    bool ok = Check(p_xrWaitSwapchainImage(c.sc, &wi), "xrWaitSwapchainImage");
-    if (ok) { g_ctx11->CopyResource(c.images[idx].texture, s.tex11); if (arcEye >= 0 && arcRect) DrawEyeFeedback(c.images[idx].texture, arcEye, *arcRect); }
-    XrSwapchainImageReleaseInfo ri{ XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO };
-    p_xrReleaseSwapchainImage(c.sc, &ri);
-    return ok;
+    return BlitStatic(c, s.tex11, arcEye, arcRect);
 }
 
 
@@ -1398,15 +1489,11 @@ static bool BlitEye(int e, const XrRect2Di& rect, XrRect2Di& out) {
         if (x1 > (int32_t)g_eyeW) x1 = (int32_t)g_eyeW; if (y1 > (int32_t)g_eyeH) y1 = (int32_t)g_eyeH;
         out = { { x0, y0 }, { x1 - x0, y1 - y0 } };
         g_arcRect[e] = out;
-        Chain& c = g_eye[e]; uint32_t idx = 0;
-        XrSwapchainImageAcquireInfo ai{ XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO };
-        if (!Check(p_xrAcquireSwapchainImage(c.sc, &ai, &idx), "xrAcquireSwapchainImage")) return false;
-        XrSwapchainImageWaitInfo wi{ XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO }; wi.timeout = 100000000;
-        bool ok = Check(p_xrWaitSwapchainImage(c.sc, &wi), "xrWaitSwapchainImage");
-        if (ok) { g_ctx11->CopySubresourceRegion(c.images[idx].texture, 0, 0, 0, 0, g_shared[e].tex11, 0, nullptr); DrawEyeFeedback(c.images[idx].texture, e, g_arcRect[e]); }
-        XrSwapchainImageReleaseInfo ri{ XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO };
-        p_xrReleaseSwapchainImage(c.sc, &ri);
-        return ok;
+        return WriteChainImage(g_eye[e], [&](ID3D11Texture2D* dest) {
+            g_ctx11->CopySubresourceRegion(dest, 0, 0, 0, 0, g_shared[e].tex11, 0, nullptr);
+            DrawEyeFeedback(dest, e, g_arcRect[e]);
+            return true;
+        });
     }
     g_arcRect[e] = out;
     return BlitToChain(g_eye[e], g_shared[e], e, &g_arcRect[e]);
@@ -1478,8 +1565,7 @@ void EndFrame(const FrameViews& fv, bool submittedEyes, bool loadingPanel) {
         // The native engine can render sky/scene viewports behind its loading
         // UI. Submit only the opaque LOCAL-space panel until loading/artwork
         // ends; never expose that unfinished projection or gameplay overlays.
-        Sync10();
-        if(g_hudOn && BlitToChain(g_hud,g_shared[3])) {
+        if(g_hudOn && Sync10() && BlitToChain(g_hud,g_shared[3])) {
             fc2vr::presentation::ConfigureLoadingQuad(hq,g_local,g_hud.sc,g_hud.w,g_hud.h,g_hudPose,g_hudWidth,g_hudAspect);
             // No source-alpha flag: transparent UI pixels become black inside
             // this panel, with the opaque environment black outside it too.
@@ -1487,12 +1573,11 @@ void EndFrame(const FrameViews& fv, bool submittedEyes, bool loadingPanel) {
         }
     } else if (submittedEyes && fv.valid && fv.shouldRender) {
         if (g_hudOn && g_hudBandOn && g_hudDrop > 0) HudBandScan();
-        Sync10();
         XrRect2Di used[2];
         for (int e = 0; e < 2; ++e) g_arcViews[e] = fv.views[e];
-        bool ok0 = BlitEye(0, rectSet[0] ? g_eyeRect[0] : XrRect2Di{ { 0, 0 }, { g_eye[0].w, g_eye[0].h } }, used[0]);
-        bool ok1 = BlitEye(1, rectSet[1] ? g_eyeRect[1] : XrRect2Di{ { 0, 0 }, { g_eye[1].w, g_eye[1].h } }, used[1]);
-        bool ok = ok0 && ok1;
+        const bool ok = Sync10() && fc2vr::presentation::WriteStereoImages([&](int eye) {
+            return BlitEye(eye, rectSet[eye] ? g_eyeRect[eye] : XrRect2Di{{0,0},{g_eye[eye].w,g_eye[eye].h}}, used[eye]);
+        });
         if (ok) {
             for (int e = 0; e < 2; ++e) {
                 pv[e].type = XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW;
@@ -1566,19 +1651,20 @@ void EndFrame(const FrameViews& fv, bool submittedEyes, bool loadingPanel) {
                     layers[layerCount++] = (XrCompositionLayerBaseHeader*)&cq;
                 }
             }
-            if (g_menuOn && g_menu.sc && g_menuTex) {
+            if (g_menuOn && g_menu.sc && g_menuTex && (!g_menuFooterRows || hq.subImage.swapchain)) {
                 if (g_menuDirty) { g_ctx11->UpdateSubresource(g_menuTex, 0, nullptr, g_menuPx, MenuW * 4, 0); g_menuDirty = false; }
                 if (BlitStatic(g_menu, g_menuTex)) {
                     mq.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
                     mq.space = g_local; mq.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
                     mq.subImage.swapchain = g_menu.sc; mq.subImage.imageRect.extent = { g_menu.w, g_menu.h };
                     mq.pose = g_menuPose; mq.size = { g_menuWidth, g_menuWidth * (float)MenuH / (float)MenuW };
+                    if (g_menuFooterRows) fc2vr::presentation::PlaceMenuFooter(mq,hq,MenuW,g_menuFooterRows);
                     layers[layerCount++] = (XrCompositionLayerBaseHeader*)&mq;
                 }
             }
         }
     }
-    g_hudOn = false; g_retOn = false; g_dotOn = false; g_menuOn = false; g_clkOn = false; g_hpOn = false; g_arcFrame = false;
+    g_hudOn = false; g_retOn = false; g_dotOn = false; g_menuOn = false; g_menuFooterRows=0; g_clkOn = false; g_hpOn = false; g_arcFrame = false;
     g_ctx11->Flush();
     XrFrameEndInfo ei{ XR_TYPE_FRAME_END_INFO };
     ei.displayTime = fv.displayTime; ei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
@@ -1622,8 +1708,7 @@ void EndFrameScreen(const FrameViews& fv, ID3D10Texture2D* src, const XrPosef& p
     uint32_t layerCount = 0;
     if (src && fv.shouldRender) {
         CopyInto(g_shared[2], src, g_bbMsaa, g_bbFormat);
-        Sync10();
-        if (BlitToChain(g_screen, g_shared[2])) {
+        if (Sync10() && BlitToChain(g_screen, g_shared[2])) {
             quad.space = g_local; quad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
             quad.subImage.swapchain = g_screen.sc; quad.subImage.imageRect.extent = { g_screen.w, g_screen.h };
             quad.pose = pose;
@@ -1644,17 +1729,11 @@ void EndFrameScreen(const FrameViews& fv, ID3D10Texture2D* src, const XrPosef& p
 // Scope view: square crop of the flat frame + round window/crosshair + a crop of the HUD layer (ammo) beside it.
 static bool DrawScopeDamage(const FrameViews& fv,XrCompositionLayerProjectionView (&views)[2]) {
     if(!g_damageFrame.confirmation || !ArcInit()) return false;
-    for(int eye=0;eye<2;++eye) {
+    return fc2vr::presentation::WriteStereoImages([&](int eye) {
         auto& chain=g_eye[eye];
-        uint32_t image=0;
-        XrSwapchainImageAcquireInfo acquire{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
-        if(!Check(p_xrAcquireSwapchainImage(chain.sc,&acquire,&image),"acquire scope damage eye")) return false;
-        XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
-        wait.timeout=XR_INFINITE_DURATION;
-        const bool ready=Check(p_xrWaitSwapchainImage(chain.sc,&wait),"wait scope damage eye");
-        auto* texture=chain.images[image].texture;
-        auto* rtv=ready?ArcRtvFor(texture):nullptr;
-        if(rtv) {
+        return WriteChainImage(chain,[&](ID3D11Texture2D* texture) {
+            auto* rtv=ArcRtvFor(texture);
+            if(!rtv) return false;
             const float clear[4]={};
             g_ctx11->ClearRenderTargetView(rtv,clear);
             g_arcViews[eye]=fv.views[eye];
@@ -1665,11 +1744,9 @@ static bool DrawScopeDamage(const FrameViews& fv,XrCompositionLayerProjectionVie
             v.subImage.swapchain=chain.sc;
             v.subImage.imageRect.extent={chain.w,chain.h};
             DrawEyeFeedback(texture,eye,v.subImage.imageRect,true);
-        }
-        XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-        if(!Check(p_xrReleaseSwapchainImage(chain.sc,&release),"release scope damage eye") || !rtv) return false;
-    }
-    return true;
+            return true;
+        });
+    });
 }
 
 void EndFrameScope(const FrameViews& fv, ID3D10Texture2D* src, const XrPosef& pose, float width, const float reticleRect[4], const float ammoRect[4], const XrPosef& ammoPose, float ammoWidth, bool srcResolved, bool ownAmmo, bool plain) {
@@ -1691,8 +1768,7 @@ void EndFrameScope(const FrameViews& fv, ID3D10Texture2D* src, const XrPosef& po
     };
     if (src && fv.shouldRender) {
         CopyInto(g_shared[2], src, g_bbMsaa && !srcResolved, g_bbFormat);
-        Sync10();
-        if (BlitToChain(g_screen, g_shared[2])) {
+        if (Sync10() && BlitToChain(g_screen, g_shared[2])) {
             int32_t side = g_screen.w < g_screen.h ? g_screen.w : g_screen.h;
             if (plain) side = (int32_t)(side / g_monoScale) & ~1;   // v216: the monocular's lens fills the window
             XrCompositionLayerQuad& a = q[n];
@@ -1794,8 +1870,7 @@ void SubmitScreen(ID3D10Texture2D* src, const XrPosef* pose, float width, float 
     uint32_t layerCount = 0;
     if (fv.shouldRender && fv.valid && fv.positionValid) {
         CopyInto(g_shared[2], src, g_bbMsaa, g_bbFormat);
-        Sync10();
-        if (BlitToChain(g_screen, g_shared[2])) {
+        if (Sync10() && BlitToChain(g_screen, g_shared[2])) {
             quad.space = g_local;
             quad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
             quad.subImage.swapchain = g_screen.sc;

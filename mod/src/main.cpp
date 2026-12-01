@@ -201,7 +201,7 @@ static bool NotebookSettingAvailable(notebook::Id id) {
     if(id==Id::MalariaAttacks || id==Id::UnlimitedPills) return g_notebookMalariaReady.load();
     if(id==Id::ProtectBuggy || id==Id::ProtectGlider || id==Id::ProtectATV) return g_notebookVehicleReady.load();
     if(id==Id::GripInteract) return arms::NotebookGripInteractAvailable();
-    if(id==Id::WeaponGrip) return arms::NotebookGripInteractAvailable() && controls::NotebookSettingAvailable(id);
+    if(id==Id::WeaponGrip) return arms::NotebookWeaponGripAvailable();
     if(id==Id::ManualPump) return arms::ManualPumpAvailable();
     if(id==Id::SpasPump) return arms::SpasPumpAvailable();
     if(id==Id::ScopeCrosshair) return g_cfg.scopeRound!=0;
@@ -2733,7 +2733,9 @@ typedef void (__fastcall *HudSetup_t)(void* hud, void* edx, void* root);
 static HudSetup_t o_HudSetup = nullptr;
 static uint8_t* volatile g_hudRoot = nullptr; static uint8_t* volatile g_hudObj = nullptr;
 namespace damage_hud { static void ResetOwner(); }
+namespace native_notice { static void BeforeSetup(uint8_t* root); }
 static void __fastcall Hook_HudSetup(void* hud, void* edx, void* root) {
+    native_notice::BeforeSetup(static_cast<uint8_t*>(root));
     o_HudSetup(hud, edx, root);
     damage_hud::ResetOwner();
     g_hudObj = (uint8_t*)hud; g_hudRoot = (uint8_t*)root; LOG("HUD %p root element %p page root %p", hud, root, *(void**)((uint8_t*)hud + 0x11C));
@@ -2882,6 +2884,7 @@ static void HudTick() {   // every frame
 // Its child bindings have different names in the shipped movie. Apply the
 // preference to the parent immediately after the native HUD updates its fades.
 #include "hud_damage.inl"
+#include "hud_notice.inl"
 namespace stock_health {
 using Tick=void (__fastcall*)(uint8_t*,void*,float);
 static Tick tick=nullptr;
@@ -2912,7 +2915,12 @@ static void __fastcall Update(uint8_t* groups,void* edx,float dt) {
         hiddenOwner=nullptr;
     }
     tick(groups,edx,dt);
-    if(hud && groups==hud+0x244) damage_hud::ObserveHealth(hud,hide && !g_cfg.hideHurt);
+    if(hud && groups==hud+0x244) {
+        damage_hud::ObserveHealth(hud,hide && !g_cfg.hideHurt);
+        const float aspect=g_scrH>0?float(g_scrW)/g_scrH:0;
+        auto* page=*reinterpret_cast<uint8_t**>(hud+0x11c);
+        native_notice::Update(page==g_hudRoot?page:nullptr,hide,aspect,*reinterpret_cast<uint8_t**>(hud+fc2vr::hud_notice::ObjectiveHudOffset));
+    }
     if(hide && movie && (movie[0x48]&1)) {
         movie[0x48]&=~1;
         hiddenMovie=movie;
@@ -3823,13 +3831,23 @@ static wrist_ammo::Panel WristAmmoPanel(const PoseFrame& frame) {
     if (g_cfg.hideStatusHud && g_cfg.ammoPanel && arms::WeaponVisibleForHud() && controls::Active() && !controls::MacheteSelected() && !controls::MapOpen()
         && !controls::MountedWeapon() && !controls::MenuControls() && g_hudClip >= 0) {
         const xr::HandState& rh = xr::Hand(1);
-        float so[3], sd[3], su[3];
         if (rh.gripValid && rh.poseAuthority) {
-            V3 fw=QRot(rh.grip.orientation,{0,0,-1}),up=QRot(rh.grip.orientation,{0,1,0});
-            // In a cease-fire area and during a draw the gun may have no current sight ray.
-            if (arms::SightFrame(so, sd, su)) {
-                fw=frame.LocalDirection({sd[0],sd[1],sd[2]});
-                up=frame.LocalDirection({su[0],su[1],su[2]});
+            V3 anchor,fw,up;
+            const auto source=controls::MortarControls()?arms::ReadMortarHudAnchor(anchor,fw,up):arms::MortarHudAnchor::Controller;
+            if (source==arms::MortarHudAnchor::Unavailable) return {};
+            if (source==arms::MortarHudAnchor::PlantedWrist) {
+                anchor=frame.LocalPosition(frame.game.ReferencePosition(anchor));
+                fw=frame.LocalDirection(frame.game.ReferenceDirection(fw));
+                up=frame.LocalDirection(frame.game.ReferenceDirection(up));
+            } else {
+                anchor=ToV3(rh.grip.position);
+                float so[3], sd[3], su[3];
+                fw=QRot(rh.grip.orientation,{0,0,-1}); up=QRot(rh.grip.orientation,{0,1,0});
+                // In a cease-fire area and during a draw the gun may have no current sight ray.
+                if (arms::SightFrame(so, sd, su)) {
+                    fw=frame.LocalDirection({sd[0],sd[1],sd[2]});
+                    up=frame.LocalDirection({su[0],su[1],su[2]});
+                }
             }
             fw = Norm(fw); up = Norm(up - fw * Dot(up, fw));
             V3 rt = Norm(Cross(fw, up));
@@ -3841,7 +3859,7 @@ static wrist_ammo::Panel WristAmmoPanel(const PoseFrame& frame) {
             if (cw != latchW) { latchW = cw; latchAt = NowMs(); latchSecond = controls::SecondarySelected(); }
             else if (NowMs() - latchAt < 2000.0) { float fgx[3]; bool oneH = false; if (arms::Foregrip(cw,fgx,oneH) && oneH && NowMs() - latchAt > 1000.0) latchSecond = true; }   // held one-handed once the draw animation settled
             const bool second = latchSecond;
-            V3 p = ToV3(rh.grip.position) + rt * (second ? g_cfg.ammoPanelRight2 : g_cfg.ammoPanelRight) + up * g_cfg.ammoPanelUp + fw * g_cfg.ammoPanelFwd;
+            V3 p = anchor + rt * (second ? g_cfg.ammoPanelRight2 : g_cfg.ammoPanelRight) + up * g_cfg.ammoPanelUp + fw * g_cfg.ammoPanelFwd;
             const float yw = g_cfg.ammoPanelYaw * 0.0174533f, tl = g_cfg.ammoPanelTilt * 0.0174533f;
             V3 back = fw * -1.0f;
             V3 zq = Norm(back * cosf(yw) - rt * sinf(yw));           // the panel's face: back toward you, turned inward
@@ -4399,6 +4417,7 @@ static void VehicleTrace(const PoseFrame& frame, int phase) {
 
 #include "weapon_test_menu.inl"
 #include "vr_tutorial.inl"
+#include "dealer_legend.inl"
 static void SubmitArmsFrame(const xr::FrameViews& fv, uint8_t* rc, const PoseFrame& frame) {
     const float s = frame.worldScale;
     TurnMenu();
@@ -5288,7 +5307,6 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
         g_uiPrimary = afwSkip[0] ? 1 : 0;   // the UI is drawn with the first eye rendered this frame
         bool dlssOn = dlssfc2::Wanted() && g_eyeTex && g_eyeDepthTex && !g_scopeFrame;
         xr::SetCopyBack(afwOn && dlssOn);
-        xr::SetPlainSharing((dlssOn && !dlssfc2::GuidesHandover()) || afwOn);   // AFW + DLSS: each eye is rebuilt from its own last DLSS result
         if (dlssOn) dlssfc2::BeginFrame(&jx, &jy);
         arms::PreparePresentation(!g_scopeFrame && !afwOn);
         const bool primaryWorld = poseReady && g_eyeTex && !g_scopeFrame && !g_dxvkOn
@@ -5334,7 +5352,7 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
             if (dlssOn) {
                 V3 dp = pos - s_posPrev[e];
                 // the eye's previous image: last frame, or two frames ago under AFW (each eye renders every other frame)
-                havePrev = s_prevFrame[e] != 0xFFFFFFFFu && g_frame - s_prevFrame[e] <= (afwOn ? 2u : 1u) && Dot(dp, dp) < 4.0f * s * s;
+                havePrev = dlss_skin::PreviousEyeFrame(g_frame, s_prevFrame[e], afwOn) && Dot(dp, dp) < 4.0f * s * s;
                 if (jx != 0 || jy != 0) {   // the same frustum shifted by the jitter: pixel (x, y) samples (x + 0.5 + jx, y + 0.5 + jy)
                     const float W = (float)g_eyeSize[0], H = (float)g_eyeSize[1];
                     float dx = jx * (rtan[e][1] - rtan[e][0]) / W, dy = -jy * (rtan[e][3] - rtan[e][2]) / H;
@@ -5352,7 +5370,8 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
             if (g_capState == 2) TraceMark(e ? "eye1 dispatch begin" : "eye0 dispatch begin");
             arms::BeginPresentationEye();
             if (g_eyeTex) {
-                if (dlssOn) dlss_skin::BeginEye(g_dev10, e, g_frame, g_eyeSize[0], g_eyeSize[1], havePrev);
+                if (dlssOn) dlss_skin::BeginEye(g_dev10, e, g_frame, g_eyeSize[0], g_eyeSize[1],
+                                                havePrev ? s_prevFrame[e] : dlss_skin::NoPreviousFrame);
                 // Off-screen at headset resolution, exactly like the engine's tiled-screenshot path:
                 // position {0,0}, explicit size, our colour + depth targets.
                 {
@@ -5426,6 +5445,8 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
             }
             VehicleTrace(frame,e ? 4 : 2);
         }
+        // PrepareEye10 can choose plain guide textures during this very frame.
+        xr::SetPlainSharing((dlssOn && !dlssfc2::GuidesHandover()) || afwOn);
         for (int e = 0; e < 2; ++e) if (afwSkip[e]) {   // the held eye: rebuilt from its own last image and the fresh eye's
             double tA = NowMs();
             ID3D10Texture2D* heldColor = nullptr;
@@ -5462,6 +5483,7 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
                 w=menu ? g_cfg.menuWidth : 2.0f*D*tanf(g_cfg.hudFov*.5f*3.14159265f/180.0f);
             }
             xr::SetHudLayer(hp, w, !g_cfg.worldPanels && !loading, (g_cfg.worldPanels || loading) && g_scrH>0 ? (float)g_scrW/g_scrH : 0, menu);
+            DealerLegendTick(menu,loading);
         }
         HudTick();
         // The 2D crosshair widget can be absent for a visibly drawn firearm.
@@ -5601,6 +5623,7 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
             if(g_cfg.worldPanels || loading) hp=loading ? xr::LoadingPanelPose(fv,g_cfg.menuDistance) : menu ? xr::FixedPanelPose(fv,2,g_cfg.menuDistance,g_cfg.uiHeadY)
                 : xr::HeadFacingHudPose(fv,D,g_cfg.uiHeadY);
             xr::SetHudLayer(hp, (g_cfg.worldPanels || loading) && menu ? g_cfg.menuWidth : 2.0f * D * tanf(g_cfg.hudFov * 0.5f * 3.14159265f / 180.0f), false, (g_cfg.worldPanels || loading) && g_scrH>0 ? (float)g_scrW/g_scrH : 0, menu);
+            DealerLegendTick(menu,loading);
         }
         RestoreCam(rc, rsave);
         RestoreCam(cc, csave);
@@ -6179,7 +6202,7 @@ static void Install() {
         cc.shoulderFwd = IniF("ShoulderZoneFwd", -0.02f); cc.shoulderUp = IniF("ShoulderZoneUp", -0.20f);
         cc.hipUp = IniF("HipZoneUp", -0.45f); cc.chestUpMin = IniF("ChestZoneUpMin", -0.55f); cc.chestUpMax = IniF("ChestZoneUpMax", -0.10f);
         cc.logZones = (int)IniF("LogHolsterZones", 0);
-        cc.weaponGrip=IniF("WeaponGripMode",1)!=0 && IniF("HandGrab",1)!=0;
+        cc.weaponGrip=IniF("WeaponGripMode",1)!=0;
         cc.holsterLayout=IniF("HolsterLayout",1)!=0;
         cc.weaponTesting=IniF("WeaponTesting",0)!=0;
         cc.holsterReach=notebook::NativeValue(notebook::Id::HolsterReach,notebook::DisplayValue(notebook::Id::HolsterReach,IniF("HolsterReachScale",1)));

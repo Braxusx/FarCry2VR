@@ -106,7 +106,7 @@ const AssetFile Outputs[18] = {
     {"fc2vr_native_charging_poses.bin", 8236, "9d63a20d9d14cc7eb1fc2513d437714235c5f5b346d9e4f9ea02a84c976d9a63",  "9d63a20d9d14cc7eb1fc2513d437714235c5f5b346d9e4f9ea02a84c976d9a63"},
     {"fc2vr_native_magazine_poses.bin", 4124, "c9eeaff60a7a90f77a20d87aeab460323877e4df5d1742c80bd25dfcd36998f5",  "c9eeaff60a7a90f77a20d87aeab460323877e4df5d1742c80bd25dfcd36998f5"},
     {"fc2vr_native_magazine_poses_extended.bin", 15432, "c35fec2fdc8e2b167987c68abea312ba86d6b166323ab3d6ce8f3e02c2c4469e",  "c35fec2fdc8e2b167987c68abea312ba86d6b166323ab3d6ce8f3e02c2c4469e"},
-    {"fc2vr_native_mortar_pose.bin", 1624, "7e9ad9b3a29dca3b8c2533ff6b48b54788deb06beceb066a59b31d1d2af256e7",  "94b117b49b267e50f4886dd76a24ec2d626a9777febabc142b38d5135d5add67"},
+    {"fc2vr_native_mortar_pose.bin", 2652, "fdb3538dc565e93f6edf715b71bd903ac89a6ffe231e3802febdce64ed030092",  "fdb3538dc565e93f6edf715b71bd903ac89a6ffe231e3802febdce64ed030092"},
     {"fc2vr_native_pistol_magazine_pickup.bin", 4124, "8ec68e1cf5a60dfc935ec95ee73a904ea2adc089fd72604d73304a3076b6a118",  "8ec68e1cf5a60dfc935ec95ee73a904ea2adc089fd72604d73304a3076b6a118"},
     {"fc2vr_native_pistol_pose.bin", 7208, "ec61d13528a289672b8ee4490d0da57666f88d8a16b55fdd522ef11950376ec8",  "ec61d13528a289672b8ee4490d0da57666f88d8a16b55fdd522ef11950376ec8"},
     {"fc2vr_native_reload_rounds.bin", 3135212, "46db8505485b70dca3c46549230e9d39f2639532e2726ff11b451d1bf5daf00f",  "46db8505485b70dca3c46549230e9d39f2639532e2726ff11b451d1bf5daf00f"},

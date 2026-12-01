@@ -194,6 +194,7 @@ static constexpr uint32_t kLocalMap[][2] = {
     {0x00df70ec,0x00e7f55c},
     {0x00e11b68,0x00e99ec0},
     {0x00e18a4c,0x00ea0df4},
+    {0x00e19734,0x00ea1adc}, // CGameMessageBoxPopUpConfirmation primary vtable
     {0x00e255b0,0x00ead9d8},
     {0x00eb28a0,0x00f482e0},
     {0x00eeef10,0x00f95f18},
@@ -208,6 +209,7 @@ static constexpr uint32_t kLocalMap[][2] = {
     {0x00f2d978,0x00fde278},
     {0x00f2e01c,0x00fde91c},
     {0x00f2e02c,0x00fde92c},
+    {0x00f2e43c,0x00fded3c}, // native message box manager singleton
     {0x00f2f07c,0x00fdf97c},
     {0x00f2f090,0x00fdf990},
     {0x00f32878,0x00fe3178},

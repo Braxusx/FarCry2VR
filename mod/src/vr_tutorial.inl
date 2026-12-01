@@ -1,4 +1,5 @@
 // Included by main.cpp after the common OpenXR menu drawing code.
+#include "common/objective_notice.h"
 namespace vr_help=fc2vr::tutorial;
 
 static bool g_monocularHelp=true;
@@ -7,6 +8,8 @@ static vr_help::Settings ReadTutorialSettings() {
     const auto values=ReadNotebookSettings();
     vr_help::Settings settings;
     settings.bindings=notebook::ReadBindings(values);
+    settings.steamVr=xr::SteamVrRuntime();
+    settings.driver=controls::VehicleMode()==1;
     settings.hold=values[Id::WeaponGrip]!=0;
     settings.separate=values[Id::HolsterLayout]!=0;
     settings.physicalGrenades=values[Id::PhysicalGrenades]!=0;
@@ -62,6 +65,7 @@ static void InstallTutorialTextHook() {
 }
 
 static vr_help::Session g_tutorialSession;
+static vr_help::IntroTiming g_introTiming;
 // The notebook and launcher already save personal choices beside this DLL.
 static void TutorialProgress(bool save) {
     char path[MAX_PATH],value[32]={};
@@ -93,8 +97,38 @@ static const wchar_t* PickupName(uint32_t id) {
     return name && *name && std::wcscmp(name,L" ")!=0?name:nullptr;
 }
 
+// The ObjectiveBox movie also carries other announcements. Match its current
+// Magma text against the installed Mission table before changing the layout.
+static bool IsNativeObjectiveUpdate(const uint8_t* textWidget) {
+    using namespace fc2vr::hud_notice;
+    if(!o_TutorialLookup) return false;
+    const auto text=ReadObjectiveTitle(textWidget,[](const void* p,std::size_t size){return !IsBadReadPtr(p,size);});
+    if(text.empty()) return false;
+
+    const auto address=gameaddr::LocalAddress(g_base,0x11593b68);
+    auto* manager=address?*reinterpret_cast<void**>(address):nullptr;
+    if(!manager) return false;
+    // Both eyes share the installed translation. Keep a bounded copy because
+    // the game can replace its localization manager when the UI changes.
+    static thread_local void* previousManager=nullptr;
+    static thread_local wchar_t label[MaxObjectiveTitle+1]{};
+    static thread_local std::size_t labelLength=0;
+    if(manager!=previousManager) {
+        const auto* native=o_TutorialLookup(manager,nullptr,vr_help::Crc("Mission"),
+                                            vr_help::Crc("OBJECTIVE_UPDATED"),0x079c5159);
+        if(!native || !*native) return false;
+        const auto size=wcsnlen(native,MaxObjectiveTitle+1);
+        if(size>MaxObjectiveTitle || (size==1 && native[0]==L' ')) return false;
+        std::copy_n(native,size,label);
+        labelLength=size;
+        previousManager=manager;
+    }
+    return IsObjectiveTitle(text,{label,labelLength});
+}
+
 static void SuspendTutorials() {
     g_holsterHelpSince=0;
+    g_introTiming.visible=vr_help::Lesson::None;
     g_tutorialSession.Update(NowMs(),false,{});
     g_tutorialDrawn=vr_help::Lesson::None;
     g_drawnPickup={};
@@ -175,19 +209,28 @@ static bool DrawTutorialCard(const vr_help::Card& card,float panelWidth) {
     return true;
 }
 
-static void PresentFieldNote(const xr::FrameViews& fv,vr_help::Lesson selected,
+static void RecordFieldNote(vr_help::Lesson lesson,double now) {
+    if(g_introTiming.Readable(lesson,now) && g_tutorialSession.Presented(lesson)) {
+        TutorialProgress(true);
+        LOG("HUD: VR tutorial %d",int(lesson));
+    }
+}
+static void PresentFieldNote(const xr::FrameViews& fv,double now,vr_help::Lesson selected,
                             const fc2vr::weapon_swap::Offer& pickup,const vr_help::Settings& settings) {
     using vr_help::Lesson;
-    if(selected==Lesson::None && !pickup.target) {g_tutorialDrawn=Lesson::None;g_drawnPickup={};return;}
+    if(selected==Lesson::None && !pickup.target) {
+        g_introTiming.visible=g_tutorialDrawn=Lesson::None;g_drawnPickup={};return;
+    }
     const float width=selected==Lesson::None?.76f:.95f;
     if(g_tutorialDrawn==selected && g_drawnPickup.SamePickup(pickup)) {
         xr::SetMenu(nullptr,g_tutorialPose,width);
+        RecordFieldNote(selected,now);
         return;
     }
     const XrPosef& head=fv.views[0].pose;
     const V3 center=(ToV3(head.position)+ToV3(fv.views[1].pose.position))*0.5f;
     V3 forward=QRot(head.orientation,{0,0,-1});forward.y=0;
-    if(Dot(forward,forward)<0.001f)return;
+    if(Dot(forward,forward)<0.001f) {g_introTiming.visible=Lesson::None;return;}
     forward=Norm(forward);
     const V3 back=forward*-1.0f,up{0,1,0};
     const V3 pos=center+forward*1.35f+V3{0,-0.36f,0};
@@ -204,10 +247,7 @@ static void PresentFieldNote(const xr::FrameViews& fv,vr_help::Lesson selected,
     if(DrawTutorialCard(card,width)) {
         g_tutorialDrawn=selected;
         g_drawnPickup=pickup;
-        if(g_tutorialSession.Presented(selected)) {
-            TutorialProgress(true);
-            LOG("HUD: VR tutorial %d",int(selected));
-        }
+        RecordFieldNote(selected,now);
     } else SuspendTutorials();
 }
 
@@ -219,16 +259,21 @@ static void TutorialTick(const xr::FrameViews& fv) {
     const bool mounted=controls::MountedWeapon();
     const bool peaceful=controls::WalkingBriefing() && !map;
     const double now=NowMs();
+    const bool menu=controls::MenuControls() || notebook::MenuVisibleForCapture();
+    const bool loading=controls::LoadingControls();
+    const bool campaign=native_notice::campaignVisible.load();
+    g_introTiming.Frame(now,menu || loading || campaign || !fv.shouldRender);
     if(!fv.shouldRender || !fv.poseTracked || !controls::Active()
-        || !xr::InputCurrent() || controls::MenuControls() || controls::LoadingControls()
+        || !xr::InputCurrent() || menu || loading
         || controls::CinematicControls() || controls::PhoneOut() || controls::PassiveRide()
-        || g_loadingPresentation.Active(controls::LoadingControls()) || notebook::MenuVisibleForCapture()
+        || g_loadingPresentation.Active(loading)
         || g_scopeOn || (g_toast[0] && now<g_toastUntil) || (!onFoot && !peaceful && !map && !vehicle && !mounted)) {
         SuspendTutorials();
         return;
     }
 
     const auto pickup=(onFoot || peaceful)?controls::ReadWeaponSwap():fc2vr::weapon_swap::Offer{};
+    if(!pickup.target && campaign) {SuspendTutorials();return;}
     if(!g_cfg.vrTutorials && !pickup.target) {SuspendTutorials();return;}
 
     // Read the live owners at a lower rate than the XR refresh. A menu,
@@ -243,7 +288,7 @@ static void TutorialTick(const xr::FrameViews& fv) {
     }
     if(pickup.target) {
         const auto lesson=g_tutorialSession.Update(now,g_cfg.vrTutorials && controls::WeaponSwapLessonPending(),{Lesson::Swap});
-        PresentFieldNote(fv,lesson,pickup,settings);
+        PresentFieldNote(fv,now,lesson,pickup,settings);
         return;
     }
     uintptr_t iedOwner=0;
@@ -253,27 +298,36 @@ static void TutorialTick(const xr::FrameViews& fv) {
     const bool swim=onFoot && arms::Swimming();
     const bool haveWeapon=onFoot && !ied && !swim && arms::WeaponVisibleForHud();
     const bool driving=vehicle==1 && !map;
-    const bool ordinary=onFoot && !ied && !swim && !repair && !controls::MortarControls()
+    const bool mortar=onFoot && controls::MortarControls();
+    const bool ordinary=onFoot && !ied && !swim && !repair && !mortar
         && !controls::MonocularOut() && arms::LocalPawnIdentity();
     if(!ordinary) g_holsterHelpSince=0;
     else if(!g_holsterHelpSince) g_holsterHelpSince=now;
-    const bool teachHolsters=ordinary && now-g_holsterHelpSince>=1500;
+    const bool introduce=g_introTiming.Ready(now);
+    const bool teachHolsters=introduce && ordinary && now-g_holsterHelpSince>=1500;
+    const bool canTeachGrip=introduce && settings.gripUse && (ordinary || peaceful) && !map && !mounted
+        && !vehicle && !grenade && !arms::ClimbingActive() && !controls::WeaponSwapAiming();
+    // Once drawn, leave the instructions readable when the player turns away
+    // from the object. A scripted HUD prompt or a different activity still wins.
+    const bool teachGrip=canTeachGrip && (g_tutorialSession.active==Lesson::GripInteract
+        || (!g_tutorialSession.Seen(Lesson::GripInteract) && arms::GripInteractionOffered()));
     const Lesson selected=g_tutorialSession.Update(now,true,{
         ied && controls::IedControls()?Lesson::Ied:Lesson::None,
         grenade?Lesson::Grenade:Lesson::None,
         repair?Lesson::Repair:Lesson::None,
-        map?Lesson::Map:Lesson::None,
+        introduce && map?Lesson::Map:Lesson::None,
         mounted && settings.turret?Lesson::Turret:Lesson::None,
         driving?(controls::BoatDriver()?Lesson::Boat:Lesson::Steering):Lesson::None,
         swim && arms::MotionSwimmingEnabled()?Lesson::Swim:Lesson::None,
         onFoot && arms::ClimbingActive()?Lesson::Climb:Lesson::None,
+        teachGrip?Lesson::GripInteract:Lesson::None,
         onFoot && controls::FlashlightOn()?Lesson::Flashlight:Lesson::None,
         onFoot && controls::MotionSprintCurrent()?Lesson::Sprint:Lesson::None,
         teachHolsters?Lesson::Holsters:Lesson::None,
-        haveWeapon && (teachHolsters || settings.reload==Lesson::Jam || settings.reload==Lesson::ButtonJam)?settings.reload:Lesson::None,
+        vr_help::ReloadFieldNote(settings.reload,haveWeapon,teachHolsters,mortar,mortar && arms::MortarPhysicalMode()),
         teachHolsters && haveWeapon && controls::MacheteEquipped() && settings.machete?Lesson::Machete:Lesson::None,
         teachHolsters && haveWeapon && !controls::MacheteEquipped() && settings.scopeGrip?Lesson::Support:Lesson::None,
         teachHolsters && haveWeapon && arms::ManualAmmoPouchAvailable()?Lesson::AmmoPouch:Lesson::None,
     });
-    PresentFieldNote(fv,selected,{},settings);
+    PresentFieldNote(fv,now,selected,{},settings);
 }

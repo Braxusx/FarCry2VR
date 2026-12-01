@@ -241,8 +241,11 @@ void RequestSpecialNativeReload();
 struct ReloadRoundVisual {float matrix[16]{};int kind=0;};
 unsigned ReadSpecialReloadProps(ReloadRoundVisual*,unsigned capacity);
 bool MortarPhysicalMode();
+bool ContinueMortarSupportGrip(const fc2vr::authority::Stamp& previous,std::uint64_t press,std::uint64_t now);
 bool MortarPlantRequested(fc2vr::tracking::Vec3* viewOrigin=nullptr,float headOffset=0,float scale=1);
 bool MortarPlantReady();
+enum class MortarHudAnchor { Controller, PlantedWrist, Unavailable };
+MortarHudAnchor ReadMortarHudAnchor(fc2vr::tracking::Vec3& position,fc2vr::tracking::Vec3& forward,fc2vr::tracking::Vec3& up);
 bool QueueMortarAmmoCycle();
 bool MortarAimPoint(fc2vr::tracking::Vec3& point);
 bool ManualReloadClaimsLeftGrip(const Frame&);
@@ -340,8 +343,10 @@ bool ScopedWeaponPose(const void* weapon);
 bool ScopedAttachmentReady(const void* weapon);
 void SetUseCallback(void (*cb)());
 void QueueNotebookGripInteract(bool on); // game owner applies; an existing held grip must release before use
+bool NotebookWeaponGripAvailable();
 bool NotebookGripInteractAvailable();
 bool ReadNotebookGripInteract();         // effective value, or latest queued desired value
+bool GripInteractionOffered();           // fresh native Use target and an available empty tracked grip
 void SetMachete(float angle, float yaw, float roll);
 void GetMachete(float& angle, float& yaw, float& roll);
 void SetMapHands(float angle, float yaw, float roll);

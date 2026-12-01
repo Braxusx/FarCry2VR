@@ -7,10 +7,12 @@
 
 namespace fc2vr::tutorial {
 
+// Field-note IDs are persisted in the player's Shown mask. New lessons append at the end.
 enum class Lesson : uint8_t {
     None, Map, Holsters, AmmoPouch, Magazine, Pump, Shells, Spas, Breech, Rocket,
     Dart, Belt, Revolver, Flare, Fuel, Mortar, Jam, Grenade, Steering, Boat,
-    Turret, Repair, Swim, Sprint, Climb, Flashlight, Machete, Support, Gustaf, Swap, Ied, ButtonReload, ButtonJam, Count
+    Turret, Repair, Swim, Sprint, Climb, Flashlight, Machete, Support, Gustaf, Swap, Ied, ButtonReload, ButtonJam, ButtonMortar,
+    GripInteract, Count
 };
 
 struct Settings {
@@ -18,7 +20,7 @@ struct Settings {
     bool hold=true, separate=true, physicalGrenades=true, arc=true, scopeGrip=true;
     bool steering=false, handbrakeA=false, turret=true, repair=false, armSprint=false;
     bool physicalJam=false,gripUse=false, chargingTrigger=false, monocular=true,mapStatus=true,machete=true;
-    bool iedHandAim=true;
+    bool iedHandAim=true,steamVr=false,driver=false;
     Lesson reload=Lesson::None;
 };
 
@@ -43,6 +45,14 @@ inline std::wstring WithButton(const Settings& s, gameplay_bindings::Action acti
                                const wchar_t* verb,const wchar_t* suffix,const wchar_t* name) {
     if(const auto* button=Button(s,action)) return std::wstring(verb)+button+suffix;
     return std::wstring(L"Assign ")+name+L" in VR Settings > Button mapping.";
+}
+
+// The driver has fixed map controls. On foot the same actions follow the
+// player's bindings, including during a walking briefing.
+inline std::wstring MapControl(const Settings& s,gameplay_bindings::Action action,const wchar_t* suffix) {
+    using A=gameplay_bindings::Action;
+    if(s.driver) return std::wstring(action==A::Map?L"Press Y":L"Press B")+suffix;
+    return WithButton(s,action,L"Press ",suffix,action==A::Map?L"Map":L"Reload");
 }
 
 inline std::wstring SwapConsequence(uint32_t category,bool occupied,const wchar_t* outgoing) {
@@ -104,20 +114,25 @@ inline std::wstring NativeText(uint32_t key,const Settings& s) {
         case Crc("TU06_MESSAGE"): return bind(A::Crouch,L" to toggle crouch.",L"Crouch");
         case Crc("TU07_MESSAGE"): case Crc("TU07_MESSAGE_PS3"): case Crc("TU15_MESSAGE"):
         case Crc("TU15_MESSAGE_PS3"): return bind(A::Map,L" to answer a ringing phone.",L"Map");
-        case Crc("TU08_MESSAGE"): case Crc("TU08_MESSAGE_PS3"): case Crc("TU11_MESSAGE"): case Crc("TU11_MESSAGE_PS3"):
-            return L"Open the in-game pause notebook to see your objectives.";
-        case Crc("TU09_MESSAGE"): return bind(A::Reload,L" with the map open to change scale.",L"Reload");
+        case Crc("TU08_MESSAGE"): case Crc("TU08_MESSAGE_PS3"):
+        case Crc("TU11_MESSAGE"): case Crc("TU11_MESSAGE_PS3"): {
+            const bool firstCar=key==Crc("TU11_MESSAGE") || key==Crc("TU11_MESSAGE_PS3");
+            return std::wstring(s.steamVr?L"Press A and X together":L"Press Menu on your left controller")
+                +L" for your objectives on the first notebook page. Press B to resume."
+                +(firstCar?L" Finish the map lesson before driving.":L"");
+        }
+        case Crc("TU09_MESSAGE"): return MapControl(s,A::Reload,L" to cycle map scales. Keep going until the game asks you to put the map away.");
         case Crc("TU10_MESSAGE"): case Crc("TU51_MESSAGE"):
-            return s.gripUse?L"Reach for the object with an empty hand and squeeze its grip."
+            return s.gripUse?L"Face the object, reach toward it with either empty hand and squeeze that grip."
                 :bind(A::Use,L" when you are close to the object.",L"Use");
         case Crc("TU12_MESSAGE"): case Crc("TU12_MESSAGE_WIN32"):
         case Crc("TU12_MESSAGE_XENON"): case Crc("TU12_MESSAGE_PS3"):
             return std::wstring(s.steering?L"Grip the steering controls or use a thumbstick. Both are available while driving. ":L"Steer with the stick. ")
                 +L"Right trigger accelerates. Left trigger brakes or reverses. Press X to exit.";
         case Crc("TU13_MESSAGE"): case Crc("TU13_MESSAGE_PS3"): case Crc("TU37_MESSAGE"):
-            return bind(A::Map,L" to open the map and GPS.",L"Map");
+            return MapControl(s,A::Map,L" to take out your paper map and GPS.");
         case Crc("TU14_MESSAGE"):
-            return L"A local map is available near key locations. "+bind(A::Reload,L" with the map open to change scale.",L"Reload");
+            return L"A local map is available near key locations. "+MapControl(s,A::Reload,L" with the map open to change scale.");
         case Crc("TU16_MESSAGE"):
             if(const auto* use=Button(s,A::Use)) return SwapInstructions(s)+L" With empty hands, look at the gun and press "+use+L" to pick it up.";
             return SwapInstructions(s);
@@ -133,9 +148,11 @@ inline std::wstring NativeText(uint32_t key,const Settings& s) {
         case Crc("TU21_MESSAGE"): return holster(L"your right shoulder");
         case Crc("TU22_MESSAGE"): return holster(L"your right hip");
         case Crc("TU23_MESSAGE"): return holster(L"your left shoulder");
-        case Crc("TU24_MESSAGE"):
-            return s.repair?L"Stand at the front, grip and lift the hood, then work the ratchet on the engine."
-                :bind(A::Use,L" near the engine to repair the vehicle.",L"Use");
+        case Crc("TU24_MESSAGE"): {
+            const std::wstring repair=s.repair?L"Grip and lift the hood, then work the ratchet on the engine."
+                :bind(A::Use,L" near the engine to repair it.",L"Use");
+            return repair+L" The first car unlocks after the map lesson and phone call.";
+        }
         case Crc("TU26_MESSAGE"): return bind(A::Use,L" near the medkit to pick up syrettes.",L"Use");
         case Crc("TU28_MESSAGE"): case Crc("TU28_MESSAGE_WIN32"):
             return std::wstring(s.handbrakeA?L"Click the left stick to change seats. Hold A for the handbrake. "
@@ -159,7 +176,7 @@ inline std::wstring NativeText(uint32_t key,const Settings& s) {
         case Crc("TUTORIAL_CRITICAL_TEXT_2"): return bind(A::Heal,L" to stabilize your health.",L"Heal");
         case Crc("TU39_MESSAGE"): return L"Move the left stick sideways to change the time on the watch. Press A to confirm.";
         case Crc("TU40_MESSAGE"): return bind(A::Use,L" near the blue case on the shelf to save.",L"Use");
-        case Crc("TU41_MESSAGE"): case Crc("TU41_MESSAGE_PS3"): return bind(A::Map,L" again to close the map.",L"Map");
+        case Crc("TU41_MESSAGE"): case Crc("TU41_MESSAGE_PS3"): return MapControl(s,A::Map,L" again to put the paper map away.");
         case Crc("TU44_MESSAGE"): case Crc("TU56_MESSAGE"):
             if(s.physicalGrenades && s.separate) return L"Grip a grenade or Molotov at your left chest with a free hand. Swing and release to throw.";
             if(s.arc && s.bindings[A::Grenade]==gameplay_bindings::Input::LeftTrigger)
@@ -184,13 +201,24 @@ inline std::wstring NativeText(uint32_t key,const Settings& s) {
     }
 }
 
+inline Lesson ReloadFieldNote(Lesson sampled,bool weaponVisible,bool holsterHelpReady,
+                              bool mortarControls,bool manualMortar) {
+    if(!weaponVisible) return Lesson::None;
+    if(mortarControls) return manualMortar?Lesson::Mortar:Lesson::ButtonMortar;
+    if(sampled==Lesson::Mortar || sampled==Lesson::ButtonMortar) return Lesson::None;
+    if(sampled==Lesson::Jam || sampled==Lesson::ButtonJam || holsterHelpReady) return sampled;
+    return Lesson::None;
+}
+
 struct Card { const wchar_t* title=nullptr; std::wstring text; };
 inline Card Instructions(Lesson lesson,const Settings& s) {
     switch(lesson) {
-        case Lesson::Map: return {L"Map and GPS", NativeText(Crc("TU09_MESSAGE"),s)
+        case Lesson::Map: return {L"Map and GPS", MapControl(s,gameplay_bindings::Action::Reload,L" to change map scale.")
             +(s.monocular?L" Grip in front with your right hand and lift to your eye to scout.":L"")
             +(s.mapStatus?L" Your map displays are along its lower edge.":L"")};
         case Lesson::Holsters: return {L"Draw and stow",HolsterInstructions(s)};
+        case Lesson::GripInteract: return {L"Doors and objects",
+            L"Face a door or usable object and move within reach. Squeeze the grip on either empty hand to use it."};
         case Lesson::ButtonReload: return {L"Reload",WithButton(s,gameplay_bindings::Action::Reload,L"Press ",L" to reload this weapon.",L"Reload")};
         case Lesson::ButtonJam: return {L"Clear a jam",WithButton(s,gameplay_bindings::Action::Reload,L"Hold ",L" to clear the jam.",L"Reload")};
         case Lesson::AmmoPouch: return {L"Ammo pouch", L"Reach to your vest with your support hand and grip fresh ammo. Hold its grip and trigger together to move the pouch."};
@@ -210,7 +238,26 @@ inline Card Instructions(Lesson lesson,const Settings& s) {
         case Lesson::Revolver: return {L"MGL-140 reload", L"Open the launcher and grab rounds from your vest. Seat them in the cylinder and close the launcher."};
         case Lesson::Flare: return {L"Flare gun reload", L"Open the breech and insert a fresh flare from your vest. Close the breech."};
         case Lesson::Fuel: return {L"Flamethrower reload", L"Grip a fresh tank from behind your left shoulder and seat it on the weapon."};
-        case Lesson::Mortar: return {L"Mortar", L"Crouch and lower the baseplate while holding right grip. Grip a shell from behind your left shoulder and release it at the tube. Aim with the right stick."};
+        case Lesson::Mortar: {
+            using A=gameplay_bindings::Action;
+            const auto* map=Button(s,A::Map);
+            const auto* reload=Button(s,A::Reload);
+            std::wstring text=L"Crouch and plant with right grip held. Grab a shell behind your left shoulder. ";
+            if(map || reload) {
+                text+=L"Press ";text+=map?map:reload;
+                if(map && reload) {text+=L" or ";text+=reload;}
+                text+=L" to change it. ";
+            } else text+=L"Assign Map or Reload in Button mapping to change shells. ";
+            return {L"Mortar",text+L"Release it at the tube. Aim with the right stick."};
+        }
+        case Lesson::ButtonMortar: {
+            using namespace gameplay_bindings;
+            const auto change=s.bindings[Action::Reload]==Input::LeftTrigger
+                ?std::wstring(L"Assign Reload to another button to switch shells while planted.")
+                :WithButton(s,Action::Reload,L"Press ",L" to load or switch shells.",L"Reload");
+            return {L"Mortar controls",L"Hold the left trigger to plant. "+change
+                +L" Fire with the right trigger. Release the left trigger to pick up the mortar."};
+        }
         case Lesson::Swap: return {L"Swap weapons",SwapInstructions(s)};
         case Lesson::Ied: return {L"IED and remote",
             std::wstring(L"The IED replaces your sidearm at the right hip. ")+(s.iedHandAim?L"Aim with your right hand. ":L"Look toward your target. ")
@@ -233,6 +280,31 @@ inline Card Instructions(Lesson lesson,const Settings& s) {
         default: return {};
     }
 }
+
+// Native menus and campaign notices can disappear a few frames before the
+// next script instruction arrives. Introductions need uninterrupted reading
+// time. Action-specific notes (such as a jam or swap) keep their immediate use.
+struct IntroTiming {
+    static constexpr double QuietMs=2200,ReadableMs=2500;
+    double resumeAt=0,visibleSince=0,lastFrame=-1;
+    Lesson visible=Lesson::None;
+    void Frame(double now,bool interrupted) {
+        // A flat native page can stop submitting the gameplay HUD altogether.
+        if(interrupted || lastFrame<0 || now-lastFrame>500) {
+            resumeAt=now+QuietMs;
+            visible=Lesson::None;
+        }
+        lastFrame=now;
+    }
+    bool Ready(double now) const {return now>=resumeAt;}
+    bool Readable(Lesson lesson,double now) {
+        if(visible!=lesson) {visible=lesson;visibleSince=now;}
+        if(lesson==Lesson::None) return false;
+        if(lesson==Lesson::GripInteract || lesson==Lesson::Map || lesson==Lesson::Holsters)
+            return now-visibleSince>=ReadableMs;
+        return true;
+    }
+};
 
 // IDs are stored in the player's INI. Append new lessons before Count.
 struct Session {
@@ -257,8 +329,8 @@ struct Session {
             active=Lesson::None;
         }
         if(!ready) return Lesson::None;
-        // A fleeting pickup or jam can interrupt a general introduction.
-        for(auto lesson:{Lesson::Jam,Lesson::ButtonJam,Lesson::Swap}) {
+        // Contextual help can interrupt a general introduction while the player can act.
+        for(auto lesson:{Lesson::Jam,Lesson::ButtonJam,Lesson::Swap,Lesson::GripInteract}) {
             if(!offered(lesson)) continue;
             if(active==lesson) return active;
             if(!Seen(lesson)) {active=lesson;until=now+DisplayMs;return active;}

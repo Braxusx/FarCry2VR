@@ -1,7 +1,9 @@
 // game.cpp - see game.h
 #include "game.h"
 #include "assets/install.h"
+#include "assets/assets.h"
 #include "launch_target.h"
+#include "../../mod/src/notebook_persistence.h"
 #include "../../mod/src/common/xr_runtime_probe.h"
 #include "zip.h"
 #include "payload_ids.h"
@@ -84,7 +86,7 @@ std::wstring IniGet(const Game& g, const wchar_t* key, const wchar_t* def) {
     while (!s.empty() && (s.back() == L' ' || s.back() == L'\t')) s.pop_back();
     return s;
 }
-void IniSet(const Game& g, const wchar_t* key, const std::wstring& value) { WritePrivateProfileStringW(L"VR", key, value.c_str(), IniPath(g).c_str()); }
+
 
 // ---------------------------------------------------------------- payload
 // payload files are stored LZMA-compressed (.lzma "alone" format: 5 bytes properties, 8 bytes size, stream);
@@ -133,9 +135,6 @@ DWORD WriteAtomic(const std::wstring& p, const void* data, size_t n) {
     if (error) { DeleteFileW(tmp.c_str()); return error; }
     if (!MoveFileExW(tmp.c_str(), p.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) { DWORD e = GetLastError(); DeleteFileW(tmp.c_str()); return e; }
     return 0;
-}
-static bool SameAsBlob(const std::wstring& p, const Blob& b) {
-    std::string s; return b.data && ReadFileAll(p, s) && s.size() == b.size && memcmp(s.data(), b.data, b.size) == 0;
 }
 static bool CanWrite(const std::wstring& dir, bool& denied) {
     std::wstring p = Join(dir, L".fc2vr-write-probe.tmp");
@@ -254,22 +253,60 @@ std::vector<Game> FindGames() {
 
 // ---------------------------------------------------------------- state
 static const wchar_t* kRecord = L"fc2vr_install.txt";
-static const wchar_t* kBackup = L"dinput8.dll.fc2vr-backup";
+static std::string RecordValue(const std::string& record, const std::string& key) {
+    const std::string prefix = key + "=";
+    for (size_t at = 0; at < record.size();) {
+        const size_t end = record.find_first_of("\r\n", at);
+        if (record.compare(at, prefix.size(), prefix) == 0)
+            return record.substr(at + prefix.size(), end == std::string::npos ? end : end - at - prefix.size());
+        if (end == std::string::npos) break;
+        at = record.find_first_not_of("\r\n", end);
+    }
+    return {};
+}
+// Release installers through 1.1 recorded a version and file names without
+// a digest. These SHA-256 values identify their exact published proxy bytes.
+static bool LegacyProxy(const std::string& digest) {
+    constexpr const char* released[] = {
+        "9ac86129f1b6a4ae25ee3bc3cdb87bdcdd4c56fdddb6a89a47eea2ba85586852", // 1.0.0
+        "f15cd71986caace00f9ca546ea0a057321c4f151afb78446e90dcbf81ae2b220", // 1.0.1
+        "505516963e026c7688517be6b51b008d9f554d043d3917c0c85716e96ac5708e", // 1.0.2
+        "deca50b8a9a19cb4d8f95b23b79e9758539da77e3d65790c16434056ef0e94a6", // 1.0.3
+        "26161345431bf1ecd99823355b3d96e65508b48d41dcc732dd3272e7edcce362", // 1.0.3.1
+        "bf54e1cc8dbfbb6addc89f6afdc79e3a30ae7ac964322d89befae4facc7cf558", // 1.0.4
+        "d154af16bffcbb14e8d6db9e68ace27df8ee48627b6746f31d943329c9cc5a17", // 1.1
+    };
+    return std::find(std::begin(released), std::end(released), digest) != std::end(released);
+}
 State Check(const Game& g) {
     State s;
     if (!g.valid) return s;
-    std::string rec; bool hasRec = ReadFileAll(Join(g.bin, kRecord), rec);
-    if (hasRec) { size_t p = rec.find("version="); if (p != std::string::npos) { size_t e = rec.find_first_of("\r\n", p); s.installedVersion = rec.substr(p + 8, e == std::string::npos ? std::string::npos : e - p - 8); } }
-    bool dll = Exists(Join(g.bin, L"dinput8.dll"));
-    const bool matchesPayload = dll && SameAsBlob(Join(g.bin, L"dinput8.dll"), Payload(IDR_DINPUT8));
-    bool ours = dll && (hasRec || matchesPayload || Exists(Join(g.bin, L"fc2vr.log")));
+    std::string rec, bytes;
+    ReadFileAll(Join(g.bin, kRecord), rec);
+    s.installedVersion = RecordValue(rec, "version");
+    const auto path = Join(g.bin, L"dinput8.dll");
+    const bool dll = Exists(path);
+    const bool readable = dll && ReadFileAll(path, bytes);
+    const auto payload = Payload(IDR_DINPUT8);
+    const bool matchesPayload = readable && payload.data && bytes.size() == payload.size
+        && !memcmp(bytes.data(), payload.data, bytes.size());
+    bool ours = matchesPayload;
+    if (readable && !ours) {
+        try {
+            const auto digest = assets::Sha256(bytes.data(), bytes.size());
+            ours = digest == RecordValue(rec, "proxy-sha256") || LegacyProxy(digest);
+        } catch (const std::exception&) {
+            // An unidentified proxy is preserved as foreign.
+        }
+    }
     s.installed = ours;
-    s.outdated = ours && ((hasRec && !matchesPayload) || !GameAssetsCurrent(g));
+    s.outdated = ours && (!matchesPayload || !GameAssetsCurrent(g));
     // A verified local DLL update can leave an older installer record. Exact
     // payload identity is authoritative; do not prompt to reinstall those bytes.
     if(matchesPayload) s.installedVersion=kModVersion;
-    s.foreignDinput = dll && !ours;
-    s.backupPresent = Exists(Join(g.bin, kBackup));
+    s.unreadableDinput = dll && !readable;
+    s.foreignDinput = readable && !ours;
+    s.backupPresent = Exists(Join(g.bin, ProxyBackup));
     s.iniExists = Exists(IniPath(g));
     s.vrExe = Exists(Join(g.bin, L"FarCry2VR.exe"));
     bool denied = false; if (!CanWrite(g.bin, denied) && denied && !IsElevated()) s.needsElevation = true;
@@ -295,6 +332,12 @@ static std::string ErrText(DWORD e) {
     std::string s = m ? Narrow(m) : "error " + std::to_string(e); LocalFree(m);
     while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == '.')) s.pop_back();
     return s;
+}
+bool SaveIniSettings(const Game& g, const std::vector<std::pair<std::string,std::string>>& edits, std::string& error) {
+    DWORD reason=ERROR_SUCCESS;
+    if(notebook_persistence::Save(IniPath(g).c_str(),edits,reason)) return true;
+    error="Couldn't save fc2vr.ini: "+ErrText(reason);
+    return false;
 }
 // FarCry2VR.exe: FarCry2.exe with the large-address-aware flag (4 GB of address space for the 32-bit game)
 static DWORD MakeVrExe(const Game& g) {
@@ -354,14 +397,15 @@ Report Install(const Game& g) {
     if (g.build == BuildUnknown) Add(r, '!', "This Far Cry 2 version isn't one the mod was made for (Steam or GOG 1.03). It may not work.");
     for (const auto& f : kFiles) if (!Payload(f.id).data) { Add(r, 'x', "The launcher is incomplete (missing " + Narrow(f.rel) + ")."); return r; }
     State s = Check(g);
-    if (!InstallGameAssets(g, r)) return r;
-    if (s.foreignDinput) {
-        DWORD e = MoveFileExW(Join(g.bin, L"dinput8.dll").c_str(), Join(g.bin, kBackup).c_str(), MOVEFILE_WRITE_THROUGH) ? 0 : GetLastError();
-        if (e) { Add(r, 'x', "Couldn't move the existing dinput8.dll aside: " + ErrText(e)); r.accessDenied = e == ERROR_ACCESS_DENIED; return r; }
-        Add(r, '+', "Another mod's dinput8.dll was kept as dinput8.dll.fc2vr-backup (restored on uninstall)");
-    }
+    if (s.unreadableDinput) { Add(r, 'x', "Couldn't read dinput8.dll. Close applications using it and retry."); return r; }
+    const Blob proxy = Payload(IDR_DINPUT8);
+    std::string proxyHash;
+    try { proxyHash = assets::Sha256(proxy.data, proxy.size); }
+    catch (const std::exception& e) { Add(r, 'x', e.what()); return r; }
+    if (!InstallRuntimeAndAssets(g, proxy, s.foreignDinput, r)) return r;
     CreateDirectoryW(Join(g.bin, L"fc2vr_dlss").c_str(), nullptr);
     for (const auto& f : kFiles) {
+        if (f.id == IDR_DINPUT8 || f.id == IDR_OPENXR) continue;
         Blob b = Payload(f.id);
         DWORD e = WriteAtomic(Join(g.bin, f.rel), b.data, b.size);
         if (e) { Add(r, 'x', "Couldn't write " + Narrow(f.rel) + ": " + ErrText(e)); r.accessDenied |= e == ERROR_ACCESS_DENIED; return r; }
@@ -381,6 +425,7 @@ Report Install(const Game& g) {
     if (e) { Add(r, 'x', "Couldn't create FarCry2VR.exe: " + ErrText(e)); return r; }
     Add(r, '+', "FarCry2VR.exe created (the game with 4 GB memory access)");
     std::string rec = std::string("version=") + kModVersion + "\r\nbuild=" + (g.build == BuildSteam ? "steam" : g.build == BuildGog ? "gog" : "unknown") + "\r\n";
+    rec += "proxy-sha256=" + proxyHash + "\r\n";
     for (const auto& f : kFiles) rec += "file=" + Narrow(f.rel) + "\r\n";
     rec += "file=FarCry2VR.exe\r\n";
     e=WriteAtomic(Join(g.bin, kRecord), rec.data(), rec.size());
@@ -391,31 +436,42 @@ Report Install(const Game& g) {
 Report Uninstall(const Game& g, bool deleteIni) {
     Report r;
     Log("uninstall %s (delete ini %d)", Narrow(g.root).c_str(), deleteIni);
+    if (!g.valid) { Add(r, 'x', "Select a Far Cry 2 installation first."); return r; }
     if (GameRunning()) { Add(r, 'x', "Far Cry 2 is running. Close the game first."); return r; }
     InstallLock lock;
-    if (!lock.Acquire(g, r) || !RemoveGameAssets(g, r)) return r;
-    State s = Check(g);
+    if (!lock.Acquire(g, r)) return r;
+    const State s = Check(g);
+    if (s.unreadableDinput) { Add(r, 'x', "Couldn't read dinput8.dll. Close applications using it and retry."); return r; }
+    if (!s.installed && !s.backupPresent && !Exists(Join(g.bin, kRecord)) && !Exists(Join(g.bin, L"fc2vr_assets.txt")) && !Exists(Join(g.bin, SharedRuntimeLedger))) {
+        Add(r, '+', "No Far Cry 2 VR installation was found to remove.");
+        return r;
+    }
+    if (!RemoveRuntimeAndAssets(g, s.installed, r)) return r;
     auto del = [&](const std::wstring& rel) -> bool {
         std::wstring p = Join(g.bin, rel);
         if (!Exists(p)) return true;
         if (DeleteFileW(p.c_str())) return true;
         DWORD e = GetLastError(); Add(r, 'x', "Couldn't remove " + Narrow(rel) + ": " + ErrText(e)); r.accessDenied |= e == ERROR_ACCESS_DENIED; return false;
     };
-    if (s.installed || Exists(Join(g.bin, kRecord))) { if (!del(L"dinput8.dll")) return r; }
-    else if (Exists(Join(g.bin, L"dinput8.dll"))) Add(r, '!', "dinput8.dll belongs to another mod and was left in place");
-    for (const auto& f : kFiles) if (f.id != IDR_DINPUT8 && !del(f.rel)) return r;
+    if (s.foreignDinput) Add(r, '!', "dinput8.dll belongs to another mod and was left in place");
+    for (const auto& f : kFiles) if (f.id != IDR_DINPUT8 && f.id != IDR_OPENXR && !del(f.rel)) return r;
     for (const wchar_t* f : { L"fc2vr_dlss\\dlss_host.log", L"fc2vr_dlss\\dlss_host.prev.log", L"FarCry2VR.exe", L"fc2vr.log", L"fc2vr_prev.log" }) if (!del(f)) return r;
     { WIN32_FIND_DATAW fd; HANDLE h = FindFirstFileW(Join(g.bin, L"fc2vr_hang_*.txt").c_str(), &fd);
       if (h != INVALID_HANDLE_VALUE) { do del(fd.cFileName); while (FindNextFileW(h, &fd)); FindClose(h); } }
     RemoveDirectoryW(Join(g.bin, L"fc2vr_dlss").c_str());   // only if empty
     Add(r, '+', "Mod files removed");
     if (s.backupPresent) {
-        if (MoveFileExW(Join(g.bin, kBackup).c_str(), Join(g.bin, L"dinput8.dll").c_str(), MOVEFILE_REPLACE_EXISTING)) Add(r, '+', "The other mod's dinput8.dll was put back");
-        else Add(r, '!', "Couldn't restore dinput8.dll.fc2vr-backup: " + ErrText(GetLastError()));
+        if (s.foreignDinput)
+            Add(r, '!', "Kept the current dinput8.dll and the earlier dinput8.dll.fc2vr-backup.");
+        else if (MoveFileExW(Join(g.bin, ProxyBackup).c_str(), Join(g.bin, L"dinput8.dll").c_str(), MOVEFILE_WRITE_THROUGH))
+            Add(r, '+', "The other mod's dinput8.dll was put back");
+        else { Add(r, 'x', "Couldn't restore dinput8.dll.fc2vr-backup: " + ErrText(GetLastError())); return r; }
     }
-    if (deleteIni) { if (del(L"fc2vr.ini")) Add(r, '+', "Settings file removed"); }
+    if (deleteIni) { if (!del(L"fc2vr.ini")) return r; Add(r, '+', "Settings file removed"); }
     else if (Exists(IniPath(g))) Add(r, '+', "fc2vr.ini was kept (your settings for a later reinstall)");
-    del(kRecord);
+    // The shared-loader receipt may deliberately mark an identical pre-existing
+    // DLL as unowned. Keep that information until the legacy file list is gone.
+    if (!del(kRecord) || !del(SharedRuntimeLedger)) return r;
     Add(r, '+', "Far Cry 2 VR is uninstalled. Your save games weren't touched.");
     return r;
 }
@@ -595,7 +651,14 @@ bool FixGameProfile(std::string& err) {
     std::wstring path = GameProfilePath(); std::string x, v; size_t b, e;
     if (path.empty() || !ReadAll(path, x) || !RenderTag(x, b, e)) { err = "Couldn't read the game's settings file (GamerProfile.xml)."; return false; }
     if (GameRunning()) { err = "Close Far Cry 2 first: it rewrites its settings when it exits."; return false; }
-    CopyFileW(path.c_str(), (path + L".fc2vr-backup").c_str(), FALSE);
+    const auto backup=path+L".fc2vr-backup";
+    if(!CopyFileW(path.c_str(),backup.c_str(),TRUE)) {
+        const DWORD reason=GetLastError();
+        if((reason!=ERROR_FILE_EXISTS && reason!=ERROR_ALREADY_EXISTS) || !Exists(backup)) {
+            err="Couldn't back up GamerProfile.xml: "+ErrText(reason);
+            return false;
+        }
+    }
     auto set = [&](const char* name, const char* val) {
         size_t vb; if (!RenderTag(x, b, e) || !GetAttr(x, b, e, name, v, &vb)) return;
         x.replace(vb, v.size(), val);

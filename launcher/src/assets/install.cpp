@@ -1,5 +1,6 @@
 #include "install.h"
 #include "assets.h"
+#include "../payload_ids.h"
 #include <windows.h>
 #include <objbase.h>
 #include <algorithm>
@@ -8,6 +9,7 @@
 #include <limits>
 #include <optional>
 #include <sstream>
+#include <string_view>
 #include <system_error>
 
 namespace fc2 {
@@ -15,6 +17,7 @@ namespace {
 namespace fs = std::filesystem;
 constexpr auto Ledger = L"fc2vr_assets.txt";
 constexpr auto Original = L".fc2vr-original";
+constexpr auto OpenXrName = "openxr_loader.dll";
 // No number means the launcher created the file. Zero names the original
 // unnumbered backup used by existing installations.
 using Owners = std::map<std::string, std::optional<unsigned>>;
@@ -31,35 +34,36 @@ bool Present(const fs::path& path) {
     LastError("Check " + path.filename().string());
     return false;
 }
-fs::path Backup(fs::path path, unsigned number) {
-    path += Original;
+fs::path Backup(fs::path path, unsigned number, const wchar_t* suffix = Original) {
+    path += suffix;
     if (number)
         path += L"." + std::to_wstring(number);
     return path;
 }
-unsigned AvailableBackup(const fs::path& target) {
+unsigned AvailableBackup(const fs::path& target, const wchar_t* suffix = Original) {
     unsigned number = 0;
-    while (Present(Backup(target, number))) {
+    while (Present(Backup(target, number, suffix))) {
         if (number == std::numeric_limits<unsigned>::max())
             throw std::runtime_error("No available backup name for " + target.filename().string());
         ++number;
     }
     return number;
 }
-Owners ReadOwners(const fs::path& bin) {
-    if (!Present(bin / Ledger))
+Owners ReadOwners(const fs::path& bin, bool shared = false) {
+    const fs::path ledger = bin / (shared ? SharedRuntimeLedger : Ledger);
+    if (!Present(ledger))
         return {};
-    std::ifstream file(bin / Ledger, std::ios::binary);
+    std::ifstream file(ledger, std::ios::binary);
     std::string line;
     if (!std::getline(file, line) || line != "Far Cry 2 VR assets 1")
-        throw std::runtime_error("Could not read fc2vr_assets.txt.");
+        throw std::runtime_error("Could not read " + ledger.filename().string());
     Owners result;
     while (std::getline(file, line)) {
         auto at = line.find(' ');
         if (at == std::string::npos)
             throw std::runtime_error("Invalid asset ownership record.");
         auto verb = line.substr(0, at), name = line.substr(at + 1);
-        bool known = std::any_of(std::begin(assets::Outputs), std::end(assets::Outputs),
+        bool known = shared ? name == OpenXrName : std::any_of(std::begin(assets::Outputs), std::end(assets::Outputs),
                                  [&](const auto& f) { return name == f.name; });
         std::optional<unsigned> backup;
         if (verb == "restore") {
@@ -78,7 +82,7 @@ Owners ReadOwners(const fs::path& bin) {
             throw std::runtime_error("Invalid asset ownership record.");
     }
     if (!file.eof())
-        throw std::runtime_error("Could not finish reading fc2vr_assets.txt.");
+        throw std::runtime_error("Could not finish reading " + ledger.filename().string());
     return result;
 }
 void Write(const fs::path& path, const void* bytes, size_t size) {
@@ -86,7 +90,7 @@ void Write(const fs::path& path, const void* bytes, size_t size) {
     if (error)
         throw std::system_error(error, std::system_category(), "Write " + path.filename().string());
 }
-void SaveOwners(const fs::path& bin, const Owners& owners) {
+std::string OwnershipRecord(const Owners& owners) {
     std::string text = "Far Cry 2 VR assets 1\n";
     for (const auto& [name, backup] : owners) {
         std::string verb = backup ? "restore" : "created";
@@ -94,6 +98,10 @@ void SaveOwners(const fs::path& bin, const Owners& owners) {
             verb += "." + std::to_string(*backup);
         text += verb + " " + name + "\n";
     }
+    return text;
+}
+void SaveOwners(const fs::path& bin, const Owners& owners) {
+    const auto text = OwnershipRecord(owners);
     Write(bin / Ledger, text.data(), text.size());
 }
 class TemporaryFiles {
@@ -126,29 +134,120 @@ struct Change {
     fs::path target, ready, previous, original;
     bool promoted = false;
 };
-void Promote(const fs::path& bin, const Owners& owners, const Owners& originalOwners,
-             const std::vector<const assets::AssetFile*>& missing, const assets::Files& files) {
-    TemporaryFiles temporary;
-    std::vector<Change> plan;
-    for (const auto* file : missing) {
-        auto target = bin / file->name;
-        Change change{target, temporary.New(bin), {}, {}};
-        const auto& data = files.at(file->name);
-        Write(change.ready, data.data(), data.size());
-        if (Present(target)) {
-            change.previous = temporary.New(bin);
-            if (!CopyFileW(target.c_str(), change.previous.c_str(), FALSE))
-                LastError("Stage original game asset");
-            if (auto number = owners.at(file->name)) {
-                auto backup = Backup(target, *number);
-                if (!Present(backup))
-                    change.original = backup;
+bool KnownPreviousAsset(const fs::path& target, const assets::AssetFile& file) {
+    static const assets::AssetFile mortarV1{"fc2vr_native_mortar_pose.bin", 1624,
+        "7e9ad9b3a29dca3b8c2533ff6b48b54788deb06beceb066a59b31d1d2af256e7",
+        "94b117b49b267e50f4886dd76a24ec2d626a9777febabc142b38d5135d5add67"};
+    return assets::Matches(target, file)
+        || (std::string_view(file.name) == mortarV1.name && assets::Matches(target, mortarV1));
+}
+fs::path ModifiedBackup(const fs::path& target) {
+    constexpr auto suffix = L".fc2vr-modified";
+    return Backup(target, AvailableBackup(target, suffix), suffix);
+}
+void CheckAccess(const fs::path& path, DWORD access) {
+    HANDLE handle = CreateFileW(path.c_str(), access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) LastError("Access " + path.filename().string());
+    CloseHandle(handle);
+}
+struct SharedLoader {
+    Blob payload;
+    Owners owners;
+    bool hadLedger = false, present = false, current = false, known = false;
+};
+SharedLoader InspectLoader(const fs::path& bin) {
+    SharedLoader loader;
+    loader.payload = Payload(IDR_OPENXR);
+    if (!loader.payload.data) throw std::runtime_error("The launcher has no OpenXR loader.");
+    loader.hadLedger = Present(bin / SharedRuntimeLedger);
+    loader.owners = ReadOwners(bin, true);
+    const auto target = bin / OpenXrName;
+    loader.present = Present(target);
+    if (loader.present) {
+        CheckAccess(target, GENERIC_READ);
+        const auto digest = assets::Sha256(loader.payload.data, loader.payload.size);
+        loader.current = assets::Matches(target, {OpenXrName, loader.payload.size, digest.c_str(), digest.c_str()});
+        // 1.0.4 and 1.1 shipped these exact bytes. Their install receipts named
+        // the dependency without recording a backup or the installed digest.
+        static const assets::AssetFile released{OpenXrName, 1896448,
+            "9d8ab7b42154e225f36393e0ad634120f75089b307f57bc35d14e37145c599bf", ""};
+        loader.known = loader.current || assets::Matches(target, released, false);
+    }
+    if (!loader.hadLedger && (!loader.present || loader.known)) {
+        std::ifstream old(bin / "fc2vr_install.txt");
+        for (std::string line; std::getline(old, line);) {
+            if (line == "file=openxr_loader.dll") {
+                loader.owners.emplace(OpenXrName, std::nullopt);
+                break;
             }
         }
+    }
+    return loader;
+}
+void Promote(const fs::path& bin, const Blob& proxy, bool foreignProxy, const Owners& owners,
+             const Owners& originalOwners, const std::vector<const assets::AssetFile*>& missing,
+             const assets::Files& files, Report& report) {
+    TemporaryFiles temporary;
+    std::vector<Change> plan;
+    auto stage = [&](const fs::path& target, const void* data, size_t size, fs::path backup) {
+        Change change{target, temporary.New(bin), {}, std::move(backup)};
+        Write(change.ready, data, size);
+        if (Present(target)) {
+            CheckAccess(target, DELETE);
+            change.previous = temporary.New(bin);
+            if (!CopyFileW(target.c_str(), change.previous.c_str(), FALSE))
+                LastError("Stage original " + target.filename().string());
+        }
         plan.push_back(std::move(change));
+    };
+    auto loader = InspectLoader(bin);
+    auto shared = loader.owners;
+    const auto loaderPath = bin / OpenXrName;
+    fs::path loaderBackup;
+    if (!loader.current) {
+        if (!loader.present) {
+            shared.try_emplace(OpenXrName, std::nullopt);
+        } else {
+            auto owned = shared.find(OpenXrName);
+            if (owned == shared.end() || (!loader.known && !owned->second))
+                shared[OpenXrName] = AvailableBackup(loaderPath);
+            const auto original = shared.at(OpenXrName);
+            if (original && !Present(Backup(loaderPath, *original)))
+                loaderBackup = Backup(loaderPath, *original);
+            else if (!loader.known)
+                loaderBackup = ModifiedBackup(loaderPath);
+        }
+    }
+    // A separate receipt lets older launchers continue to read the asset ledger.
+    // An empty shared receipt explicitly identifies a pre-existing identical loader.
+    if (!loader.hadLedger || shared != loader.owners) {
+        const auto record = OwnershipRecord(shared);
+        stage(bin / SharedRuntimeLedger, record.data(), record.size(), {});
+    }
+    // If Windows stops the installer between replacements, the new DLL can
+    // still use the prior pose format. The old DLL cannot use the new one.
+    const fs::path dll = bin / "dinput8.dll";
+    fs::path proxyBackup;
+    if (foreignProxy)
+        proxyBackup = Present(bin / ProxyBackup) ? ModifiedBackup(dll) : bin / ProxyBackup;
+    stage(dll, proxy.data, proxy.size, proxyBackup);
+    if (!loader.current) stage(loaderPath, loader.payload.data, loader.payload.size, loaderBackup);
+    for (const auto* file : missing) {
+        const auto target = bin / file->name;
+        fs::path backup;
+        if (Present(target)) {
+            if (auto number = owners.at(file->name); number && !Present(Backup(target, *number)))
+                backup = Backup(target, *number);
+            else if (originalOwners.count(file->name) && !KnownPreviousAsset(target, *file))
+                backup = ModifiedBackup(target);
+        }
+        const auto& bytes = files.at(file->name);
+        stage(target, bytes.data(), bytes.size(), backup);
     }
     // Staging and archive verification finish before the first replacement.
     // The durable ledger lets Repair or Uninstall recover after process exit.
+    const bool hadLedger = Present(bin / Ledger);
     if (owners != originalOwners)
         SaveOwners(bin, owners);
     try {
@@ -179,8 +278,16 @@ void Promote(const fs::path& bin, const Owners& owners, const Owners& originalOw
         }
         if (!recovered)
             throw std::runtime_error("Windows could not restore every file. Close the game and run Repair.");
+        if (owners != originalOwners) {
+            if (hadLedger) SaveOwners(bin, originalOwners);
+            else if (!DeleteFileW((bin / Ledger).c_str())) LastError("Restore asset ownership");
+        }
         throw;
     }
+    for (const auto& change : plan)
+        if (!change.original.empty())
+            report.lines.push_back("+ Preserved " + change.target.filename().string()
+                                   + " as " + change.original.filename().string());
 }
 void Fail(Report& report, const std::exception& e) {
     report.ok = false;
@@ -192,6 +299,7 @@ void Fail(Report& report, const std::exception& e) {
 } // namespace
 bool GameAssetsCurrent(const Game& game) {
     try {
+        if (!InspectLoader(game.bin).current) return false;
         for (const auto& f : assets::Outputs)
             if (!assets::Matches(fs::path(game.bin) / f.name, f))
                 return false;
@@ -200,7 +308,7 @@ bool GameAssetsCurrent(const Game& game) {
         return false;
     }
 }
-bool InstallGameAssets(const Game& game, Report& report) {
+bool InstallRuntimeAndAssets(const Game& game, const Blob& proxy, bool foreignProxy, Report& report) {
     try {
         fs::path bin = game.bin;
         auto owners = ReadOwners(bin), originalOwners = owners;
@@ -212,56 +320,68 @@ bool InstallGameAssets(const Game& game, Report& report) {
             bool present = Present(path);
             if (!owners.count(f.name))
                 owners.emplace(f.name, present ? std::optional<unsigned>{AvailableBackup(path)} : std::nullopt);
-            if (present) {
-                HANDLE handle =
-                    CreateFileW(path.c_str(), DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                                nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-                if (handle == INVALID_HANDLE_VALUE)
-                    LastError("Update " + std::string(f.name));
-                CloseHandle(handle);
-            }
             missing.push_back(&f);
         }
-        if (missing.empty())
-            return true;
         // Decode and verify the entire set before changing any installed file.
-        auto files = assets::Generate(game.root);
-        Promote(bin, owners, originalOwners, missing, files);
-        report.lines.push_back("+ VR poses, props and sounds are ready");
+        auto files = missing.empty() ? assets::Files{} : assets::Generate(game.root);
+        Promote(bin, proxy, foreignProxy, owners, originalOwners, missing, files, report);
+        if (!missing.empty()) report.lines.push_back("+ VR poses, props and sounds are ready");
         return true;
     } catch (const std::exception& e) {
         Fail(report, e);
         return false;
     }
 }
-bool RemoveGameAssets(const Game& game, Report& report) {
+bool RemoveRuntimeAndAssets(const Game& game, bool removeProxy, Report& report) {
     try {
-        fs::path bin = game.bin;
+        const fs::path bin = game.bin;
         const auto owners = ReadOwners(bin);
+        struct Removal { fs::path target, backup; };
+        std::vector<Removal> plan;
+        auto queue = [&](fs::path target, fs::path backup = {}) {
+            if (Present(target)) CheckAccess(target, DELETE);
+            if (!backup.empty()) CheckAccess(backup, DELETE);
+            plan.push_back({std::move(target), std::move(backup)});
+        };
+        if (removeProxy) queue(bin / "dinput8.dll");
+        const auto loader = InspectLoader(bin);
+        if (auto owner = loader.owners.find(OpenXrName); owner != loader.owners.end()) {
+            const auto target = bin / OpenXrName;
+            const auto original = owner->second ? Backup(target, *owner->second) : fs::path{};
+            if (loader.present && !loader.known)
+                report.lines.push_back("! Kept your replacement openxr_loader.dll and any saved original.");
+            else if (owner->second && Present(original)) queue(target, original);
+            else if (!owner->second && loader.present) queue(target);
+        }
         for (const auto& f : assets::Outputs) {
             auto it = owners.find(f.name);
-            if (it == owners.end())
-                continue;
-            auto target = bin / f.name;
-            auto backup = it->second ? Backup(target, *it->second) : fs::path{};
-            bool present = Present(target);
-            if (it->second && !Present(backup))
-                continue;
-            if (present && !assets::Matches(target, f)) {
-                report.lines.push_back(
-                    std::string("! Kept your modified ") + f.name +
-                    (it->second ? " and its backup " + backup.filename().string() : ""));
-                continue;
+            if (it == owners.end()) continue;
+            const auto target = bin / f.name;
+            const auto backup = it->second ? Backup(target, *it->second) : fs::path{};
+            const bool present = Present(target);
+            if (it->second && !Present(backup)) continue;
+            if (present) {
+                CheckAccess(target, GENERIC_READ);
+                if (!KnownPreviousAsset(target, f)) {
+                    report.lines.push_back(std::string("! Kept your modified ") + f.name +
+                        (it->second ? " and its backup " + backup.filename().string() : ""));
+                    continue;
+                }
             }
-            if (it->second) {
-                if (!MoveFileExW(backup.c_str(), target.c_str(),
-                                 MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-                    LastError("Restore " + std::string(f.name));
-            } else if (present && !DeleteFileW(target.c_str()))
-                LastError("Remove " + std::string(f.name));
+            if (present || it->second) queue(target, backup);
         }
-        if (Present(bin / Ledger) && !DeleteFileW((bin / Ledger).c_str()))
-            LastError("Remove fc2vr_assets.txt");
+        if (Present(bin / Ledger)) queue(bin / Ledger);
+        // Check every owned file first. Remove the runtime before its poses and
+        // keep the ownership record until all recoverable originals are back.
+        for (const auto& item : plan) {
+            if (!item.backup.empty()) {
+                if (!MoveFileExW(item.backup.c_str(), item.target.c_str(),
+                                 MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+                    LastError("Restore " + item.target.filename().string());
+            } else if (!DeleteFileW(item.target.c_str())) {
+                LastError("Remove " + item.target.filename().string());
+            }
+        }
         return true;
     } catch (const std::exception& e) {
         Fail(report, e);

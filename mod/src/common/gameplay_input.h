@@ -7,6 +7,11 @@ constexpr uint32_t Bit(Input input) { return uint32_t(1) << unsigned(input); }
 inline bool Down(uint32_t mask,Input input) {
     return input!=Input::Off && ValidInput(input) && (mask&Bit(input))!=0;
 }
+inline bool PitchDirection(Input input) { return input==Input::RightStickUp || input==Input::RightStickDown; }
+inline uint32_t MortarPitchClaim(uint32_t previous,uint32_t down,Input mapSelection,Input reloadSelection) {
+    const auto selected=(PitchDirection(mapSelection)?Bit(mapSelection):0)|(PitchDirection(reloadSelection)?Bit(reloadSelection):0);
+    return (previous|selected)&down&(Bit(Input::RightStickUp)|Bit(Input::RightStickDown));
+}
 inline bool Assigned(const Bindings& bindings,Input input) {
     if(input==Input::Off || !ValidInput(input)) return false;
     for(Input assigned:bindings.values) if(assigned==input) return true;

@@ -21,7 +21,7 @@ struct Source {
     uintptr_t skeleton=0,graphics=0;
     uint64_t body=0;
     int hand[2]={-1,-1};
-    bool repairPinned=false;
+    bool rightWristPinned=false;
 };
 struct Pose { Source source{}; Bone* workerBones=nullptr; unsigned count=0; Matrix models[MaxBones]{}; int8_t side[MaxBones]{}; };
 struct Skin { Source source{}; const Matrix* output=nullptr; unsigned count=0; Matrix raw[MaxSkin]{}; int8_t side[MaxSkin]{}; };
@@ -105,7 +105,7 @@ static bool ModeAllowed(const Frame& f) {
 static bool Equivalent(const Source& a,const Source& b,int attachmentSide=-1) {
     if(a.frame.weapon!=b.frame.weapon || a.frame.boatDriver!=b.frame.boatDriver
         || a.frame.roomEpoch!=b.frame.roomEpoch || !Near(a.root,b.root)
-        || a.repairPinned!=b.repairPinned
+        || a.rightWristPinned!=b.rightWristPinned
         || a.frame.map!=b.frame.map || a.frame.phone!=b.frame.phone || a.frame.twoHand!=b.frame.twoHand || a.support.mode!=b.support.mode
         || a.support.chargingBlend!=b.support.chargingBlend || a.support.chargingTrigger!=b.support.chargingTrigger
         || a.frame.runtimePalm[0]!=b.frame.runtimePalm[0] || a.frame.runtimePalm[1]!=b.frame.runtimePalm[1]) return false;
@@ -200,7 +200,7 @@ static bool Deltas(const Source& s,Matrix out[3],Matrix* worldDelta=nullptr,int 
         const unsigned bit=1u<<side;
         if(!(required&bit) || (entry.computed&bit)) continue;
         entry.computed|=bit;
-        if(side==1 && s.repairPinned) {
+        if(side==1 && s.rightWristPinned) {
             entry.delta[side]=entry.world[side]=Identity();
             entry.valid|=bit;
             continue;
@@ -609,7 +609,7 @@ bool PresentationMapWorld(uint8_t* graphics,float world[16]) {
     memcpy(world,corrected.data(),64);return true;
 }
 
-static void RememberPresentation(uint8_t* skel,uint8_t* gfx,Bone* bones,int n,const M4& root,const float* origin,const Frame& frame,uint64_t bodySequence,const fc2vr::presentation::SupportHold& support,const unjam_contact::Applied& contact,bool repairPinned,const fc2vr::tracking::Vec3 (&bendHints)[2]) {
+static void RememberPresentation(uint8_t* skel,uint8_t* gfx,Bone* bones,int n,const M4& root,const float* origin,const Frame& frame,uint64_t bodySequence,const fc2vr::presentation::SupportHold& support,const unjam_contact::Applied& contact,bool rightWristPinned,const fc2vr::tracking::Vec3 (&bendHints)[2]) {
     using namespace late;
     const bool boat=BoatFreeLeft(frame);
     if(!installed || n<=0 || n>int(MaxBones) || !frame.valid || !frame.handValid || !frame.leftValid || !frame.headValid
@@ -618,7 +618,7 @@ static void RememberPresentation(uint8_t* skel,uint8_t* gfx,Bone* bones,int n,co
     Lock();auto& p=poses[poseNext++%History];p=Pose{};
     p.source.frame=frame;p.source.skeleton=(uintptr_t)skel;p.source.graphics=(uintptr_t)gfx;p.source.body=bodySequence;
     p.source.hand[0]=g_slot[20];p.source.hand[1]=g_slot[12];p.source.support=support;
-    p.source.contact=contact;p.source.repairPinned=repairPinned;
+    p.source.contact=contact;p.source.rightWristPinned=rightWristPinned;
     p.source.root=Read(root.m);
     p.source.frame.game.P=fc2vr::tracking::Subtract(frame.game.P,Read3(root.m[3]));
     for(unsigned k=0;k<3;++k) p.source.root[12+k]+=origin[k];

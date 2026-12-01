@@ -5,6 +5,20 @@
 
 namespace notebook::capture {
 
+// Dunia orders its submitted Magma pages by layer. An unrelated modal owns
+// input while it is on top of an otherwise visible menu.
+template<class Reader>
+uint32_t TopMagmaPage(uint32_t engineSlot, Reader read) {
+    uint32_t engine = 0, rows[2]{};
+    if (!engineSlot || !read(engineSlot,&engine,sizeof engine) || !engine || engine>UINT32_MAX-0x10
+        || !read(engine+8,rows,sizeof rows)) return 0;
+    const auto first=rows[0], end=rows[1];
+    // Each row contains a native page pointer and its layer/input flags.
+    if (!first || end<=first || (end-first)%8 || (end-first)/8>64) return 0;
+    uint32_t page=0;
+    return read(end-8,&page,sizeof page) ? page : 0;
+}
+
 // Read-only GOG CGameMenu/CMenuPage observation. Input action maps are not a
 // visibility signal: the title notebook uses the loading action map. Register
 // only menus observed by OptionsSetup, and remove them BEFORE native cleanup.

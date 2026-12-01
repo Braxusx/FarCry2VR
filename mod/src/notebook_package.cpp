@@ -25,7 +25,6 @@ constexpr uint32_t kTimeStamp = 0x49FB4BF6;
 // Do not run these through gameaddr::Xlate a second time.
 constexpr uint32_t kFileNameCtor = 0x005DAF20;
 constexpr uint32_t kFileNameSetIdentifier = 0x005DB3C0;
-constexpr uint32_t kEngineSingleton = 0x00F32878;
 constexpr uint32_t kReaderOpen = 0x0060F890;
 constexpr uint32_t kReaderGetFileSize = 0x0060F800;
 constexpr uint32_t kDisplayConfig = 0x0031FB50;
