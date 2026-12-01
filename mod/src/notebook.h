@@ -36,6 +36,7 @@ bool MenuOwnsInput();
 bool MissionPromptOwnsInput();
 // The retail dealer uses the pause action map and has two distinct button layouts.
 fc2vr::dealer::Page DealerPage();
+void UpdateDealerAdvert(bool menu);
 // Render-side visibility also records transitions for capture diagnostics.
 bool MenuVisibleForCapture();
 

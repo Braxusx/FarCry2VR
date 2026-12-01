@@ -2,6 +2,7 @@
 // The launcher's design follows the Dishonored VR launcher (GingasVR, zlib licence); this is a separate
 // implementation for Far Cry 2 with its own theme (theme.cpp).
 #include "game.h"
+#include "updates.h"
 #include "launch_target.h"
 #include "../../mod/src/common/xr_runtime_probe.h"
 #include "theme.h"
@@ -15,10 +16,9 @@
 #include <shobjidl.h>
 #include <d3d11.h>
 #include <thread>
+#include <future>
 #include <cmath>
 #include <cstdio>
-#include <atomic>
-#include <mutex>
 #include <string>
 #include <vector>
 
@@ -50,12 +50,15 @@ static bool CreateDevice(HWND hwnd) {
 
 // ---------------------------------------------------------------- app state
 enum Page { PageOverview, PageSettings, PageOptional, PageBindings, PageCheats, PageHelp };
+struct ReleaseCheck { updates::Release release; std::string error; };
 struct App {
     Page page = PageOverview;
     std::vector<Game> games; int gameIdx = -1;
     Game game; State state; bool running = false;
     // worker (install / uninstall)
-    std::atomic<bool> busy{ false }; std::string busyText; std::mutex mx; bool haveReport = false; Report report; Report pending; bool pendingReady = false;
+    bool busy = false, haveReport = false; std::string busyText; Report report;
+    std::future<Report> operation;
+    ReleaseCheck github; std::future<ReleaseCheck> lookup;
     bool confirmUninstall = false, deleteIni = false;
     std::string notice; ImU32 noticeCol = 0;
     LaunchOptions launch;
@@ -218,23 +221,55 @@ static void RuntimeSection() {
     if (theme::Button("Check again")) ScanRuntimes();
 }
 
-static void StartOp(const char* op, bool deleteIni) {
+static void CheckForUpdate() {
+    if (g_app.lookup.valid()) return;
+    // The task owns its result and never accesses the window, including after close.
+    std::packaged_task<ReleaseCheck()> task([] {
+        ReleaseCheck result;
+        updates::CheckLatest(result.release, result.error);
+        return result;
+    });
+    g_app.lookup = task.get_future();
+    std::thread(std::move(task)).detach();
+}
+static void StartOp(const char* op, bool deleteIni, std::string version = {}) {
     if (g_app.busy) return;
-    g_app.busy = true; g_app.busyText = !strcmp(op, "install") ? "Installing Far Cry 2 VR..." : "Removing Far Cry 2 VR...";
+    g_app.busy = true;
+    g_app.busyText = version.empty() ? "Removing Far Cry 2 VR..." : version == kModVersion ?
+        "Installing Far Cry 2 VR " + version + "..." : "Preparing and installing Far Cry 2 VR " + version + "...";
     g_app.haveReport = false; g_app.notice.clear();
     Game g = g_app.game; std::string o = op;
-    std::thread([g, o, deleteIni] {
+    g_app.operation = std::async(std::launch::async, [g, o, deleteIni, version, latest = g_app.github.release] {
         CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-        Report r = RunOperation(g, o.c_str(), deleteIni);
-        { std::lock_guard<std::mutex> l(g_app.mx); g_app.pending = r; g_app.pendingReady = true; }
-        g_app.busy = false;
+        const auto name = L"Local\\FarCry2VR.Install." + target::ProfileId(g.root);
+        HANDLE gate = CreateMutexW(nullptr, FALSE, name.c_str());
+        const DWORD acquired = gate ? WaitForSingleObject(gate, 0) : WAIT_FAILED;
+        Report r{false, false, {"x Another installer may be changing this game folder. Try again."}};
+        if (acquired == WAIT_OBJECT_0 || acquired == WAIT_ABANDONED) {
+            try {
+                r = version.empty() ? RunOperation(g, o.c_str(), deleteIni) : updates::InstallVersion(g, version, latest);
+            } catch (const std::exception& e) { r = {false, false, {std::string("x Installation failed: ") + e.what()}}; }
+            ReleaseMutex(gate);
+        }
+        if (gate) CloseHandle(gate);
         CoUninitialize();
-    }).detach();
+        return r;
+    });
 }
-static void PollWorker() {
-    std::lock_guard<std::mutex> l(g_app.mx);
-    if (!g_app.pendingReady) return;
-    g_app.pendingReady = false; g_app.report = g_app.pending; g_app.haveReport = true; g_set.loaded = false;
+static void PollWorker(HWND hwnd) {
+    const auto poll = std::chrono::seconds(0);
+    if (g_app.lookup.valid() && g_app.lookup.wait_for(poll) == std::future_status::ready) {
+        try { g_app.github = g_app.lookup.get(); }
+        catch (const std::exception&) { g_app.github = {{}, "Couldn't complete the GitHub check."}; }
+        g_framesPending = 3;
+    }
+    if (!g_app.operation.valid() || g_app.operation.wait_for(poll) != std::future_status::ready) return;
+    g_app.report = g_app.operation.get(); g_app.haveReport = true; g_app.busy = false; g_set.loaded = false;
+    if (g_app.report.reopenLauncher) {
+        const auto folder = g_targetPinned ? g_targetGame.root : std::wstring{};
+        if (updates::OpenUpdatedLauncher(folder, SW_SHOWNORMAL, hwnd)) { PostQuitMessage(0); return; }
+        g_app.report.lines.push_back("! The mod was updated. To reopen the new launcher, click Update again. If Windows blocked it, check Windows Security > Protection history.");
+    }
     Refresh(); g_framesPending = 3;
 }
 
@@ -275,6 +310,13 @@ static void DesktopShortcut() {
     const DWORD length=GetModuleFileNameW(nullptr,self,MAX_PATH);
     bool saved=false;
     if(length && length<MAX_PATH && SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Desktop,0,nullptr,&desktop))) {
+        std::wstring executable;
+        if (!SaveShortcutLauncher(self, executable)) {
+            CoTaskMemFree(desktop);
+            g_app.notice = "Couldn't save the shortcut's launcher. Check disk space and Windows Security > Protection history.";
+            g_app.noticeCol = theme::Bad();
+            return;
+        }
         const auto& game=g_app.game;
         const auto args=target::ShortcutArguments(game.root);
         const wchar_t* edition=game.store==StoreSteam?L"Steam":game.store==StoreGog?L"GOG":L"Selected game";
@@ -290,10 +332,9 @@ static void DesktopShortcut() {
         IShellLinkW* link=nullptr;
         if(!linkPath.empty() && SUCCEEDED(CoCreateInstance(CLSID_ShellLink,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&link)))) {
             IPersistFile* file=nullptr;
-            const std::wstring executable=self;
             const auto dir=executable.substr(0,executable.find_last_of(L"\\/"));
-            saved=SUCCEEDED(link->SetPath(self)) && SUCCEEDED(link->SetArguments(args.c_str()))
-                && SUCCEEDED(link->SetIconLocation(self,0)) && SUCCEEDED(link->SetDescription(L"Far Cry 2 VR launcher"))
+            saved=SUCCEEDED(link->SetPath(executable.c_str())) && SUCCEEDED(link->SetArguments(args.c_str()))
+                && SUCCEEDED(link->SetIconLocation(executable.c_str(),0)) && SUCCEEDED(link->SetDescription(L"Far Cry 2 VR launcher"))
                 && SUCCEEDED(link->SetWorkingDirectory(dir.c_str())) && SUCCEEDED(link->QueryInterface(IID_PPV_ARGS(&file)))
                 && SUCCEEDED(file->Save(linkPath.c_str(),TRUE));
             if(file) file->Release();
@@ -342,9 +383,7 @@ static void PageOverviewDraw(HWND hwnd) {
         const bool hasInstall = s.installed || !s.installedVersion.empty() || (s.backupPresent && !s.foreignDinput);
         if (s.installed) {
             std::string t = "Installed" + (s.installedVersion.empty() ? std::string() : " (version " + s.installedVersion + ")") + ".";
-            if (!s.installedVersion.empty() && s.installedVersion != kModVersion) t += std::string(" This launcher has version ") + kModVersion + ": Reinstall to update.";
-            else if (s.outdated) t += " The installed mod files differ from the ones in this launcher; Reinstall / update installs this launcher's copy (your settings are kept).";
-            StatusLine((s.installedVersion.empty() || s.installedVersion == kModVersion) && !s.outdated ? '+' : '!', t.c_str());
+            StatusLine('+', t.c_str());
             if (!s.vrExe) StatusLine('!', "FarCry2VR.exe is missing: Reinstall to recreate it.");
         } else if (!s.unreadableDinput) {
             StatusLine('!', hasInstall ? "The VR installation is incomplete. Reinstall to repair it or choose Uninstall." : "Not installed.");
@@ -357,10 +396,28 @@ static void PageOverviewDraw(HWND hwnd) {
         if (g_app.running) StatusLine('!', "Far Cry 2 is running. Close it to install or remove the mod.");
         ImGui::Dummy(ImVec2(1, 4));
         bool can = !g_app.busy && !g_app.running && !s.unreadableDinput;
-        if (theme::Button(hasInstall ? "Reinstall / update" : "Install VR mod", !hasInstall, can)) { g_app.confirmUninstall = false; StartOp("install", false); }
+        const auto available = updates::Available(s.installedVersion, kModVersion, g_app.github.release);
+        const std::string current = s.installedVersion.empty() ? kModVersion : s.installedVersion;
+        if (theme::Button(hasInstall ? "Reinstall" : "Install VR mod", !hasInstall && available.empty(), can)) {
+            g_app.confirmUninstall = false; StartOp("install", false, current);
+        }
+        ImGui::SameLine();
+        const std::string updateLabel = available.empty() ? "Update" : "Update to " + available;
+        if (theme::Button(updateLabel.c_str(), !available.empty(), can && !available.empty())) {
+            g_app.confirmUninstall = false; StartOp("install", false, available);
+        }
         if (hasInstall) {
             ImGui::SameLine();
             if (theme::Button("Uninstall", false, can)) g_app.confirmUninstall = !g_app.confirmUninstall;
+        }
+        if (g_app.lookup.valid()) theme::Wrapped("Checking GitHub for updates...", theme::Faded());
+        else {
+            if (!g_app.github.error.empty()) theme::Wrapped(g_app.github.error.c_str(), theme::Faded());
+            else if (!g_app.github.release.version.empty()) {
+                const auto label = "Latest GitHub release " + g_app.github.release.version;
+                theme::Wrapped(label.c_str(), theme::Faded());
+            }
+            if (ImGui::SmallButton("Check for updates")) CheckForUpdate();
         }
         if (g_app.confirmUninstall && hasInstall) {
             ImGui::Dummy(ImVec2(1, 2));
@@ -493,7 +550,7 @@ static void PageCheatsDraw() {
     LaunchOptions& o = g_app.launch; bool c = false;
     c |= theme::Checkbox("God Mode", &o.godMode, "You can't be killed.");
     c |= theme::Checkbox("Unlimited Ammo", &o.unlimitedAmmo, "Magazines never run out.");
-    c |= theme::Checkbox("No Gun Jam", &o.noJam, "Weapons never wear out, so they never jam or break.");
+    c |= theme::Checkbox("No Gun Jam", &o.noJam, "Prevents jams even on worn pickups and stops further weapon wear.");
     c |= theme::Checkbox("Unlock All Weapons", &o.allWeapons, "Every weapon is available at the gun shops (depending on which part of the map you're in).");
     theme::Section("Startup");
     c |= theme::Checkbox("Skip intro movies", &o.skipIntro, "Go straight to the main menu.");
@@ -597,6 +654,7 @@ static void DrawUI(HWND hwnd) {
 static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (ImGui_ImplWin32_WndProcHandler(hwnd, msg, wp, lp)) { g_framesPending = 3; return 1; }
     switch (msg) {
+    case WM_CLOSE: if (g_app.busy) return 0; break;
     case WM_SIZE: if (wp != SIZE_MINIMIZED) { g_resizeW = LOWORD(lp); g_resizeH = HIWORD(lp); } g_framesPending = 3; return 0;
     case WM_GETMINMAXINFO: { MINMAXINFO* m = (MINMAXINFO*)lp; m->ptMinTrackSize = { (LONG)(820 * g_scale), (LONG)(600 * g_scale) }; return 0; }
     case WM_DPICHANGED: { g_scale = HIWORD(wp) / 96.0f; g_fontsDirty = true; RECT* r = (RECT*)lp; SetWindowPos(hwnd, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE); return 0; }
@@ -623,12 +681,16 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     }
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    const auto launchFolder = g_targetPinned ? g_targetGame.root : std::wstring{};
+    if (updates::OpenUpdatedLauncher(launchFolder, show)) { CoUninitialize(); return 0; }
     if(g_targetPinned && !UseGameProfile(g_targetGame)) {
         MessageBoxW(nullptr,L"Couldn't prepare this game's launcher preferences.",L"Far Cry 2 VR",MB_ICONERROR);CoUninitialize();return 2;
     }
     Log("launcher %s started", kModVersion);
-    const std::wstring title=g_targetPinned ? std::wstring(L"Far Cry 2 VR - ")+(g_targetGame.build==BuildSteam?L"Steam":g_targetGame.build==BuildGog?L"GOG":L"Selected game") : L"Far Cry 2 VR";
-    const std::wstring mutex=std::wstring(L"Local\\FarCry2VR.Launcher")+(g_targetPinned?L"."+target::ProfileId(g_targetGame.root):L"");
+    const auto version = Widen(kModVersion);
+    std::wstring title=L"Far Cry 2 VR " + version;
+    if (g_targetPinned) title += g_targetGame.build==BuildSteam ? L" - Steam" : g_targetGame.build==BuildGog ? L" - GOG" : L" - Selected game";
+    const auto mutex=L"Local\\FarCry2VR.Launcher." + version + (g_targetPinned ? L"." + target::ProfileId(g_targetGame.root) : L"");
     HANDLE single = CreateMutexW(nullptr, TRUE, mutex.c_str());
     if (GetLastError() == ERROR_ALREADY_EXISTS) { HWND o = FindWindowW(L"FarCry2VRLauncher",title.c_str()); if (o) { ShowWindow(o, SW_RESTORE); SetForegroundWindow(o); } if(single)CloseHandle(single);CoUninitialize();return 0; }
 
@@ -653,7 +715,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     theme::LoadFonts(g_scale); theme::ApplyStyle(g_scale);
     ImGui_ImplWin32_Init(hwnd); ImGui_ImplDX11_Init(g_dev, g_ctx);
 
-    LoadPrefs(); Rescan(); g_app.running = GameRunning();
+    CheckForUpdate(); LoadPrefs(); Rescan(); g_app.running = GameRunning();
     double nextPoll = 0;
     bool done = false;
     while (!done) {
@@ -663,7 +725,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         if (done) break;
         if (IsIconic(hwnd)) continue;
         if (GetTickCount64() > nextPoll) { bool run = GameRunning(); if (run != g_app.running) { g_app.running = run; if (!run) Refresh(); g_framesPending = 3; } nextPoll = GetTickCount64() + 1000.0; }
-        PollWorker();
+        PollWorker(hwnd);
         if (g_resizeW) { if (g_rtv) { g_rtv->Release(); g_rtv = nullptr; } g_swap->ResizeBuffers(0, g_resizeW, g_resizeH, DXGI_FORMAT_UNKNOWN, 0); g_resizeW = g_resizeH = 0; CreateRT(); }
         if (g_fontsDirty) { g_fontsDirty = false; ImGui_ImplDX11_InvalidateDeviceObjects(); theme::LoadFonts(g_scale); theme::ApplyStyle(g_scale); ImGui_ImplDX11_CreateDeviceObjects(); }
         if (g_framesPending <= 0 && !g_app.busy) continue;

@@ -2,6 +2,7 @@
 // SDK anchor provenance: jbebe/farcry-sdk e3211ba3601854960ab3898005f519adb2fe9337 (Unlicense).
 // Interior sites and folded functions verified against BOTH pinned images. No runtime scanning.
 static constexpr uint32_t kLocalMap[][2] = {
+    {0x00003300,0x000032e0}, // VC8 string constructor from const char*
     {0x0004fa10,0x0004fb70},
     {0x00050180,0x000502e0},
     {0x00050700,0x00050800},
@@ -193,7 +194,6 @@ static constexpr uint32_t kLocalMap[][2] = {
     {0x00deb344,0x00e7386c},
     {0x00df70ec,0x00e7f55c},
     {0x00e11b68,0x00e99ec0},
-    {0x00e18a4c,0x00ea0df4},
     {0x00e19734,0x00ea1adc}, // CGameMessageBoxPopUpConfirmation primary vtable
     {0x00e255b0,0x00ead9d8},
     {0x00eb28a0,0x00f482e0},
@@ -326,6 +326,7 @@ static constexpr LocalGuard kLocalGuards[] = {
     {0x0007d980,8,"\x8b\x44\x24\x10\xd9\x44\x24\x0c","\x8b\x44\x24\x10\xd9\x44\x24\x0c",""},
     {0x00066a20,10,"\xf3\x0f\x10\x89\x88\x00\x00\x00\x32\xc0","\xf3\x0f\x10\x89\x88\x00\x00\x00\x32\xc0",""},
     {0x000646f0,7,"\x80\xb9\x07\x01\x00\x00\x00","\x80\xb9\x07\x01\x00\x00\x00",""},
+    {0x00003300,18,"\x51\x56\x8b\xf1\x33\xc0\x57\x8d\x4c\x24\x0b\x88\x44\x24\x0b\x89\x46\x14","\x51\x56\x8b\xf1\x33\xc0\x57\x8d\x4c\x24\x0b\x88\x44\x24\x0b\x89\x46\x14",""},
     {0x0004fa10,10,"\x8b\x44\x24\x04\x56\x6a\x01\x50\x8b\xf1","\x8b\x44\x24\x04\x56\x6a\x01\x50\x8b\xf1",""},
     {0x005d2740,8,"\x51\x56\x8b\xf1\x83\x7e\x20\x10","\x51\x56\x8b\xf1\x83\x7e\x20\x10",""},
     {0x0050d310,8,"\x8a\x46\x3c\xa8\x01\x57\x0f\x84","\x8a\x46\x3c\xa8\x01\x57\x0f\x84",""},

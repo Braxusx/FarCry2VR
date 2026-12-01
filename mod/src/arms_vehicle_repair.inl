@@ -405,6 +405,7 @@ static void InstallVehicleRepair(bool available,PatchFn patch,RepairPublish publ
     constexpr uint8_t steps[]{0x8b,0x44,0x24,0x10,0xd9,0x44,0x24,0x0c};
     constexpr uint8_t damage[]{0xf3,0x0f,0x10,0x89,0x88,0,0,0,0x32,0xc0};
     constexpr uint8_t status[]{0x80,0xb9,0x07,0x01,0,0,0};
+    constexpr uint8_t stringCtor[]{0x51,0x56,0x8b,0xf1,0x33,0xc0,0x57,0x8d,0x4c,0x24,0x0b,0x88,0x44,0x24,0x0b,0x89,0x46,0x14};
     constexpr uint8_t event[]{0x8b,0x44,0x24,0x04,0x56,0x6a,0x01,0x50,0x8b,0xf1};
     constexpr uint8_t eventDtor[]{0x51,0x56,0x8b,0xf1,0x83,0x7e,0x20,0x10};
     constexpr uint8_t graphicsDirty[]{0x8a,0x46,0x3c,0xa8,0x01,0x57,0x0f,0x84};
@@ -426,6 +427,7 @@ static void InstallVehicleRepair(bool available,PatchFn patch,RepairPublish publ
         && matches(0x1009c630,resolve) && matches(0x100db970,eligible)
         && matches(0x104d5530,component) && matches(0x1007d980,steps)
         && matches(0x10066a20,damage) && matches(0x100646f0,status)
+        && matches(0x10003300,stringCtor)
         && matches(0x1004fa10,event) && matches(0x105d2740,eventDtor)
         && matches(0x1050d310,graphicsDirty) && matches(0x1050d32c,skeletonDirty) && matches(0x1050afc9,partCopy)
         && matches(0x100da5f0,prompt) && matches(0x100da61f,promptHealthOwner) && matches(0x10066a33,repairPool)
@@ -684,9 +686,17 @@ static void UpdateRepairApproach(uint8_t* player,const Frame& f) {
 }
 
 static void NotifyRepairComplete(uint8_t* player) {
+    // The native event constructor copies a VC8 string object. Construct the
+    // name with Dunia's allocator and keep it in the 15-byte inline buffer,
+    // so the temporary owns no heap allocation.
+    constexpr char text[] = "repair_complete";
+    static_assert(sizeof text <= 16, "The repair event name must fit inline");
+    struct alignas(4) NativeString { uint8_t storage[0x1c]; };
+    NativeString name{};
+    reinterpret_cast<NativeString* (__thiscall *)(NativeString*,const char*)>(RepairAddress(0x10003300))(&name,text);
+
     alignas(16) uint8_t event[0x40]{};
-    reinterpret_cast<void* (__thiscall *)(void*,const char*)>(RepairAddress(0x1004fa10))(
-        event,reinterpret_cast<const char*>(RepairAddress(0x10e18a4c))); // repair_complete
+    reinterpret_cast<void* (__thiscall *)(void*,const NativeString*)>(RepairAddress(0x1004fa10))(event,&name);
     reinterpret_cast<void (__thiscall *)(void*,void*)>((*reinterpret_cast<void***>(player))[0x20/4])(player,event);
     reinterpret_cast<void (__thiscall *)(void*)>(RepairAddress(0x105d2740))(event);
 }
@@ -701,17 +711,24 @@ static void AdvanceRepair(const RepairTarget& car,uint8_t* pawn,uint8_t* player)
     if(!std::isfinite(steps) || steps<1.f || steps>100.f) return;
     const auto status=reinterpret_cast<RepairStatus>(RepairAddress(0x100646f0));
     const int old=status(health);
-    const bool maxHealth=reinterpret_cast<RepairDamage>(RepairAddress(0x10066a20))(health,1.f/steps);
+    reinterpret_cast<RepairDamage>(RepairAddress(0x10066a20))(health,1.f/steps);
     const int after=status(health);
-    const bool full=maxHealth || after==0;
+    const bool full=after==0 || RepairFullyHealthy(health);
     if(full) g_repair.action.Finish();
     PlayRepairCue(RepairCue::Drive,car.handle);
-    LOG("vehicle repair: sideways stroke %u of %.1f, full=%d",++g_repair.strokes,steps,full);
+    LOG("vehicle repair: sideways stroke %u of %.1f, full=%d status=%d->%d",++g_repair.strokes,steps,full,old,after);
     if(full) {
         xr::Haptic(1,.8f,.18f);
         LOG("vehicle repair: ratchet locked, %s to withdraw",car.rig.profile->grilleSocket?"pull straight back":"lift");
     } else xr::Haptic(1,.45f,.045f);
-    if(old==3 && after!=3) NotifyRepairComplete(player);
+    // The opening mission disables its car as soon as this event arrives
+    // and re-enables it after the phone call. A resumed partial repair must
+    // still notify the mission when the engine reaches its healthy state.
+    if(repair::TutorialCar(car.id) ? full : old==3 && after!=3) {
+        LOG("vehicle repair: dispatching completion for %llu at status %d",
+            static_cast<unsigned long long>(car.id),after);
+        NotifyRepairComplete(player);
+    }
 }
 
 static bool TickVehicleRepair(uint8_t* pawn,uint8_t* player,const Frame& f,void* weapon) {

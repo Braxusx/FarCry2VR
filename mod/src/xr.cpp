@@ -89,8 +89,10 @@ static bool g_retOn = false; static XrPosef g_retPose{}; static float g_retWidth
 // aiming dot: a tiny static texture shown as a quad
 static Chain g_dot; static ID3D11Texture2D* g_dotTex = nullptr;
 static bool g_dotOn = false; static XrPosef g_dotPose{}; static float g_dotSize = 0.06f;
-static Chain g_menu; static ID3D11Texture2D* g_menuTex = nullptr; static bool g_menuOn = false, g_menuDirty = false; static XrPosef g_menuPose{}; static float g_menuWidth = 0.6f;
+static Chain g_menu; static ID3D11Texture2D* g_menuTex = nullptr; static bool g_menuOn = false, g_menuDirty = false, g_menuReleased = false; static XrPosef g_menuPose{}; static float g_menuWidth = 0.6f;
 static uint32_t g_menuPx[MenuW * MenuH];
+static uint64_t g_menuPixelsRevision=1;
+uint64_t MenuPixelsRevision() {return g_menuPixelsRevision;}
 static int g_menuFooterRows=0;
 static uint32_t g_menuFooterRevision=0;
 static Chain g_clk; static ID3D11Texture2D* g_clkTex = nullptr; static bool g_clkDirty = false, g_clkHave = false, g_clkOn = false; static uint32_t g_clkPx[ClockW * ClockH]; static XrPosef g_clkPose{}; static float g_clkWidth = 0.07f;
@@ -495,6 +497,8 @@ static XrSpace g_palmSpace[2]={XR_NULL_HANDLE,XR_NULL_HANDLE};
 static fc2vr::controllers::PalmCalibration g_palmCalibration[2];
 static bool g_inputOk = false;
 static fc2vr::controllers::Detection g_controllerDetection;
+static bool g_forceQuestTouch=false;
+void SetForceQuestTouch(bool force) {g_forceQuestTouch=force;}
 static XrPath g_controllerProfile[2]{};
 static bool g_profilesDirty=true;
 static ULONGLONG g_profileRetryAt=0;
@@ -668,7 +672,8 @@ static void InvalidateInput(const char* reason, bool clearPoses = false,bool pub
         g_hs[h] = HandState{};
         // Held visual poses retain their calibration through focus/tracking loss.
         // Profile changes clear detection AND cached poses before calling here.
-        g_hs[h].questTouch = g_controllerDetection.QuestTouch(h);
+        g_hs[h].questTouch = g_controllerDetection.QuestTouch(h,g_forceQuestTouch);
+        g_hs[h].systemRecenter = g_controllerDetection.SystemRecenter() || g_hs[h].questTouch;
         if(clearPoses) g_palmCalibration[h].Reset();
         g_hs[h].palmOffsetValid=g_palmCalibration[h].Valid();g_hs[h].palmOffset=g_palmCalibration[h].Offset();
         for (int k = 0; k < 2; ++k) {
@@ -753,13 +758,13 @@ static void RefreshControllerProfiles() {
             && p_xrPathToString(g_inst,ps.interactionProfile,sizeof name,&count,name)==XR_SUCCESS
             && count>1 && count<=sizeof name && name[count-1]=='\0';
         const XrPath path=known ? ps.interactionProfile : XR_NULL_PATH;
-        const bool oldQuest=g_controllerDetection.QuestTouch(h);
+        const bool oldQuest=g_controllerDetection.QuestTouch(h,g_forceQuestTouch);
         g_controllerDetection.Profile(h,known ? name : "",known);
-        if (g_controllerProfile[h]!=path || oldQuest!=g_controllerDetection.QuestTouch(h)) {
+        if (g_controllerProfile[h]!=path || oldQuest!=g_controllerDetection.QuestTouch(h,g_forceQuestTouch)) {
             changed=true;
             LOG("XR: controller alignment %s profile=%s family=%s (preset enabled by QuestControllerAlignment)",
                 h ? "right" : "left",known ? name : "unknown",
-                g_controllerDetection.QuestTouch(h) ? "Quest/Touch" : "base");
+                g_controllerDetection.QuestTouch(h,g_forceQuestTouch) ? "Quest/Touch" : "base");
         }
         g_controllerProfile[h]=path;
         if (!known) g_profilesDirty=true; // bounded retry while controllers are absent/query failed
@@ -794,7 +799,8 @@ static void SyncInput(XrTime t) {
     const bool headOk = Evidence(headLocated,headLocated,hl).Tracked();
     for (int h = 0; h < 2; ++h) {
         HandState s;
-        s.questTouch = g_controllerDetection.QuestTouch(h);
+        s.questTouch = g_controllerDetection.QuestTouch(h,g_forceQuestTouch);
+        s.systemRecenter = g_controllerDetection.SystemRecenter() || s.questTouch;
         for (int k = 0; k < 2; ++k) {
             XrActionStateGetInfo gi{XR_TYPE_ACTION_STATE_GET_INFO};
             gi.action = k ? g_aAim : g_aGrip; gi.subactionPath = g_hand[h];
@@ -902,7 +908,8 @@ static void Teardown() {
     for (Shared& e : g_extra) ReleaseShared(e);
     for (auto& q : g_frameQ) SafeRelease(q); g_frameQPending[0] = g_frameQPending[1] = false;
     g_hud = Chain{}; g_ret = Chain{}; g_dot = Chain{}; SafeRelease(g_dotTex); g_menu = Chain{}; SafeRelease(g_menuTex); g_ammo = Chain{}; SafeRelease(g_ammoTex); g_clk = Chain{}; SafeRelease(g_clkTex); g_hp = Chain{}; SafeRelease(g_hpTex); g_vig = Chain{}; SafeRelease(g_vigTex); SafeRelease(g_vigPlainTex); SafeRelease(g_vigMonoTex[0]); SafeRelease(g_vigMonoTex[1]);
-    g_menuFooterRows=0;g_menuFooterRevision=0;g_menuOn=false;
+    g_menuFooterRows=0;g_menuFooterRevision=0;g_menuOn=false;g_menuReleased=false;g_menuDirty=true;
+    ++g_menuPixelsRevision;
     g_eye[0] = Chain{}; g_eye[1] = Chain{}; g_screen = Chain{};
     if (g_inst && p_xrDestroyInstance) p_xrDestroyInstance(g_inst);   // also destroys session/space/swapchains
     g_inst = XR_NULL_HANDLE; g_sess = XR_NULL_HANDLE; g_local = XR_NULL_HANDLE; g_view = XR_NULL_HANDLE; g_sys = XR_NULL_SYSTEM_ID;
@@ -1134,7 +1141,7 @@ void SetHealthLayer(const XrPosef& pose, float width) { if (g_hp.sc && g_hpTex &
 void SetAmmoImage(const uint32_t* px) { if (px) { memcpy(g_ammoPx, px, sizeof g_ammoPx); g_ammoDirty = true; g_ammoHave = true; } }
 void SetMenu(const uint32_t* px, const XrPosef& pose, float width) {
     if (!g_menu.sc || !g_menuTex) return;
-    if (px) { memcpy(g_menuPx, px, sizeof g_menuPx); g_menuDirty = true; g_menuFooterRevision=0; }
+    if (px) { memcpy(g_menuPx, px, sizeof g_menuPx); g_menuDirty = true; g_menuFooterRevision=0; ++g_menuPixelsRevision; }
     g_menuFooterRows=0;
     g_menuOn = true; g_menuPose = pose; g_menuWidth = width;
 }
@@ -1145,6 +1152,7 @@ void SetMenuFooter(const uint32_t* pixels,int rows,uint32_t revision) {
     if (g_menuFooterRevision!=revision) {
         memcpy(g_menuPx,pixels,rows*MenuW*sizeof(*pixels));
         g_menuDirty=true;g_menuFooterRevision=revision;
+        ++g_menuPixelsRevision;
     }
     g_menuFooterRows=rows;g_menuOn=true;
 }
@@ -1195,6 +1203,7 @@ void PollEvents() {
             if (g_state != XR_SESSION_STATE_FOCUSED) InvalidateInput("session state");
             LOG("XR: session state %d", (int)g_state);
             if (g_state == XR_SESSION_STATE_READY) {
+                g_menuReleased=false;
                 XrSessionBeginInfo bi{ XR_TYPE_SESSION_BEGIN_INFO };
                 bi.primaryViewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
                 if (Check(p_xrBeginSession(g_sess, &bi), "xrBeginSession")) g_running = true;
@@ -1652,8 +1661,14 @@ void EndFrame(const FrameViews& fv, bool submittedEyes, bool loadingPanel) {
                 }
             }
             if (g_menuOn && g_menu.sc && g_menuTex && (!g_menuFooterRows || hq.subImage.swapchain)) {
-                if (g_menuDirty) { g_ctx11->UpdateSubresource(g_menuTex, 0, nullptr, g_menuPx, MenuW * 4, 0); g_menuDirty = false; }
-                if (BlitStatic(g_menu, g_menuTex)) {
+                if (g_menuDirty) {
+                    g_ctx11->UpdateSubresource(g_menuTex,0,nullptr,g_menuPx,MenuW*4,0);
+                    g_menuDirty=false;g_menuReleased=false;
+                }
+                // OpenXR keeps presenting the last released image. A still
+                // pickup card only needs a new layer pose on subsequent frames.
+                if(!g_menuReleased) g_menuReleased=BlitStatic(g_menu,g_menuTex);
+                if (g_menuReleased) {
                     mq.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
                     mq.space = g_local; mq.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
                     mq.subImage.swapchain = g_menu.sc; mq.subImage.imageRect.extent = { g_menu.w, g_menu.h };

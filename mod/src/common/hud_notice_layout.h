@@ -33,7 +33,7 @@ inline Geometry FloatingGeometry(float aspect) {
     // The 960x720 page is horizontally padded by the widescreen renderer.
     // Keep its 800-unit feathered backdrop inside narrower native viewports.
     if(!std::isfinite(aspect) || aspect<=0) aspect=4.0f/3.0f;
-    const float scale=std::clamp((720*aspect-16)/800,1.0f,1.60f);
+    const float scale=std::clamp((720*aspect-16)/800,.90f,1.30f);
     return {static_cast<std::int16_t>(std::lround(480.f-350.f*scale)),
             static_cast<std::int16_t>(std::lround(221.f-30.f*scale)),scale,scale};
 }

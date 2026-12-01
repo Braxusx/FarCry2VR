@@ -248,7 +248,7 @@ inline Card Instructions(Lesson lesson,const Settings& s) {
                 if(map && reload) {text+=L" or ";text+=reload;}
                 text+=L" to change it. ";
             } else text+=L"Assign Map or Reload in Button mapping to change shells. ";
-            return {L"Mortar",text+L"Release it at the tube. Aim with the right stick."};
+            return {L"Mortar",text+L"Aim with the right stick. Release the shell at the tube to fire."};
         }
         case Lesson::ButtonMortar: {
             using namespace gameplay_bindings;

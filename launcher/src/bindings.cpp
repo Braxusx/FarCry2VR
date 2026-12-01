@@ -108,7 +108,7 @@ void Bindings(float uiScale, const char* turnText, bool motionSteering, bool han
     static char rstick[192]; snprintf(rstick, sizeof rstick, "%s Push up to jump or down to crouch. Hold the click on a loose gun to swap. Tap to cycle a drawn Sticky weapon or use shoulder cycling.", turnText);
     C left[] = {
         { LP(32, -87), "LEFT TRIGGER", "Switch between IED and remote. In button-throw mode, throw. At your left temple, toggle the flashlight when enabled." },
-        { LP(-30, -12), "LEFT STICK", "Move. Click: sprint. Hold in (1 s): recenter." },
+        { LP(-30, -12), "LEFT STICK", "Move. Click to sprint." },
         { LP(30, -26), "Y", "Map / GPS or answer the phone. With manual mortar reloads, change the shell in your hand." },
         { LP(16, 16), "X", "Tap: syrette (heal). Hold: change throwable type." },
         { LP(-14, 40), "MENU", "Pause menu." },
@@ -117,9 +117,9 @@ void Bindings(float uiScale, const char* turnText, bool motionSteering, bool han
     C right[] = {
         { RP(32, -87), "RIGHT TRIGGER", "Fire, use the IED or activate its remote. With trigger-based machete attacks, press to strike." },
         { RP(-30, -12), "RIGHT STICK", rstick },
-        { RP(30, -26), "B", "Reload or hold to clear a jam in button mode. With the mortar planted, change shells. In manual mode, take a shell first." },
+        { RP(30, -26), "B", "Reload or hold to clear a jam in button mode. With the mortar planted, change shells. In manual mode, release the shell at the tube to fire." },
         { RP(16, 16), "A", "Use doors, vehicles and computers. At the dealer, select an item or confirm your reviewed order." },
-        { RP(-14, 40), "META", "Quest system menu." },
+        { RP(-14, 40), "META", "Quest system menu. Hold to recenter." },
         { RP(37, 131), "RIGHT GRIP", "At a holster spot: draw that weapon (below). Gun up to your eye: sights / scope." },
     };
     float gap = 10 * uiScale, yl = top, yr = top, lx = o.x, rx = o.x + avail - textW;
@@ -157,7 +157,7 @@ void Bindings(float uiScale, const char* turnText, bool motionSteering, bool han
             : "Motion steering is off. Enable it in Settings > Controls to steer with your hands.",
     };
     static const char* keys[] = {
-        "F8: recenter the view (or hold the left stick in).",
+        "F8 recenters the view. On non-Meta controllers, hold both upper face buttons for two seconds.",
         "Weapon alignment: pause > VR Settings > Weapons. F1 also opens live alignment.",
         "Home: smooth turning speed (Left / Right arrows).",
         "F9: stereo on/off. DLSS, AFW, shadows: Settings page.",

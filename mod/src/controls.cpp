@@ -695,9 +695,11 @@ void SetMountedCamera(float yaw,float pitch) {
 }
 void SetRightClickBlocked(bool on) { g_rClickBlocked = on; }   // v234 test 83: the alignment menu ticks with the right stick click
 struct MappingHistory {
-    ULONGLONG recenterAt = 0, gadgetAt = 0, mapPress = 0, notMapSince = 0;
+    bindings::RecenterChord recenterChord{};
+    xr::InputStamp recenterStamp{};
+    ULONGLONG gadgetAt = 0, mapPress = 0, notMapSince = 0;
     ULONGLONG sprintReleaseUntil=0;
-    bool recenterFired = false, driverMap = false, gadgetHeld = false, gadgetDelayed = false, mapPrev = false;
+    bool driverMap = false, gadgetHeld = false, gadgetDelayed = false, mapPrev = false;
     bool mapZoomHeld = false, mapReloadClaimed = false;
     bool mapDown = false, mortarMapClaimed = false;
     uint32_t mortarPitchClaim=0;
@@ -710,15 +712,20 @@ static struct TurretAimHistory {
     unsigned mask=0;
     float c0y=0,c0p=0,g0y=0,g0p=0;
     V center{},right{},forward{};
-    fc2vr::turret::YawResponse yaw{};
+    fc2vr::turret::GripYaw yaw{};
     DWORD log=0;
     unsigned reports=0;
 } g_turretAim;
-// World Use stays on its own binding. Only the weapon button may redirect
-// the local interaction query toward the controller's typed pickup.
+// A Use tap can select the indicated pickup. The weapon-cycle hold owns its
+// longer exchange independently.
 static std::atomic<bool> g_swapAiming{false};
+static std::atomic<uint64_t> g_pointUseTarget{0};
+static fc2vr::weapon_swap::UsePress g_pointUse;
 static bool g_swapClickReserved=false;
 bool WeaponSwapAiming() {return g_swapAiming.load(std::memory_order_relaxed);}
+bool PointUseAt(uint64_t pickup) {
+    return pickup && (WeaponSwapAiming() || g_pointUseTarget.load(std::memory_order_relaxed)==pickup);
+}
 static fc2vr::weapon_swap::Offer g_emittedSwap;
 static SRWLOCK g_swapLock=SRWLOCK_INIT;
 static fc2vr::weapon_swap::Offer g_swapOffer;
@@ -730,7 +737,7 @@ void PublishWeaponSwap(fc2vr::weapon_swap::Offer offer) {
 }
 fc2vr::weapon_swap::Offer ReadWeaponSwap() {
     AcquireSRWLockShared(&g_swapLock);
-    const auto offer=GetTickCount64()-g_swapTick<120?g_swapOffer:fc2vr::weapon_swap::Offer{};
+    const auto offer=GetTickCount64()-g_swapTick<180?g_swapOffer:fc2vr::weapon_swap::Offer{};
     ReleaseSRWLockShared(&g_swapLock);
     if(offer.target && offer.weapon!=arms::EquippedWeapon().owner) return {};
     return offer;
@@ -1000,6 +1007,7 @@ static void ClearPendingInput(bool suspendHeldWeapon,bool keepTurretGesture,bool
     g_lTrigDown = g_lTrigGrenade = g_bDown = g_bHoldFired = false;
     g_bTime = 0; g_rtValue = g_turnExtra = 0; g_snapStick = 0;
     PublishWeaponSwap({});g_swapHold={};g_swapAiming=false;g_emittedSwap={};
+    g_pointUse={};g_pointUseTarget=0;
     g_aimHand = -1; g_monoFace = g_zoneNow = g_leftClaimed = false; g_usePulse = 0;
     g_supportedWeapon=nullptr;
     for (auto& p : g_pulse) p = {};
@@ -1111,6 +1119,30 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
         gate.Filter(alignmentHands[side]);
     }
     h=alignmentHands;
+    const auto now=GetTickCount64();
+    auto& recenterChord=g_history.recenterChord;
+    auto& recenterStamp=g_history.recenterStamp;
+    const bool chordContext=!align && !resume && !g_menuMode && !g_menuMap && !g_loadingMap && !g_cinematicMap
+        && !g_weaponTestMenu.open && !PassiveRide() && headValid && g_c.recenterHoldMs>0
+        && h[0].active && h[1].active && !h[0].systemRecenter && !h[1].systemRecenter
+        && xr::InputCurrent(stamp,0) && xr::InputCurrent(stamp,1);
+    if(!chordContext || !fc2vr::authority::SameContext(recenterStamp,stamp)
+        || recenterStamp.handGeneration[0]!=stamp.handGeneration[0] || recenterStamp.handGeneration[1]!=stamp.handGeneration[1]) {
+        recenterChord={};
+        if(h[0].btn2 || h[1].btn2) recenterChord.phase=bindings::RecenterChord::Release;
+    }
+    recenterStamp=stamp;
+    if(chordContext) {
+        const unsigned down=unsigned(h[0].btn2)|(unsigned(h[1].btn2)<<1);
+        const auto chord=recenterChord.Update(down,now,std::max(2000,g_c.recenterHoldMs));
+        alignmentHands[0].btn2=(chord.buttons&1)!=0;
+        alignmentHands[1].btn2=(chord.buttons&2)!=0;
+        if(chord.recenter) {
+            InterlockedExchange(&g_recenterReq,1);
+            xr::Haptic(0,.5f,.08f);xr::Haptic(1,.5f,.08f);
+            LOG("controls: both upper face buttons held - recenter");
+        }
+    }
     if(!WalkingBriefing() || g_menuMode) {g_briefingCrouchAt=0;g_briefingCrouchArmed=false;}
     if(g_menuMode || g_menuMap || g_loadingMap || g_cinematicMap || g_vehMode || PassiveRide())
         g_mono=g_monoFace=false;
@@ -1152,7 +1184,6 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
     const bool gameplayBindings=!g_menuMode && !g_menuMap && !g_loadingMap && !g_cinematicMap
         && !g_vehMode && !g_mounted && !PassiveRide()
         && (g_normalMap || g_interactionMap || g_locomotionMap || MapControls());
-    const auto now=GetTickCount64();
     const bool placementMap=g_cinematicMapId && g_actionMapId==g_cinematicMapId;
     uintptr_t iedOwner=0;
     const int iedMode=((gameplayBindings && g_normalMap) || (placementMap && g_iedPlacement.owner))
@@ -1398,11 +1429,6 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
         xr::Haptic(0,.35f,.04f);
         LOG("gps-use-119: left grip released -> native vehicle exit (seat %d)",g_vehMode);
     }
-    // v222 recenter: the left stick held in for RecenterHoldMs (the click still sprints as usual)
-    { auto& downAt = g_history.recenterAt; auto& fired = g_history.recenterFired;
-      if (L.stickClick && (g_vehMode!=1 || drivingButtons.allowRecenter)) { if (!downAt) { downAt = now; fired = false; }
-          else if (!fired && g_c.recenterHoldMs > 0 && now - downAt >= (ULONGLONG)g_c.recenterHoldMs) { fired = true; InterlockedExchange(&g_recenterReq, 1); xr::Haptic(0, 0.5f, 0.08f); LOG("controls: left stick held - recenter"); } }
-      else downAt = 0; }
     WORD b = 0;
     const bool poseFire = g_vehMode != 0 || g_mounted || g_menuMap || (R.gripValid && R.aimValid);
     g_rtValue = reserveIed ? float(iedUse) : poseFire ? R.trigger : 0;
@@ -1456,9 +1482,13 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
         || !xr::InputCurrent(stamp,1)) swap={};
     const bool exchange=g_swapHold.Use(swapButton,swap,now,uint64_t(g_c.holdMs));
     const bool use=useButton && !g_menuMode && !entryWasPending;
-    if(use) b|=XINPUT_GAMEPAD_Y;
+    const bool pointedUse=g_pointUse.Update(use,use && !g_history.usePrev,
+        swapContext && !swapButton && !g_menuMode && !entryWasPending && !grab.target
+        && !g_vehMode && !g_mounted && R.poseAuthority && xr::InputCurrent(stamp,1),swap,now);
+    g_pointUseTarget.store(g_pointUse.wanted.target,std::memory_order_relaxed);
+    if(use && !g_pointUse.claimed) b|=XINPUT_GAMEPAD_Y;
     if (use && !g_history.usePrev && !g_menuMode) {
-        if(g_usePressLogs++<80) LOG("interaction: use binding -> native pad Y (map %08x, headset targeting allowed %d)",g_actionMapId,InteractionControls());
+        if(g_usePressLogs++<80) LOG("interaction: use binding -> %s (map %08x)",g_pointUse.claimed?"pointed pickup":"native pad Y",g_actionMapId);
     }
     g_history.usePrev=use;
     { auto& held = g_history.gadgetHeld; auto& delayed = g_history.gadgetDelayed; auto& at = g_history.gadgetAt;   // map / gadget
@@ -1582,11 +1612,11 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
             const float lateral=(center.x-origin.x)*right.x+(center.z-origin.z)*right.z;
             const auto mountForward=g_turretAim.forward;
             const float forwardTravel=(center.x-origin.x)*mountForward.x+(center.z-origin.z)*mountForward.z;
-            const float wy=g_turretAim.g0y-fc2vr::turret::YawMotion(cy-g_turretAim.c0y,lateral,forwardTravel,mask==3);
+            const float yawMotion=fc2vr::turret::YawMotion(cy-g_turretAim.c0y,lateral,forwardTravel,mask==3);
             const float pitchMotion=(g_c.turretMotionInvY?-1.f:1.f)*(cp-g_turretAim.c0p);
             const float wp=std::clamp(g_turretAim.g0p+pitchMotion,-1.4f,1.4f);
-            const float ey=Wrap(wy-cameraYaw)*57.2958f, ep=(wp-cameraPitch)*57.2958f;
-            g.sThumbRX=Axis(-g_turretAim.yaw.Update(wy,cameraYaw,sampleSeconds));
+            g.sThumbRX=Axis(g_turretAim.yaw.Axis(ax,yawMotion,cameraYaw,sampleSeconds,g_turretAim.g0y));
+            const float ey=Wrap(g_turretAim.g0y-yawMotion-cameraYaw)*57.2958f, ep=(wp-cameraPitch)*57.2958f;
             g.sThumbRY=Axis(fc2vr::turret::Drive(ep,5.f));
             auto& reports=g_turretAim.reports;
             auto& lastLog=g_turretAim.log;
@@ -1595,7 +1625,10 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
                 LOG("turret: grips=%u errorYaw=%.2f errorPitch=%.2f axis=%.3f,%.3f cameraAge=%lu ms",
                     mask,ey,ep,g.sThumbRX/32767.f,g.sThumbRY/32767.f,(unsigned long)cameraAge);
             }
-        } else if(mask) g.sThumbRX=g.sThumbRY=0;
+        } else if(mask) {
+            g.sThumbRX=Axis(g_turretAim.yaw.WithoutCamera(ax));
+            g.sThumbRY=0;
+        }
         if(camOk || !mask) g_turretAim.mask=mask;
         g_turretGrip=mask!=0 || (grab.valid && g_turretGrab.MountedGrip() && (grab.left>=.4f || grab.right>=.4f));
     }
@@ -1682,6 +1715,7 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
             // Preserve both axes of the stock look input for the planted mortar.
             g.sThumbLX=g.sThumbLY=0;g_moveMag=0;
             const bool tracked=R.active && xr::InputCurrent(stamp,1) && arms::MortarPlantReady();
+            if(tracked && arms::MortarDropPress(stamp)) g.bRightTrigger=255;
             g.sThumbRX=tracked?Axis(R.stick.x):0;
             g.sThumbRY=tracked?Axis(R.stick.y):0;
         }
@@ -1835,6 +1869,10 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
     if(PhysicalThrowClaimed(1))g.bRightTrigger=0;
     if (vehicleExit.use) b |= XINPUT_GAMEPAD_Y;           // passenger: fresh, unclaimed left grip release
     if (g_turretUsePulse > now) b |= XINPUT_GAMEPAD_Y;     // native mount/exit, never a direct state write
+    if(g_pointUse.claimed || g_pointUse.wanted.target) {
+        b&=~XINPUT_GAMEPAD_Y;
+        if(pointedUse) {b|=XINPUT_GAMEPAD_Y;g_emittedSwap=swap;}
+    }
     if(swapButton) {
         // Grip interactions, turret pulses and a stale Use press must never
         // operate a neighbouring door during a weapon exchange.

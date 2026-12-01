@@ -24,20 +24,24 @@ inline bool QuestSystem(std::string_view name) {
     return false;
 }
 class Detection {
-    bool quest_=false, touch_[2]{};
+    bool quest_=false, meta_=false, touch_[2]{};
 public:
     void ClearProfiles() { touch_[0]=touch_[1]=false; }
     void System(std::string_view name, bool querySucceeded) {
-        quest_=querySucceeded && QuestSystem(name); ClearProfiles();
+        quest_=querySucceeded && QuestSystem(name);
+        meta_=quest_ || (querySucceeded && (EqualName(name,"SteamVR/OpenXR : oculus")
+            || EqualName(name,"Oculus") || EqualName(name,"Oculus Rift") || EqualName(name,"Oculus Rift S")));
+        ClearProfiles();
     }
     bool QuestHeadset() const { return quest_; }
+    bool SystemRecenter() const { return meta_; }
     void Profile(int side, std::string_view path, bool querySucceeded) {
         if (side<0 || side>1) return;
         // This is the Touch profile the mod supplies bindings for. OpenXR may
         // emulate it, so it is insufficient without the headset check above.
         touch_[side]=querySucceeded && path=="/interaction_profiles/oculus/touch_controller";
     }
-    bool QuestTouch(int side) const { return side>=0 && side<2 && quest_ && touch_[side]; }
+    bool QuestTouch(int side,bool forceTouch=false) const { return side>=0 && side<2 && (quest_ || forceTouch) && touch_[side]; }
 };
 struct Alignment {
     bool freePalm=false, weaponPalm=false;

@@ -1404,6 +1404,7 @@ static uint32_t UiTexHash(ID3D10Texture2D* t, const D3D10_TEXTURE2D_DESC& td) {
 // view - over the object the view centre is on. Its spot is measured once (layer pixels before / after its first draw),
 // then each of its draws gets the viewport shifted by the difference and restored at the next draw.
 static bool g_pIconRestore = false, g_pIconHave = false; static int g_pIconMeasure = 0; static D3D10_VIEWPORT g_pIconVp;
+static bool g_uiPromptPass=false,g_promptDrawn=false,g_promptLastPass=false;
 static int g_pIconDx = 0, g_pIconDy = 0; static ID3D10Texture2D* g_pSt[2] = { nullptr, nullptr };
 static ID3D10Texture2D* PromptLayerTex() {
     if (!g_uiLayerRTV) return nullptr; ID3D10Resource* r = nullptr; g_uiLayerRTV->GetResource(&r); if (!r) return nullptr;
@@ -1585,7 +1586,7 @@ static int g_drawPolicy(uintptr_t* sp, int slot) {
                     char k4[64]; snprintf(k4, sizeof k4, ",%ux%ux%dv%u@r,", td.Width, td.Height, (int)td.Format, (unsigned)sp[2]);   // only while a weapon reticle is up
                     if (g_cfg.uiSkipTex[0] && (strstr(list, k2) || strstr(list, k3) || (g_reticleOnUi && strstr(list, k4)))) skip = true;
                     if (td.Width * td.Height <= 256 * 256 && td.Width <= 256) snprintf(probeKey, sizeof probeKey, "%ux%ux%dv%u#%08x", td.Width, td.Height, (int)td.Format, (unsigned)sp[2], th);
-                    if (g_cfg.uiPromptCenter && g_cfg.uiPromptTex[0]) {   // the first entry is the hand print (measured), the rest move with it
+                    if (g_uiPromptPass && g_cfg.uiPromptTex[0]) {   // the first entry is the hand print (measured), the rest move with it
                         char pl[170]; snprintf(pl, sizeof pl, ",%s,", g_cfg.uiPromptTex);
                         if (strstr(pl, k3)) { const char* c = strchr(g_cfg.uiPromptTex, ','); size_t n0 = c ? (size_t)(c - g_cfg.uiPromptTex) : strlen(g_cfg.uiPromptTex);
                             promptIcon = true; promptFirst = strlen(k3) == n0 + 2 && !strncmp(k3 + 1, g_cfg.uiPromptTex, n0); } }
@@ -1603,8 +1604,9 @@ static int g_drawPolicy(uintptr_t* sp, int slot) {
         }
         if (g_uiBoundLayer != want) { t_OMSetRT(g_vtDev, 1, &want, g_uiSavedEyeDSV); g_uiBoundLayer = want; }
         if (ret) g_uiRetFresh = true;
-        if (promptIcon) PromptIconDraw(promptFirst);
-        if (g_cfg.uiPromptCenter && g_pIconHave && !promptIcon && !ret && DrawInPromptRow(sp, probeKey[0] ? probeKey : "draw")) RowShift();
+        if (promptIcon) {g_promptDrawn=true;PromptIconDraw(promptFirst);}
+        if (g_uiPromptPass && (g_promptDrawn || g_promptLastPass) && g_pIconHave && !promptIcon && !ret
+            && DrawInPromptRow(sp, probeKey[0] ? probeKey : "draw")) RowShift();
         else if (!promptIcon && g_cfg.uiBoxProbe && probeKey[0]) BoxProbeBefore(probeKey);
         // alpha fix for additive draws
         {
@@ -2919,7 +2921,8 @@ static void __fastcall Update(uint8_t* groups,void* edx,float dt) {
         damage_hud::ObserveHealth(hud,hide && !g_cfg.hideHurt);
         const float aspect=g_scrH>0?float(g_scrW)/g_scrH:0;
         auto* page=*reinterpret_cast<uint8_t**>(hud+0x11c);
-        native_notice::Update(page==g_hudRoot?page:nullptr,hide,aspect,*reinterpret_cast<uint8_t**>(hud+fc2vr::hud_notice::ObjectiveHudOffset));
+        native_notice::Update(page==g_hudRoot?page:nullptr,hide,aspect,
+            *reinterpret_cast<uint8_t**>(hud+fc2vr::hud_notice::ObjectiveHudOffset),*reinterpret_cast<uint8_t**>(hud+0x124));
     }
     if(hide && movie && (movie[0x48]&1)) {
         movie[0x48]&=~1;
@@ -3599,6 +3602,7 @@ static void ScopeAmmoKey(ID3D10Texture2D* frame, const D3D10_BOX& box) {
     g_dev10->CopySubresourceRegion(g_scopeComp, 0, box.left, box.top, 0, g_akOut, 0, nullptr);
 }
 extern "C" void __cdecl OnUiBegin() {
+    if(g_uiEye>=0 && g_uiEye==g_uiPrimary) notebook::UpdateDealerAdvert(g_cfg.uiMode==2 && controls::MenuControls());
     HudVisibilityBegin(g_uiEye>=0);
     if (g_capState == 2) TraceMark("UI tail begin (after 2DPostFx)");
     if (g_scopeBBres && ScopeUiBegin()) return;   // scope view: the UI stays in the flat frame; the scene without it is kept
@@ -3609,6 +3613,14 @@ extern "C" void __cdecl OnUiBegin() {
         if (rtv) { ID3D10Resource* r = nullptr; rtv->GetResource(&r); isEye = r && ((void*)r == (void*)g_eyeTex || ScopeUiTarget(r)); if (r) r->Release(); rtv->Release(); }
         if (dsv) dsv->Release();
         g_uiShift = true; g_uiOnEye = isEye; g_uiRedirect = false; g_uiCurEye = g_uiEye; g_uiDrawOrd = 0;
+        if (g_uiEye == g_uiPrimary) {
+            // The shop list and dialogue share font atlases and vertical bounds
+            // with interaction prompts. Only a real gameplay icon owns that row.
+            // Some of its companions are drawn before the icon in a given pass.
+            const bool gameplay=g_cfg.uiPromptCenter && controls::InteractionControls() && !controls::MenuControls();
+            g_promptLastPass=gameplay && g_uiPromptPass && g_promptDrawn;
+            g_promptDrawn=false;g_uiPromptPass=gameplay;
+        }
         if (g_uiEye == g_uiPrimary) { const float z[4] = { 0, 0, 0, 0 }; g_dev10->ClearRenderTargetView(g_uiLayerRTV, z); if (g_uiRetRTV) g_dev10->ClearRenderTargetView(g_uiRetRTV, z); g_uiRetFresh = false;g_loadingPresentation.BeginUiPass(); }
         g_uiBoundLayer = nullptr; g_blendSetFixed = nullptr;
         InterlockedIncrement(&g_uiBegins);
@@ -4719,6 +4731,7 @@ static void ApplyNotebookRenderSettings() {
     if(has(Id::GrassHeadYawFix)) grass_facing::Configure(value[Id::GrassHeadYawFix]!=0);
     if(has(Id::QuestAlignment)) {
         g_handAlignment.automatic=value[Id::QuestAlignment]!=0;
+        xr::SetForceQuestTouch(value[Id::QuestAlignment]==2);
         xr::InvalidateForRecenter(); // invalidate cached poses, without changing calibration or recenter position
     }
     if(has(Id::RoomScale)) {
@@ -5469,12 +5482,12 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
         if (g_cfg.uiMode == 2 && g_uiLayerFresh) {
             g_uiLayerFresh = false;
             const XrFovf& f0 = realFov0;
-            float D = g_cfg.hudDistance;
+            const bool loading=g_loadingPresentation.Active(controls::LoadingControls());
+            const bool menu=loading || controls::MenuControls() || notebook::MenuVisibleForCapture();
+            const float D=native_notice::GameplayDistance(g_cfg.hudDistance,menu);
             float w = D * (tanf(f0.angleRight) - tanf(f0.angleLeft)) * g_cfg.uiScale * g_cfg.hudScale;
             if (controls::MenuControls()) w *= g_cfg.pauseMenuScale;   // the in-game pause menu panel
             XrPosef hp; hp.orientation = { 0, 0, 0, 1 }; hp.position = { 0, g_cfg.uiHeadY, -D };
-            const bool loading=g_loadingPresentation.Active(controls::LoadingControls());
-            const bool menu=loading || controls::MenuControls() || notebook::MenuVisibleForCapture();
             if (g_cfg.worldPanels || loading) {
                 hp=loading ? xr::LoadingPanelPose(fv,g_cfg.menuDistance) : menu ? xr::FixedPanelPose(fv,2,g_cfg.menuDistance,g_cfg.uiHeadY)
                         : xr::HeadFacingHudPose(fv,D,g_cfg.uiHeadY);
@@ -5614,10 +5627,10 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
             V3 zq = aim * -1.0f;                                                           // quad normal faces the viewer
             V3 xq = Norm(Cross(V3{ 0, 1, 0 }, zq)), yq = Cross(zq, xq);
             XrPosef hp; hp.orientation = QuatFromBasis(xq, yq, zq);
-            float D = g_cfg.hudDistance;
-            hp.position = { ref.origin.x + aim.x * D, ref.origin.y + aim.y * D, ref.origin.z + aim.z * D };
             const bool loading=g_loadingPresentation.Active(controls::LoadingControls());
             const bool menu=loading || controls::MenuControls() || notebook::MenuVisibleForCapture();
+            const float D=native_notice::GameplayDistance(g_cfg.hudDistance,menu);
+            hp.position = { ref.origin.x + aim.x * D, ref.origin.y + aim.y * D, ref.origin.z + aim.z * D };
             if(g_cfg.worldPanels || loading) hp=loading ? xr::LoadingPanelPose(fv,g_cfg.menuDistance) : menu ? xr::FixedPanelPose(fv,2,g_cfg.menuDistance,g_cfg.uiHeadY)
                 : xr::HeadFacingHudPose(fv,D,g_cfg.uiHeadY);
             xr::SetHudLayer(hp, (g_cfg.worldPanels || loading) && menu ? g_cfg.menuWidth : 2.0f * D * tanf(g_cfg.hudFov * 0.5f * 3.14159265f / 180.0f), false, (g_cfg.worldPanels || loading) && g_scrH>0 ? (float)g_scrW/g_scrH : 0, menu);
@@ -6196,7 +6209,7 @@ static void Install() {
         cc.handbrakeA = (int)IniF("DrivingHandbrakeOnA", 1);
         cc.motionInputTrace = (int)IniF("MotionInputTrace", 0);
         cc.physicalGrenades=(int)IniF("PhysicalGrenades",1);
-        cc.stickPitch = (int)IniF("TurnStickPitch", 0); cc.holdMs = (int)IniF("ButtonHoldMs", 400); cc.turnFull = (int)IniF("TurnFullSpeed", 1); cc.snapTurn = IniF("SnapTurn", 45.0f); cc.throwArc = (int)IniF("ThrowArc", 1); cc.throwArcRight = (int)IniF("ThrowArcRight", 1); cc.macheteTrigger = (int)IniF("MacheteTriggerAttack", 0); cc.monocular = (int)IniF("Monocular", 1); g_monocularHelp=cc.monocular!=0; cc.flashlight = (int)IniF("Flashlight", 0); cc.moveDir = (int)IniF("MovementDirection", 1); cc.turretInvertY = (int)IniF("TurretInvertY", 0); cc.turretMotion = (int)IniF("TurretMotionAim", 1); cc.turretMotionInvY = (int)IniF("TurretMotionInvertY", 1); cc.recenterHoldMs = (int)IniF("RecenterHoldMs", 1000); controls::SetTurnSpeed(IniF("SmoothTurnSpeed", 1.0f)); cc.flashRadius = IniF("FlashlightGestureRadius", 0.13f);
+        cc.stickPitch = (int)IniF("TurnStickPitch", 0); cc.holdMs = (int)IniF("ButtonHoldMs", 400); cc.turnFull = (int)IniF("TurnFullSpeed", 1); cc.snapTurn = IniF("SnapTurn", 45.0f); cc.throwArc = (int)IniF("ThrowArc", 1); cc.throwArcRight = (int)IniF("ThrowArcRight", 1); cc.macheteTrigger = (int)IniF("MacheteTriggerAttack", 0); cc.monocular = (int)IniF("Monocular", 1); g_monocularHelp=cc.monocular!=0; cc.flashlight = (int)IniF("Flashlight", 0); cc.moveDir = (int)IniF("MovementDirection", 1); cc.turretInvertY = (int)IniF("TurretInvertY", 0); cc.turretMotion = (int)IniF("TurretMotionAim", 1); cc.turretMotionInvY = (int)IniF("TurretMotionInvertY", 1); cc.recenterHoldMs = (int)IniF("RecenterHoldMs", 2000); controls::SetTurnSpeed(IniF("SmoothTurnSpeed", 1.0f)); cc.flashRadius = IniF("FlashlightGestureRadius", 0.13f);
         cc.shoulderFwd = IniF("ShoulderZoneFwd", -0.02f); cc.shoulderUp = IniF("ShoulderZoneUp", -0.20f);
         cc.hipUp = IniF("HipZoneUp", -0.45f); cc.chestUpMin = IniF("ChestZoneUpMin", -0.55f); cc.chestUpMax = IniF("ChestZoneUpMax", -0.10f);
         cc.logZones = (int)IniF("LogHolsterZones", 0);
@@ -6261,12 +6274,14 @@ static void Install() {
         ac.vehicleHandsFollowSeat = (int)IniF("VehicleHandsFollowSeat", 1);
         ac.freeHandPalmAnchor = (int)IniF("FreeHandPalmAnchor", 0);
         ac.weaponPalmAnchor = (int)IniF("WeaponPalmAnchor", 0);
-        ac.questAlignment.automatic = IniF("QuestControllerAlignment", 1)!=0;
+        const int questAlignment=std::clamp((int)IniF("QuestControllerAlignment",1),0,2);
+        ac.questAlignment.automatic=questAlignment!=0;
+        xr::SetForceQuestTouch(questAlignment==2);
         ac.questAlignment.freePalm = IniF("QuestFreeHandPalmAnchor", 1)!=0;
         ac.questAlignment.weaponPalm = IniF("QuestWeaponPalmAnchor", 1)!=0;
         ac.questAlignment.macheteRollOffset = IniF("QuestMacheteRollOffset", 30);
         g_handAlignment=ac.questAlignment;g_runtimePalmAnchor=IniF("QuestRuntimePalmAnchor",1)!=0;
-        xr::SetRuntimePalmPose(g_runtimePalmAnchor && g_handAlignment.automatic);
+        xr::SetRuntimePalmPose(g_runtimePalmAnchor);
         ac.walkingLegs = (int)IniF("WalkingLegs", 1);
         ac.bodyFollowHead = (int)IniF("BodyFollowHead", 1);
         LOG("panel-trace-7: VehicleHandsFollowSeat=%d FreeHandPalmAnchor=%d BodyFollowHead=%d WorldPanels=%d SceneViewMatchNative=%d RoomScale=%d",ac.vehicleHandsFollowSeat,ac.freeHandPalmAnchor,int(ac.bodyFollowHead),g_cfg.worldPanels,g_cfg.sceneViewMatchNative,int(ac.roomScale));

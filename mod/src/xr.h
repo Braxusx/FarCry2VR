@@ -100,6 +100,7 @@ void SetClockLayer(const XrPosef& pose, float width);
 void SetAmmoImage(const uint32_t* px);   // the mod's own ammo counter (RGBA premultiplied, AmmoW x AmmoH)
 void SetMenu(const uint32_t* px, const XrPosef& pose, float width);   // this frame: show the mod menu (px: new RGBA premultiplied pixels, or null to keep)
 void SetMenuFooter(const uint32_t* pixels,int rows,uint32_t revision);
+uint64_t MenuPixelsRevision();
 void SetScopeCrosshair(int style);
 void SetMonoTarget(bool on);
 void SetHudTopBand(float band, float drop);
@@ -113,6 +114,7 @@ struct HandState {
     // Only poseAuthority plus raw tracked evidence can authorize physical use.
     bool active = false, gripValid = false, aimValid = false;
     bool questTouch = false; // headset + this hand's interaction profile, captured with its poses
+    bool systemRecenter = false;
     bool palmOffsetValid=false,usingRuntimePalm=false;
     fc2vr::tracking::Vec3 palmOffset{}; // runtime palm relative to raw grip, metres; calibration only
     fc2vr::authority::PoseEvidence gripEvidence{}, aimEvidence{};
@@ -145,6 +147,7 @@ bool GpuHandoverAvailable();
 bool HandoverStats(double& avgMs, double& maxMs, int& frames, bool& gpu);   // since the last call (render thread)
 void SetHoldLostPose(bool on);   // HoldLostTracking: keep the last pose of a controller that loses tracking   // 0..1 per hand, applied every frame
 void SetRuntimePalmPose(bool enabled); // optional runtime calibration; configure before Init
+void SetForceQuestTouch(bool force);  // render thread, including notebook Apply
 
 void Shutdown();
 const char* LastError();

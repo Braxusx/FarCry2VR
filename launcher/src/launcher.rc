@@ -1,6 +1,7 @@
 #include "payload_ids.h"
 IDI_APP       ICON    "launcher.ico"
 1 LICENSE_LZOKAY "third_party/lzokay/LICENSE"
+1 LICENSE_JSMN "third_party/jsmn/LICENSE"
 IDR_DINPUT8   RCDATA  "dinput8.dll"
 IDR_OPENXR    RCDATA  "openxr_loader.dll"
 IDR_DLSS_HOST RCDATA  "fc2vr_dlss_host64.exe"

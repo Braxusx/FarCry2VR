@@ -495,7 +495,8 @@ static void PresentWorld(uint8_t* resource,const uint64_t* handle,unsigned slot)
             : markerWorlds[(markerWorldNext+MarkerResources-1-(i-Resources))%MarkerResources];
         if(!w.source.body || w.handle!=*handle) continue;
         owned=true;
-        if(w.mortarRound && special_reload::HeldMortarRound(w.roundGraphics)!=w.mortarRound)continue;
+        if(w.mortarRound && (special_reload::HeldMortarRound(w.roundGraphics)!=w.mortarRound
+            || !render.source.supportSqueeze || w.source.frame.source.supportSqueeze!=render.source.supportSqueeze))continue;
         if(w.shell.launcherBack) {
             ReloadAmmoPresentation live;
             if(!manual_launcher::Presentation(w.roundGraphics,live)||live.held!=w.shell.held
@@ -503,7 +504,10 @@ static void PresentWorld(uint8_t* resource,const uint64_t* handle,unsigned slot)
         }
         const bool sameWorld=!memcmp(w.raw.data(),raw.data(),64)&&!memcmp(&w.fraction,&fraction,sizeof fraction);
         if(!Compatible(w.source)) continue;
-        if((w.shell.active&&!w.mortarRound)||sameWorld) {
+        // A held part gets its entire pose from the wrist. Native simulation
+        // and eye rendering can publish different raw transforms for that
+        // same part. The publisher retires older records for this handle.
+        if(w.shell.active||sameWorld) {
             if(match && (match->side!=w.side || match->shell.active!=w.shell.active || match->shell.held!=w.shell.held || match->shell.visible!=w.shell.visible
                 || match->shell.magazinePouch!=w.shell.magazinePouch || match->shell.launcherBack!=w.shell.launcherBack
                 || match->shell.specialBack!=w.shell.specialBack

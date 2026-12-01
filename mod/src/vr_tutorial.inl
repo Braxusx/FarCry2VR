@@ -85,6 +85,7 @@ static XrPosef g_tutorialPose{};
 static vr_help::Lesson g_tutorialDrawn=vr_help::Lesson::None;
 static double g_holsterHelpSince=0;
 static fc2vr::weapon_swap::Offer g_drawnPickup;
+static uint64_t g_cardTextureRevision=0;
 
 static const wchar_t* PickupName(uint32_t id) {
     // Use the same Items lookup as the native shop. Read the current localization
@@ -159,6 +160,14 @@ static bool DrawTutorialCard(const vr_help::Card& card,float panelWidth) {
         SetBkMode(dc,TRANSPARENT);
     }
     if(!bits || !titleFont || !bodyFont || !compactBodyFont || !marginInk || !ruleInk || !card.title || card.text.empty()) return false;
+    static uint32_t pixels[xr::MenuW*xr::MenuH];
+    static std::wstring previousTitle,previousText;
+    if(previousTitle==card.title && previousText==card.text) {
+        const bool resident=g_cardTextureRevision==xr::MenuPixelsRevision();
+        xr::SetMenu(resident?nullptr:pixels,g_tutorialPose,panelWidth);
+        g_cardTextureRevision=xr::MenuPixelsRevision();
+        return true;
+    }
     constexpr int paperMargin=15, left=53, right=45;
     SelectObject(dc,bodyFont);
     RECT measure{0,0,width-left-right,0};
@@ -175,7 +184,6 @@ static bool DrawTutorialCard(const vr_help::Card& card,float panelWidth) {
     const int top=(height-panelHeight)/2, bottom=top+panelHeight;
 
     // Lightly mottled stock with worn corners. The pixels only change when a new card appears.
-    static uint32_t pixels[xr::MenuW*xr::MenuH];
     for (int y=top;y<bottom;++y) {
         const int edge=std::max({0,5-(y-top),5-(bottom-1-y)});
         for (int x=paperMargin+edge;x<width-paperMargin-edge;++x) {
@@ -206,6 +214,8 @@ static bool DrawTutorialCard(const vr_help::Card& card,float panelWidth) {
         }
     }
     xr::SetMenu(pixels,g_tutorialPose,panelWidth);
+    previousTitle=card.title;previousText=card.text;
+    g_cardTextureRevision=xr::MenuPixelsRevision();
     return true;
 }
 
@@ -221,8 +231,8 @@ static void PresentFieldNote(const xr::FrameViews& fv,double now,vr_help::Lesson
     if(selected==Lesson::None && !pickup.target) {
         g_introTiming.visible=g_tutorialDrawn=Lesson::None;g_drawnPickup={};return;
     }
-    const float width=selected==Lesson::None?.76f:.95f;
-    if(g_tutorialDrawn==selected && g_drawnPickup.SamePickup(pickup)) {
+    const float width=selected==Lesson::None?.72f:.90f;
+    if(g_tutorialDrawn==selected && g_drawnPickup.SamePickup(pickup) && g_cardTextureRevision==xr::MenuPixelsRevision()) {
         xr::SetMenu(nullptr,g_tutorialPose,width);
         RecordFieldNote(selected,now);
         return;
@@ -233,7 +243,7 @@ static void PresentFieldNote(const xr::FrameViews& fv,double now,vr_help::Lesson
     if(Dot(forward,forward)<0.001f) {g_introTiming.visible=Lesson::None;return;}
     forward=Norm(forward);
     const V3 back=forward*-1.0f,up{0,1,0};
-    const V3 pos=center+forward*1.35f+V3{0,-0.36f,0};
+    const V3 pos=center+forward*1.55f+V3{0,-0.41f,0};
     g_tutorialPose={QuatFromBasis(Norm(Cross(up,back)),up,back),{pos.x,pos.y,pos.z}};
     auto card=vr_help::Instructions(selected,settings);
     if(pickup.target) {

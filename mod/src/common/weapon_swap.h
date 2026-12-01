@@ -32,6 +32,7 @@ struct Offer {
     bool selected=false;
     uint32_t incoming=0,outgoing=0,category=0;
     uintptr_t replacement=0;
+    bool worldUse=false;
 
     bool SamePickup(const Offer& other) const {
         return target==other.target && replacement==other.replacement && incoming==other.incoming
@@ -39,6 +40,27 @@ struct Offer {
     }
     bool SameExchange(const Offer& other) const {
         return SamePickup(other) && weapon==other.weapon && generation==other.generation && hand==other.hand;
+    }
+};
+// A quick Use tap can fall between two native interaction polls. Keep the
+// original exchange until Dunia selects it, then deliver one button press.
+struct UsePress {
+    Offer wanted{};
+    uint64_t since=0,sent=0;
+    bool claimed=false;
+
+    bool Update(bool down,bool fresh,bool allowed,const Offer& live,uint64_t now) {
+        if(!down) claimed=false;
+        if(fresh) {
+            wanted={};sent=0;
+            claimed=allowed && live.target && !live.worldUse;
+            if(claimed) {wanted=live;since=now;}
+        }
+        if(!allowed || now-since>500 || (live.target && !live.SameExchange(wanted))
+            || (sent && (now-sent>=140 || !live.selected))) wanted={};
+        if(!wanted.target || !live.selected || !live.SameExchange(wanted)) return false;
+        if(!sent) sent=now;
+        return true;
     }
 };
 class Hold {

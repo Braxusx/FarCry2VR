@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include "pose_authority.h"
 
 namespace fc2vr::special_reload {
 enum class Kind : std::uint8_t {None,Spas,Dart,Pkm,M249,Mgl,Mortar,Flare,Flame};
@@ -29,6 +30,23 @@ struct Result {
     bool boxGrab=false,boxRemoved=false,beltLaid=false;
     bool pumpRear=false;
     int transfer=0,seat=-1;
+};
+// One native input press for a round actually transferred by a tracked drop.
+// The game can sample input several times while the seating animation plays.
+struct MortarDrop {
+    authority::Stamp source{};
+    std::uint64_t room=0,pressAt=0;
+    bool Current(const authority::Stamp& current) const {
+        return authority::SameContext(source,current,1) && source.handGeneration[0]==current.handGeneration[0]
+            && source.publicationGaps==current.publicationGaps;
+    }
+    bool Press(const authority::Stamp& current,std::uint64_t now,bool ready) {
+        if(!Current(current)) {*this={};return false;}
+        if(pressAt && (!ready || now-pressAt>=100)) {*this={};return false;}
+        if(!ready) return false;
+        if(!pressAt) pressAt=now;
+        return true;
+    }
 };
 struct Cycle {
     Grip grip=Grip::Free;
@@ -158,7 +176,7 @@ struct Cycle {
         if(in.slot<0)armed=true;
         const bool seated=armed && in.slot>=0 && in.slot<4
             && !(staged&(1u<<in.slot)) && in.missing>int(CountSlots()) && in.reserve>int(CountSlots());
-        if(seated && (in.grip || (kind==Kind::Mortar && release))) {
+        if(seated && (kind==Kind::Mortar?release:in.grip)) {
             grip=Grip::Free;armed=false;out.seat=in.slot;
             if(HasAction(kind)) {staged|=1u<<in.slot;stage=Stage::Seated;}
             else {

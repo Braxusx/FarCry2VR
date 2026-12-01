@@ -2,14 +2,16 @@
 
 A native stereo OpenXR mod for **Far Cry 2**, developed by **Braxus** and **[thefreemike](https://github.com/thefreemike31)**.
 
-**[Download Far Cry 2 VR 1.1.2 for Steam and GOG](https://github.com/Braxusx/FarCry2VR/releases/download/v1.1.2/FarCry2VR-Launcher_1.1.2.exe)** | [Patch notes](docs/RELEASE_NOTES_1.1.2.md)
+**[Download Far Cry 2 VR 1.1.3 for Steam and GOG](https://github.com/Braxusx/FarCry2VR/releases/download/v1.1.3/FarCry2VR-Launcher_1.1.3.exe)** | [Patch notes](docs/RELEASE_NOTES_1.1.3.md)
 
 The game renders each eye itself through its own engine, with the headset's per-eye projection, so the image has correct depth and scale. It is not a 3D re-projection. Output goes through **OpenXR**. Development and testing used a Meta Quest 3 through Virtual Desktop (VDXR), but any OpenXR runtime should work.
 
-**Version 1.1.2** fixes the frame-rate drop when driving into Pala, improves hand climbing on buildings, rocks and bridges, and makes car doors easier to use. One launcher supports the Steam and GOG 1.03 editions. [Full 1.1.2 changes](docs/RELEASE_NOTES_1.1.2.md) · [1.1.1 release notes](docs/RELEASE_NOTES_1.1.1.md) · [1.1 release notes](docs/RELEASE_NOTES_1.1.md)
+**Version 1.1.3** fixes the starter-car repair crash and early mission call, improves safe-house pickups and the dealer computer, and lets you load the next mortar round while the previous one is still in flight. The launcher now offers one-click updates for Steam and GOG 1.03. [Full 1.1.3 changes](docs/RELEASE_NOTES_1.1.3.md) · [1.1.2 release notes](docs/RELEASE_NOTES_1.1.2.md) · [1.1.1 release notes](docs/RELEASE_NOTES_1.1.1.md)
 
 
 On first launch, including an upgrade from 1.0.4, choose **Immersive** for hands-on controls or **Classic** for button controls. Each opens a preview. Mix choices for weapons, reloads, jams, doors, driving, climbing and comfort before selecting **Save and finish**. Press **B** on the opening page to keep your current settings. Reopen setup under **Options > VR Settings > Play style setup**.
+
+To play without weapon jams, open **Cheats** in the desktop launcher, enable **No Gun Jam**, then press **Play**. The launcher remembers this choice for future sessions.
 
 ## Features
 
@@ -18,7 +20,7 @@ On first launch, including an upgrade from 1.0.4, choose **Immersive** for hands
   - one wide culling camera shared by both eyes;
   - sun shadows shared between the eyes and binocular visibility checks for the Pala approach.
 - **Smooth motion:** frame pacing (even movement steps at the headset's rate), steady arms and hands (float-precision fix, steadied shoulders, a hand stabiliser), and a steady view in cars, taxis and buses.
-- **Head tracking,** with recentering (hold the left stick for 1 s, or F8).
+- **Head tracking** with recentering. Use the system recenter on Meta headsets, or hold both upper face buttons for two seconds on other controllers. F8 also recenters.
 - **Room-scale walking (optional):** walking around your room moves you in the game; walls stop you, and leaning stays leaning.
 - **Head-based movement (optional):** the left stick walks you where you look instead of where your body faces.
 - **Motion controls:** the Quest controllers drive the game's own gamepad input, so every menu, vehicle and button prompt works.
@@ -84,10 +86,10 @@ For a support report, enable **Startup settings > Record diagnostic logs**, appl
 
 ## Install
 
-1. Download **FarCry2VR-Launcher_1.1.2.exe** from the [GitHub releases page](https://github.com/Braxusx/FarCry2VR/releases).
-2. Close Far Cry 2. Open the launcher, choose your Steam or GOG game folder and select **Install VR mod** for a new installation or **Reinstall / update** to upgrade. The launcher keeps your settings and saved weapon holds.
-3. Make sure the game is set to **DirectX 10** (see above).
-4. Start your OpenXR runtime (for example Virtual Desktop), then start the game from the launcher.
+1. Download **FarCry2VR-Launcher_1.1.3.exe** once. This also applies if your old launcher says **Reinstall / update**. [GitHub release](https://github.com/Braxusx/FarCry2VR/releases/tag/v1.1.3)
+2. Close Far Cry 2, open the new launcher and select your Steam or GOG game folder. Choose **Update to 1.1.3** for an older installation or **Install VR mod** for a fresh install. Settings and saved weapon holds carry over.
+3. Select **Create desktop shortcut** in the new launcher. It keeps its own copy and remembers the game folder. When a new release is available, open that shortcut and click the highlighted **Update to** button. It updates the selected game and reopens the new launcher, with the new version shown at the top. The same shortcut works for future updates. **Reinstall** repairs the version already installed in the selected folder.
+4. Make sure the game is set to **DirectX 10** (see above). Start your OpenXR runtime, then start the game from the launcher.
 
 Fresh installs use the immersive controls. Draw with the right grip at a shoulder or hip and release to stow. For a weapon that stays in hand, choose **VR Settings > Weapons > Weapon grip > Sticky**. For button cycling from empty hands, combine **Sticky** with **Holster layout > Classic cycling**. The first holster field note explains the active controls and where to change them. Room-scale walking, head-directed movement, arm-swing sprint, grip interaction, motion steering and supported manual rifle reloads are enabled by default.
 
@@ -123,12 +125,12 @@ Mission conversations and folders still use the normal **Use** action. If a miss
 
 | Control | Action |
 |---|---|
-| Left stick | Move. Click to sprint or hold the click for one second to recenter. |
+| Left stick | Move. Click to sprint. |
 | Right stick | Turn. Push up to jump or down to crouch. In Sticky mode, tap the click to cycle your drawn weapon. To take or exchange a loose weapon, point your right hand or held gun at it and hold the click (0.4 seconds by default). The shoulder-cycling layout also supports tap-to-cycle. |
 | Right trigger | Fire, use the held IED charge or remote, or tag through the monocular. Classic uses the trigger for the machete. With swing attacks enabled, swing the blade. |
 | Left trigger | Switch between the IED charge and remote. In button-throw mode, use it to throw. At your left temple it toggles the flashlight when enabled. |
-| A | Use the world object you are looking at. With grip interaction enabled, either empty hand can open a door. |
-| B | Reload, clear a jam in button mode, or change scale with the map open. With the mortar planted, B changes a shell held in your left hand or switches a loaded shell. In button reload mode it also loads an empty tube. |
+| A | Use the world object you are looking at, or take the loose weapon indicated by your controller. |
+| B | Reload, clear a jam in button mode, or change scale with the map open. With the mortar planted, B changes the shell type. In manual mode, aim with the right stick and release the shell at the tube to fire. In button mode, B loads an empty tube and the right trigger fires. |
 | X | Heal with a syrette. |
 | Y | Open the map and GPS or answer a ringing phone. With manual mortar reloads, Y also changes the shell in your left hand. The map is available again after you lift or stow the mortar. |
 | Left grip | Support a weapon or grab an object. |
@@ -141,7 +143,9 @@ With grip interaction enabled, squeeze either empty hand to open an offered door
 
 An **IED** replaces your sidearm. Draw it from your right hip. With controller aiming, touch the charge to the ground, a wall or a solid object and press the right trigger. You can press the side of the charge against the surface while pointing your hand along it. Pressing in open space tosses it. The left trigger switches between the charge and remote. With the remote in hand, press the right trigger to activate your placed charges.
 
-With physical jam clearing active on a supported pistol or the Ithaca, tap the jammed gun with your open support hand or grip it with both hands and shake. Repeat until it clears. Each VR field note appears once for up to eight seconds. The mod remembers which notes you have seen across saves and restarts. If you remap **Cycle / swap weapon**, the swap lesson shows your chosen button. In safe houses you can draw from either shoulder, stow the gun and crouch as usual. Point at a loose gun to see its name and the weapon it will replace before you hold the swap button. The pickup uses its native inventory slot. A launcher in the special slot replaces the flamethrower even while you are holding a primary shotgun.
+With physical jam clearing active on a supported pistol or the Ithaca, tap the jammed gun with your open support hand or grip it with both hands and shake. Repeat until it clears. Each VR field note appears once for up to eight seconds. The mod remembers which notes you have seen across saves and restarts. If you remap **Cycle / swap weapon**, the swap lesson shows your chosen button. In safe houses you can draw from either shoulder, stow the gun and crouch as usual.
+
+Point at a loose gun to see its name and the weapon it will replace. Press **Use** (A by default) to take it, or hold **Cycle / swap weapon**. With an empty hand, a quick squeeze on a nearby gun also takes it when **Grip interaction** is on. Hold the grip to carry the gun. Bring it to your chest to put it in its inventory slot, or release it away from your body to drop it. A launcher in the special slot replaces the flamethrower even while you are holding a primary shotgun. With grip interaction on, squeeze either empty hand when the use prompt appears on a door, save point or first-aid box.
 
 **Driving**
 

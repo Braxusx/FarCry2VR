@@ -1,5 +1,6 @@
 #pragma once
 #include "pose_frame.h"
+#include <algorithm>
 #include <cstdint>
 #include <limits>
 #include <cmath>
@@ -26,12 +27,64 @@ std::string_view NativeUseName(const void* nativeString,Readable readable) {
     return {name,length};
 }
 template<typename Readable>
-std::string_view SelectedUseName(const unsigned char* monitor,std::uint64_t candidate,Readable readable) {
-    if(!monitor || candidate==UINT64_MAX || !readable(monitor+0x14,8)) return {};
+bool SelectedUse(const unsigned char* monitor,std::uint64_t candidate,Readable readable) {
+    if(!monitor || candidate==UINT64_MAX || !readable(monitor+0x14,8)) return false;
     std::uint64_t published;
     std::memcpy(&published,monitor+0x14,sizeof published);
-    return published==candidate?NativeUseName(monitor+0x1c,readable):std::string_view{};
+    return published==candidate;
 }
+template<typename Readable>
+std::string_view SelectedUseName(const unsigned char* monitor,std::uint64_t candidate,Readable readable) {
+    return SelectedUse(monitor,candidate,readable)?NativeUseName(monitor+0x1c,readable):std::string_view{};
+}
+
+// Preserve the contact point when the palm is already on the object. A
+// reachable object outside the palm moves only through the unoccupied gap.
+inline tracking::Vec3 PalmContact(tracking::Vec3 palm,tracking::Vec3 lo,tracking::Vec3 hi) {
+    return {std::clamp(palm.x,lo.x,hi.x),std::clamp(palm.y,lo.y,hi.y),std::clamp(palm.z,lo.z,hi.z)};
+}
+inline bool BodyClearanceNeeded(bool pickup,float mass,float radius) {
+    return !pickup && (mass>8.f || radius>.4f);
+}
+inline float LimitBulkyCarry(tracking::Vec3& target,tracking::Vec3 current,tracking::Vec3 head,float clearance) {
+    const float cx=current.x-head.x,cy=current.y-head.y;
+    const float currentRadius=std::hypot(cx,cy);
+    // A prop can already be inside the usual clearance when touched. It can
+    // move outward with the palm without an artificial kick on that first grip.
+    const float limit=(std::min)(currentRadius,clearance);
+    float dx=target.x-head.x,dy=target.y-head.y;
+    float radius=std::hypot(dx,dy);
+    if(target.z<head.z+.20f && radius<limit) {
+        if(radius<.001f) {dx=cx;dy=cy;radius=currentRadius;}
+        target.x=head.x+dx/radius*limit;
+        target.y=head.y+dy/radius*limit;
+    }
+    return currentRadius-clearance;
+}
+inline bool AtChest(tracking::Vec3 hand,tracking::Vec3 head,tracking::Vec3 forward,float scale) {
+    const auto rel=tracking::Subtract(hand,head);
+    const float length=std::hypot(forward.x,forward.z);
+    if(!(scale>0.f && length>.05f)) return false;
+    const float front=(rel.x*forward.x+rel.z*forward.z)/length;
+    const float side=(rel.x*forward.z-rel.z*forward.x)/length;
+    return rel.y>=-.52f*scale && rel.y<=-.17f*scale && std::fabs(side)<=.22f*scale
+        && front>=-.06f*scale && front<=.24f*scale;
+}
+struct PickupGesture {
+    double pressed=0;
+    tracking::Vec3 start{};
+    bool moved=false,wasOutside=false;
+    void Observe(tracking::Vec3 hand,float scale) {
+        const auto delta=tracking::Subtract(hand,start);
+        moved|=tracking::DotProduct(delta,delta)>.10f*.10f*scale*scale;
+    }
+    bool Tap(double now) const {return !moved && now>=pressed && now-pressed<=.30;}
+    bool Chest(bool inside,bool held) {
+        const bool take=inside && (!held || (wasOutside && moved));
+        wasOutside|=!inside;
+        return take;
+    }
+};
 struct Ray { tracking::Vec3 origin{}, direction{}; bool valid=false; };
 inline Ray MakeRay(tracking::Vec3 origin,tracking::Vec3 direction,bool allowed) {
     Ray ray;
@@ -134,8 +187,8 @@ struct GripContacts {
         if(surface==GripSurface::Climb && distance<climb) climb=distance;
     }
     void AddNearbyUsePoint(tracking::Vec3 hand,tracking::Vec3 hit,tracking::Vec3 point) {
-        // A door can have a separate collision mesh. Measure the reach to the
-        // authored point itself so a closer wall keeps its own contact.
+        // A door or mounted item can have a separate collision mesh. Only a
+        // hit near its authored point counts as contact with that offer.
         const auto offset=tracking::Subtract(hit,point);
         if(tracking::DotProduct(offset,offset)<.15f*.15f) {
             const auto reach=tracking::Subtract(hand,point);
@@ -158,8 +211,9 @@ struct GripContacts {
         if(climbable && distance<climb) {climb=distance;climbPoint=hit;}
     }
     GripSurface Nearest() const {
-        // A door can share a few millimetres of collision with its frame.
-        if(std::isfinite(use) && use<=climb+.025f) return GripSurface::Use;
+        // Only a contact with the selected object or its authored use point
+        // contributes a use distance. Its supporting wall can be closer.
+        if(std::isfinite(use)) return GripSurface::Use;
         return std::isfinite(climb)?GripSurface::Climb:GripSurface::None;
     }
 };

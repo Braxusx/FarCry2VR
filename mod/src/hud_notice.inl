@@ -10,6 +10,10 @@ using fc2vr::hud_notice::ReadGeometry;
 using fc2vr::hud_notice::SameGeometry;
 using fc2vr::hud_notice::WriteGeometry;
 static std::atomic<bool> campaignVisible{false};
+static std::atomic<bool> floatingVisible{false};
+static float GameplayDistance(float distance,bool menu) {
+    return !menu && floatingVisible.load() ? distance*1.18f : distance;
+}
 static const uint8_t* boundRoot=nullptr;
 static const uint8_t* lastNativeObjective=nullptr;
 static ULONGLONG retryAt=0;
@@ -54,10 +58,12 @@ struct Binding {
             || !originalKey || IsBadWritePtr(originalKey,0x34) || Read<uint8_t*>(originalKey,4)!=first
             || !SameGeometry(ReadGeometry(originalKey),original) || !SameGeometry(ReadGeometry(current),original)
             || !inner || IsBadReadPtr(inner,0x54) || Read<uint32_t>(inner,0x34)!=elementId) return false;
-        leaf=Child(inner,textId,leafIndex);
-        auto* textObject=leaf?Read<uint8_t*>(leaf,0x14):nullptr;
-        if(!textObject || IsBadReadPtr(textObject,0x34) || Read<uint8_t*>(textObject,4)!=leaf) return false;
-        live=current;key=originalKey;keyOwner=first;area=inner;text=textObject;last=original;
+        if(textId) {
+            leaf=Child(inner,textId,leafIndex);
+            text=leaf?Read<uint8_t*>(leaf,0x14):nullptr;
+            if(!text || IsBadReadPtr(text,0x34) || Read<uint8_t*>(text,4)!=leaf) return false;
+        }
+        live=current;key=originalKey;keyOwner=first;area=inner;last=original;
         return true;
     }
     static bool OwnsChild(const uint8_t* parent,unsigned index,const uint8_t* expected) {
@@ -65,18 +71,20 @@ struct Binding {
         const auto begin=reinterpret_cast<uintptr_t>(first),end=Read<uintptr_t>(parent,0x2c);
         return first && end>begin && end-begin<=4096*sizeof(void*) && index<(end-begin)/sizeof(void*) && first[index]==expected;
     }
+    bool AreaAttached(const uint8_t* root) const {
+        return live && root && OwnsChild(root,elementIndex,element) && Read<uint8_t*>(element,0x14)==instance
+            && Read<uint8_t*>(instance,0x3c)==area;
+    }
     bool OwnedBy(const uint8_t* root) const {
         // Follow the live parent links in ownership order. A same-address
         // page can swap its vector, instance, resolved area or text object.
-        if(!live || !OwnsChild(root,elementIndex,element) || Read<uint8_t*>(element,0x14)!=instance
-            || Read<uint8_t*>(instance,8)!=live || Read<uint8_t*>(instance,0x3c)!=area) return false;
+        if(!AreaAttached(root) || Read<uint8_t*>(instance,8)!=live) return false;
         auto** keys=Read<uint8_t**>(element,0x1c);
         return keys && Read<uint8_t**>(element,0x20)==keys+1 && *keys==keyOwner && Read<uint8_t*>(keyOwner,0x14)==key
-            && OwnsChild(area,leafIndex,leaf) && Read<uint8_t*>(leaf,0x14)==text;
+            && (!leaf || (OwnsChild(area,leafIndex,leaf) && Read<uint8_t*>(leaf,0x14)==text));
     }
     bool LeafAttached(const uint8_t* root) const {
-        return leaf && OwnsChild(root,elementIndex,element) && Read<uint8_t*>(element,0x14)==instance
-            && Read<uint8_t*>(instance,0x3c)==area && OwnsChild(area,leafIndex,leaf);
+        return leaf && AreaAttached(root) && OwnsChild(area,leafIndex,leaf);
     }
     void RestoreReachable(const uint8_t* root,Geometry original) {
         if(!live || SameGeometry(last,original) || !OwnsChild(root,elementIndex,element)) return;
@@ -103,14 +111,15 @@ struct Binding {
         return area && (area[0x48]&1)?Read<unsigned>(area,0x50):0;
     }
 };
-static Binding floating,objective;
+static Binding floating,objective,ammo,grenade;
+static constexpr Geometry grenadeOriginal{79,0,1,1};
 static constexpr Geometry objectiveOriginal{129,18,1,1};
 static bool styled=false,inkAvailable=false;
 static uint8_t* editStates[6]{};
 static uint8_t* editKeys[5]{};
 static void Forget() {
-    boundRoot=nullptr;lastNativeObjective=nullptr;retryAt=0;floating={};objective={};
-    styled=false;inkAvailable=false;campaignVisible.store(false);
+    boundRoot=nullptr;lastNativeObjective=nullptr;retryAt=0;floating={};objective={};ammo={};grenade={};
+    styled=false;inkAvailable=false;campaignVisible.store(false);floatingVisible.store(false);
 }
 static bool CollectInk(uint8_t* (&states)[6],bool enhanced) {
     // Preserve native timing and alpha, including both transparent keyframes.
@@ -178,10 +187,11 @@ static void BeforeSetup(uint8_t* root) {
         RestoreInk(root);
         floating.RestoreReachable(root,fc2vr::hud_notice::FloatingOriginal);
         ReleaseObjective(root);
+        if(ammo.AreaAttached(root)) grenade.RestoreReachable(ammo.area,grenadeOriginal);
     }
     Forget();
 }
-static void Update(uint8_t* root,bool wrist,float aspect,uint8_t* nativeObjective=nullptr) {
+static void Update(uint8_t* root,bool wrist,float aspect,uint8_t* nativeObjective=nullptr,uint8_t* nativeGrenade=nullptr) {
     if(root!=boundRoot) {Forget();boundRoot=root;}
     if(!root) return;
     if(floating.live && (!floating.OwnedBy(root) || (styled && Read<uint8_t*>(floating.text,8)!=editStates[0]))) {
@@ -190,15 +200,31 @@ static void Update(uint8_t* root,bool wrist,float aspect,uint8_t* nativeObjectiv
         floating={};inkAvailable=false;styled=false;retryAt=0;
     }
     if(objective.live && !objective.OwnedBy(root)) {ReleaseObjective(root);retryAt=0;}
+    if(ammo.live && !ammo.OwnedBy(root)) {
+        if(ammo.AreaAttached(root)) grenade.RestoreReachable(ammo.area,grenadeOriginal);
+        ammo={};grenade={};retryAt=0;
+    }
+    if(grenade.live && (grenade.area!=nativeGrenade || !grenade.OwnedBy(ammo.area))) {
+        grenade.RestoreReachable(ammo.area,grenadeOriginal);grenade={};retryAt=0;
+    }
     if(lastNativeObjective!=nativeObjective) {
         ReleaseObjective(root);
         lastNativeObjective=nativeObjective;retryAt=0;
     }
-    if(!floating.live || !objective.live) {
+    if(!floating.live || !objective.live || (nativeGrenade && !grenade.live)) {
         const auto now=GetTickCount64();
         if(now>=retryAt) {
             retryAt=now+500;
             if(!IsBadReadPtr(root,0x4c) && Read<uint32_t>(root,8)==0xf2cdba4c) {
+                // The animated counter and both throwable icons live in this
+                // single static placement in the standard and widescreen HUDs.
+                if(nativeGrenade && !ammo.live && !ammo.Bind(root,0x4fa801e9,0x3160d7f8,0,{835,666,1,1}))
+                    ammo.Bind(root,0x4fa801e9,0x3160d7f8,0,{965,682,1,1});
+                if(nativeGrenade && ammo.live && !grenade.live) {
+                    Binding found;
+                    if(found.Bind(ammo.area,0x4b3bb8c4,0xbb0b078e,0,grenadeOriginal) && found.area==nativeGrenade)
+                        grenade=found;
+                }
                 if(!floating.live && floating.Bind(root,0x16b0848f,0x71eeb727,0x6155a54b,fc2vr::hud_notice::FloatingOriginal))
                     inkAvailable=true;
                 if(nativeObjective && !objective.live) {
@@ -211,11 +237,14 @@ static void Update(uint8_t* root,bool wrist,float aspect,uint8_t* nativeObjectiv
         }
     }
     floating.Set(wrist?fc2vr::hud_notice::FloatingGeometry(aspect):fc2vr::hud_notice::FloatingOriginal);
+    grenade.Set(wrist?Geometry{79,0,0,0}:grenadeOriginal);
     SetFloatingInk(wrist);
     const unsigned objectiveFrame=objective.Frame();
     const bool showObjective=nativeObjective==objective.area && objectiveFrame>0 && objectiveFrame<30
         && IsNativeObjectiveUpdate(objective.text);
     objective.Set(wrist && showObjective?fc2vr::hud_notice::ObjectiveGeometry:objectiveOriginal);
-    campaignVisible.store(showObjective || fc2vr::hud_notice::FloatingTextVisible(floating.Frame()));
+    const bool showFloating=fc2vr::hud_notice::FloatingTextVisible(floating.Frame());
+    floatingVisible.store(wrist && showFloating);
+    campaignVisible.store(showObjective || showFloating);
 }
 }

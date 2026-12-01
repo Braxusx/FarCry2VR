@@ -9,6 +9,40 @@ namespace fc2vr::gameplay_bindings {
 enum class Input { Off, LeftX, LeftY, RightA, RightB, LeftTrigger,
                    RightStickUp, RightStickDown, RightStickClick, Count };
 enum class Action { Reload, Use, WeaponCycle, Map, Grenade, Jump, Crouch, Heal, Count };
+
+// Give the other upper face button a short time to join a press. Replay a
+// quick single tap for one poll so ordinary map/reload bindings keep working.
+struct RecenterChord {
+    enum Phase { Idle, Joining, Single, Together, Release } phase=Idle;
+    unsigned first=0;
+    std::uint64_t since=0;
+    struct Result {unsigned buttons; bool recenter;};
+    Result Update(unsigned down,std::uint64_t now,unsigned holdMs) {
+        if(phase==Release) {
+            if(!down) phase=Idle;
+            return {0,false};
+        }
+        if(phase==Together) {
+            if(down!=3) phase=down?Release:Idle;
+            else if(now-since>=holdMs) {phase=Release;return {0,true};}
+            return {0,false};
+        }
+        if(phase==Single) {
+            if(!down) phase=Idle;
+            return {down,false};
+        }
+        if(phase==Idle) {
+            if(!down) return {0,false};
+            first=down;since=now;phase=Joining;
+        }
+        if(down==3 && now-since<=120) {phase=Together;since=now;return {0,false};}
+        if(down!=first || now-since>=120) {
+            phase=down?Single:Idle;
+            return {first|down,false};
+        }
+        return {0,false};
+    }
+};
 constexpr std::size_t kActionCount = std::size_t(Action::Count);
 struct Bindings {
     std::array<Input, kActionCount> values{};

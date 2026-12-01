@@ -47,7 +47,7 @@ struct Config {
     int   throwArcRight = 1;   // ThrowArcRight: the right hand can do it too (right grip held blocks the gun trigger)
     int   physicalGrenades = 1; // PhysicalGrenades: free hand grabs selected throwable from left chest
     int   monocular = 1;       // Monocular: right grip with the map up takes the monocular out / puts it back (v212)
-    int   recenterHoldMs = 1000; // RecenterHoldMs: left stick held in this long starts the recenter countdown (v222, 0 = off)
+    int   recenterHoldMs = 2000; // Both upper face buttons on non-Meta systems. Zero disables the chord.
     int   turretInvertY = 0;   // TurretInvertY: 1 = stick up lowers a mounted gun (v221)
     int   turretMotionInvY = 1; // TurretMotionInvertY (v234 test 90): 1 = controller down raises the barrel (rear handles)
     int   turretMotion = 1;    // TurretMotionAim (v234 test 88): grip held on a mounted gun - point either controller to aim it
@@ -80,7 +80,7 @@ float RightTriggerValue();
 bool MonocularOut();              // the monocular is out (the game's aim button held with the map up)
 bool FlashlightOn();
 bool TakeShadowTestToggle();     // render thread: consume a fresh request before drawing either eye
-bool TakeRecenterRequest();      // v222: the left stick was held in (once per hold)             // v220: the flashlight is switched on
+bool TakeRecenterRequest();      // Once per completed controller recenter chord
 bool MonocularAtFace();           // ... and held at the eye: scope view, the trigger tags       // the right controller's trigger (0..1), last frame
 void CaptureAlignmentInput(bool on);
 void SetMenuMode(bool on);
@@ -119,6 +119,7 @@ bool HandPresentationControls();  // visual alignment, including peaceful on-foo
 bool WalkingBriefing();          // peaceful on-foot interiors with native movement and Use
 void ApplyBriefingCrouch(void* pawn,uint8_t* playerData);
 bool WeaponSwapAiming();
+bool PointUseAt(uint64_t pickup);
 bool InteractionControls();       // native on-foot use is permitted, including mission briefings
 bool LocomotionControls();        // native on-foot movement is permitted, including briefings and the carried map
 uint32_t ActionMapId();            // diagnostic context, not a synthesized gameplay state

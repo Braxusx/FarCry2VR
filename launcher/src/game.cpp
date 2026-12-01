@@ -43,14 +43,14 @@ static bool DirExists(const std::wstring& p) { DWORD a = GetFileAttributesW(p.c_
 static std::wstring Join(const std::wstring& a, const std::wstring& b) { return a.empty() ? b : (a.back() == L'\\' || a.back() == L'/') ? a + b : a + L"\\" + b; }
 
 static std::wstring g_profileDir;
-std::wstring PrefsDir() {
-    if(!g_profileDir.empty())return g_profileDir;
+std::wstring LauncherDataDir() {
     wchar_t* p = nullptr; std::wstring d;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &p))) d = Join(p, L"FarCry2VR");
     CoTaskMemFree(p);
     if (!d.empty()) CreateDirectoryW(d.c_str(), nullptr);
     return d;
 }
+std::wstring PrefsDir() { return g_profileDir.empty() ? LauncherDataDir() : g_profileDir; }
 bool UseGameProfile(const Game& g) {
     if(!g.valid || !g_profileDir.empty())return false;
     const auto base=PrefsDir();if(base.empty())return false;
@@ -120,6 +120,24 @@ static bool ReadFileAll(const std::wstring& p, std::string& out) {
     out.resize((size_t)sz.QuadPart); DWORD rd = 0;
     bool ok = sz.QuadPart == 0 || (ReadFile(h, &out[0], (DWORD)sz.QuadPart, &rd, nullptr) && rd == sz.QuadPart);
     CloseHandle(h); return ok;
+}
+bool SaveShortcutLauncher(const std::wstring& source, std::wstring& target) {
+    const auto base = LauncherDataDir();
+    if (base.empty()) return false;
+    const auto dir = Join(base, L"launchers");
+    if (!CreateDirectoryW(dir.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) return false;
+    target = Join(dir, L"FarCry2VR-Launcher_" + Widen(kModVersion) + L".exe");
+    if (!_wcsicmp(source.c_str(), target.c_str())) return true;
+    std::string original, copy;
+    if (!ReadFileAll(source, original) || original.empty()) return false;
+    if (ReadFileAll(target, copy) && copy == original) return true;
+    const auto stage = target + L"." + std::to_wstring(GetCurrentProcessId()) + L".exe";
+    // CopyFile also carries the original download's Windows security information.
+    bool ok = CopyFileW(source.c_str(), stage.c_str(), FALSE)
+        && ReadFileAll(stage, copy) && copy == original
+        && MoveFileExW(stage.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+    if (!ok) DeleteFileW(stage.c_str());
+    return ReadFileAll(target, copy) && copy == original;
 }
 // writes to path.tmp, flushes, then replaces path
 DWORD WriteAtomic(const std::wstring& p, const void* data, size_t n) {
@@ -266,17 +284,18 @@ static std::string RecordValue(const std::string& record, const std::string& key
 }
 // Release installers through 1.1 recorded a version and file names without
 // a digest. These SHA-256 values identify their exact published proxy bytes.
-static bool LegacyProxy(const std::string& digest) {
-    constexpr const char* released[] = {
-        "9ac86129f1b6a4ae25ee3bc3cdb87bdcdd4c56fdddb6a89a47eea2ba85586852", // 1.0.0
-        "f15cd71986caace00f9ca546ea0a057321c4f151afb78446e90dcbf81ae2b220", // 1.0.1
-        "505516963e026c7688517be6b51b008d9f554d043d3917c0c85716e96ac5708e", // 1.0.2
-        "deca50b8a9a19cb4d8f95b23b79e9758539da77e3d65790c16434056ef0e94a6", // 1.0.3
-        "26161345431bf1ecd99823355b3d96e65508b48d41dcc732dd3272e7edcce362", // 1.0.3.1
-        "bf54e1cc8dbfbb6addc89f6afdc79e3a30ae7ac964322d89befae4facc7cf558", // 1.0.4
-        "d154af16bffcbb14e8d6db9e68ace27df8ee48627b6746f31d943329c9cc5a17", // 1.1
+static const char* LegacyVersion(const std::string& digest) {
+    static constexpr struct { const char* digest; const char* version; } releases[] = {
+        {"9ac86129f1b6a4ae25ee3bc3cdb87bdcdd4c56fdddb6a89a47eea2ba85586852", "1.0.0"},
+        {"f15cd71986caace00f9ca546ea0a057321c4f151afb78446e90dcbf81ae2b220", "1.0.1"},
+        {"505516963e026c7688517be6b51b008d9f554d043d3917c0c85716e96ac5708e", "1.0.2"},
+        {"deca50b8a9a19cb4d8f95b23b79e9758539da77e3d65790c16434056ef0e94a6", "1.0.3"},
+        {"26161345431bf1ecd99823355b3d96e65508b48d41dcc732dd3272e7edcce362", "1.0.3.1"},
+        {"bf54e1cc8dbfbb6addc89f6afdc79e3a30ae7ac964322d89befae4facc7cf558", "1.0.4"},
+        {"d154af16bffcbb14e8d6db9e68ace27df8ee48627b6746f31d943329c9cc5a17", "1.1"},
     };
-    return std::find(std::begin(released), std::end(released), digest) != std::end(released);
+    for (const auto& release : releases) if (digest == release.digest) return release.version;
+    return nullptr;
 }
 State Check(const Game& g) {
     State s;
@@ -294,16 +313,22 @@ State Check(const Game& g) {
     if (readable && !ours) {
         try {
             const auto digest = assets::Sha256(bytes.data(), bytes.size());
-            ours = digest == RecordValue(rec, "proxy-sha256") || LegacyProxy(digest);
+            const auto legacy = LegacyVersion(digest);
+            ours = digest == RecordValue(rec, "proxy-sha256") || legacy;
+            if (legacy && s.installedVersion.empty()) s.installedVersion = legacy;
         } catch (const std::exception&) {
             // An unidentified proxy is preserved as foreign.
         }
     }
     s.installed = ours;
     s.outdated = ours && (!matchesPayload || !GameAssetsCurrent(g));
-    // A verified local DLL update can leave an older installer record. Exact
-    // payload identity is authoritative; do not prompt to reinstall those bytes.
-    if(matchesPayload) s.installedVersion=kModVersion;
+    // Two releases can contain the same proxy. Use the recorded package version
+    // when its hash matches, and identify a manually replaced proxy by its bytes.
+    if (matchesPayload) {
+        const auto recorded = RecordValue(rec, "proxy-sha256");
+        if (recorded.empty() || s.installedVersion.empty() || assets::Sha256(bytes.data(), bytes.size()) != recorded)
+            s.installedVersion = kModVersion;
+    }
     s.unreadableDinput = dll && !readable;
     s.foreignDinput = readable && !ours;
     s.backupPresent = Exists(Join(g.bin, ProxyBackup));
@@ -507,28 +532,53 @@ int ElevatedMain(int argc, wchar_t** argv) {
     if (!result.empty()) WriteResult(result, r);
     return r.ok ? 0 : r.accessDenied ? 3 : 2;
 }
+static Report RunChild(const Game& g, const std::wstring& exe, const char* op, bool deleteIni, bool elevate) {
+    wchar_t tmp[MAX_PATH], result[MAX_PATH];
+    const DWORD length = GetTempPathW(MAX_PATH, tmp);
+    if (!length || length >= MAX_PATH || !GetTempFileNameW(tmp, L"fc2", 0, result))
+        return {false, false, {"x Couldn't create an installer result file."}};
+    std::wstring params = L"--op " + Widen(op) + L" " + target::ShortcutArguments(g.root) + L" --result \"" + result + L"\"";
+    if (deleteIni) params += L" --delete-ini";
+    HANDLE process = nullptr;
+    if (elevate) {
+        SHELLEXECUTEINFOW sei{ sizeof sei };
+        sei.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+        sei.lpVerb = L"runas"; sei.lpFile = exe.c_str(); sei.lpParameters = params.c_str(); sei.nShow = SW_HIDE;
+        if (ShellExecuteExW(&sei)) process = sei.hProcess;
+    } else {
+        STARTUPINFOW si{sizeof si}; PROCESS_INFORMATION pi{};
+        std::wstring command = L"\"" + exe + L"\" " + params;
+        if (CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+            CloseHandle(pi.hThread); process = pi.hProcess;
+        }
+    }
+    if (!process) {
+        const auto error = GetLastError();
+        DeleteFileW(result);
+        if (error == ERROR_VIRUS_INFECTED || error == ERROR_VIRUS_DELETED || error == ERROR_ACCESS_DISABLED_BY_POLICY)
+            return {false, false, {"x Windows blocked the installer. Check Windows Security > Protection history or your organization's security policy."}};
+        return {false, false, {error == ERROR_CANCELLED ? "x Administrator rights were declined." : "x Couldn't start the installer: " + ErrText(error)}};
+    }
+    DWORD code = 1;
+    if (WaitForSingleObject(process, INFINITE) == WAIT_OBJECT_0) GetExitCodeProcess(process, &code);
+    CloseHandle(process);
+    Report r;
+    if (!ReadResult(result, r)) r = {false, false, {"x The installer closed without a result."}};
+    else if (code && r.ok) r = {false, false, {"x The installer exited with an error."}};
+    DeleteFileW(result);
+    return r;
+}
+Report RunPackageInstaller(const Game& game, const std::wstring& package, bool elevate) {
+    return RunChild(game, package, "install", false, elevate);
+}
 Report RunOperation(const Game& g, const char* op, bool deleteIni) {
-    State s = Check(g);
-    if (!s.needsElevation) {
+    if (!Check(g).needsElevation) {
         Report r = !strcmp(op, "install") ? Install(g) : Uninstall(g, deleteIni);
         if (!(r.accessDenied && !IsElevated())) return r;
     }
-    wchar_t self[MAX_PATH]; GetModuleFileNameW(nullptr, self, MAX_PATH);
-    wchar_t tmp[MAX_PATH]; GetTempPathW(MAX_PATH, tmp);
-    std::wstring result = Join(tmp, L"fc2vr-launcher-result-" + std::to_wstring(GetCurrentProcessId()) + L".txt");
-    DeleteFileW(result.c_str());
-    std::wstring params = L"--op " + Widen(op) + L" --game \"" + g.root + L"\" --result \"" + result + L"\"" + (deleteIni ? L" --delete-ini" : L"");
-    SHELLEXECUTEINFOW sei{ sizeof sei }; sei.fMask = SEE_MASK_NOCLOSEPROCESS; sei.lpVerb = L"runas"; sei.lpFile = self; sei.lpParameters = params.c_str(); sei.nShow = SW_HIDE;
-    Log("asking for administrator rights: %s", Narrow(params).c_str());
-    if (!ShellExecuteExW(&sei)) {
-        Report r; r.ok = false;
-        r.lines.push_back(GetLastError() == ERROR_CANCELLED ? "x Administrator rights were declined, so nothing was changed." : "x Couldn't start the installer with administrator rights: " + ErrText(GetLastError()));
-        return r;
-    }
-    WaitForSingleObject(sei.hProcess, 10 * 60 * 1000); CloseHandle(sei.hProcess);
-    Report r; if (!ReadResult(result, r)) { r.ok = false; r.lines.push_back("x The elevated installer didn't report back."); }
-    DeleteFileW(result.c_str());
-    return r;
+    wchar_t self[MAX_PATH];
+    if (!GetModuleFileNameW(nullptr, self, MAX_PATH)) return {false, false, {"x Couldn't locate the installer."}};
+    return RunChild(g, self, op, deleteIni, true);
 }
 
 // ---------------------------------------------------------------- launch

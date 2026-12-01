@@ -41,6 +41,7 @@ struct Definition {
     const wchar_t* const* choices=nullptr;
 };
 inline constexpr const wchar_t* kStatusHudLabels[]={L"Original floating",L"Wrist and map"};
+inline constexpr const wchar_t* kQuestAlignmentLabels[]={L"Off",L"Automatic",L"Force Quest / Touch"};
 inline constexpr const wchar_t* kTurningLabels[]={L"Smooth",L"30 degrees",L"45 degrees",L"60 degrees",L"90 degrees"};
 inline constexpr int kTurningAngles[]={0,30,45,60,90};
 inline constexpr const wchar_t* kMovementLabels[]={L"Body direction",L"Head direction"};
@@ -103,7 +104,7 @@ inline constexpr Definition kDefinitions[]={
     {Id::SteadyHands,Page::Weapons,"SteadyHands",L"Steady weapon and hands",Kind::Toggle,0,1,0,1},
     {Id::FreezeReload,Page::Weapons,"FreezeReload",L"Hold gun for reload / jam",Kind::Toggle,0,1,1,1},
     {Id::NoIdle,Page::Weapons,"NoIdleAnimation",L"Skip weapon inspection",Kind::Toggle,0,1,1,1},
-    {Id::QuestAlignment,Page::Controls,"QuestControllerAlignment",L"Quest hand alignment",Kind::Toggle,0,1,1,1},
+    {Id::QuestAlignment,Page::Controls,"QuestControllerAlignment",L"Quest hand alignment",Kind::Choice,0,2,1,1,kQuestAlignmentLabels},
     {Id::MacheteHits,Page::Weapons,"MacheteHits",L"Physical machete hits",Kind::Toggle,0,1,1,1},
     {Id::ContactPush,Page::Controls,"ContactPush",L"Hands push objects",Kind::Toggle,0,1,1,1},
     {Id::TurretMotion,Page::Vehicles,"TurretMotionAim",L"Grip and aim mounted guns",Kind::Toggle,0,1,1,1},

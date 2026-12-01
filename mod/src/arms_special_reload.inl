@@ -14,6 +14,7 @@ static SpawnBulletCase originalBulletCase=nullptr;
 struct MortarModel { M4 world, mouth, plate; };
 static constexpr int MortarBones=fc2vr::mortar::AuthoredPose::BoneCount;
 static constexpr std::uint64_t MortarSeatMs=150;
+static fc2vr::special_reload::MortarDrop mortarDrop; // protected by lock
 struct Entry {
     Owner owner;
     Cycle cycle;
@@ -29,6 +30,7 @@ struct Entry {
     fc2vr::authority::Stamp mortarGripSample{};
     std::uint64_t mortarRoom=0;
     M4 mortarSeatFrom{};
+    int mortarSeatType=-1;
     const uint8_t* mortarSeatAttachment=nullptr;
     std::uint64_t mortarSettleAt=0,mortarSeatAt=0;
     std::uint64_t lastInput=0,mortarTraceAt=0;
@@ -99,9 +101,9 @@ static constexpr float BoxGrabReach=.14f,BoxPullClear=.16f,BeltGrabReach=.115f,B
 
 static M4 AsM4(const Matrix& m) {M4 out;memcpy(out.m,m.data(),64);return out;}
 static Matrix AsMatrix(const M4& m) {Matrix out;memcpy(out.data(),m.m,64);return out;}
-static const uint8_t* MortarStrategy(const Owner& o) {
+static uint8_t* MortarStrategy(const Owner& o) {
     if(!mortarType || !manual_pistol::Readable(o.controller,0x58))return nullptr;
-    const auto* strategy=*(const uint8_t**)(o.controller+0x54);
+    auto* strategy=*(uint8_t**)(o.controller+0x54);
     return manual_pistol::Readable(strategy,0x9c) && *(const uintptr_t*)strategy==mortarType
         && *(uint8_t* const*)(strategy+0x40)==o.weapon?strategy:nullptr;
 }
@@ -245,10 +247,10 @@ static void __fastcall LaunchMortarRound(void* strategy,void* edx) {
         const int remaining=*(const int*)(owner.controller+0x20);
         if(clip==1 && remaining==clip)manual_pistol::setClip(owner.weapon,nullptr,0);
         AcquireSRWLockExclusive(&lock);
-        if(manual_pistol::Same(owner,visual.owner))visual.blocked=true;
+        if(manual_pistol::Same(owner,visual.owner)){visual.blocked=true;mortarDrop={};}
         ReleaseSRWLockExclusive(&lock);
         if(mortarRound.strategy==strategy)ClearMortarRound(true);
-        LOG("mortar: native shot accepted type %d clip %d -> %d",type,clip,*(const int*)(owner.controller+0x20));
+        LOG("mortar: native shot accepted type %d clip %d -> %d entity=%p",type,clip,*(const int*)(owner.controller+0x20),shot.projectile);
         if(shot.velocityApplied)LOG("mortar: VR shot origin %.2f %.2f %.2f target %.2f %.2f %.2f",
             shot.plan.origin.x,shot.plan.origin.y,shot.plan.origin.z,shot.plan.target.x,shot.plan.target.y,shot.plan.target.z);
         else if(shot.plan.valid)LOG("mortar: native launch retained without a matching projectile origin");
@@ -783,6 +785,7 @@ static void Reset(bool restore) {
     AcquireSRWLockExclusive(&lock);
     if(restore)RestoreLocked();
     else {lease={};writtenBones=nullptr;}
+    mortarDrop={};
     visual={};presentedBones=nullptr;
     if(current)current->cycle.Cancel();
     if(current)current->flick={};
@@ -853,7 +856,7 @@ static bool Claims(const Frame& f) {
     return v.grip!=Grip::Free || NearAction(v,hand,scale)
         || (v.boxAvailable && Distance(v.boxContact,hand)<BoxGrabReach*scale)
         || (v.beltAvailable && Distance(v.beltContact,hand)<BeltGrabReach*scale)
-        || (v.rack && fc2vr::launchers::BehindNeck(hand,fc2vr::launchers::BackRoundPose(f),f.worldScale));
+        || (v.rack && fc2vr::launchers::BehindNeck(hand,fc2vr::launchers::BackRoundPose(f),f.worldScale,v.rig->kind==Kind::Mortar));
 }
 static bool Busy(bool retainForegrip=false) {
     AcquireSRWLockShared(&lock);
@@ -906,11 +909,19 @@ static bool PresentationPart(uint8_t* gfx,int bone,fc2vr::presentation::ReloadAm
     ReleaseSRWLockShared(&lock);
     return beltBox || shell;
 }
-static void AddProp(Visual& next,const M4& world) {
+static void AddProp(Visual& next,const M4& world,int kind=-1) {
     if(next.count>=5||!native_throw::Rigid(world))return;
     auto& prop=next.props[next.count++];
     memcpy(prop.matrix,world.m,64);
-    prop.kind=next.rig->kind==Kind::Mortar && next.mortarType==1?9:int(next.rig->kind);
+    prop.kind=kind>=0?kind:(next.rig->kind==Kind::Mortar && next.mortarType==1?9:int(next.rig->kind));
+}
+static void DrawBlueSeat(Visual& next,const M4& pose) {
+    // The packaged mesh stores retail (x,y,z) as (x,z,-y). Undo that basis
+    // conversion when drawing it in the final native hand attachment frame.
+    auto mesh=pose;
+    Put3(mesh.m[1],Read3(pose.m[2]));
+    Put3(mesh.m[2],Scale(Read3(pose.m[1]),-1.f));
+    AddProp(next,mesh,int(Kind::Mortar));
 }
 static bool ResolveMortarRound(const uint8_t* strategy,int type) {
     if(!strategy || (type!=0 && type!=1))return false;
@@ -1015,6 +1026,7 @@ static void Tick(const Frame& f) {
         heldMortarRoundAttachment=nullptr;
         SetMortarRoundVisible(false);
         AcquireSRWLockExclusive(&lock);
+        mortarDrop={};
         visual={};presentedBones=nullptr;
         if(rig->kind==Kind::Mortar && entry.mortar.requested) {
             visual.owner=o;visual.rig=rig;visual.mortar=entry.mortar;visual.blocked=true;
@@ -1024,7 +1036,7 @@ static void Tick(const Frame& f) {
     }
     entry.lastInput=now;
     if(mortar)PlaceMortar(entry,o,f,world,now);
-    const auto* strategy=mortar?MortarStrategy(o):nullptr;
+    auto* strategy=mortar?MortarStrategy(o):nullptr;
     int roundType=strategy?*(const int*)(strategy+0x80):0;
     const auto ammoCycle=mortar?mortarAmmoCycle.exchange(0):0;
     const bool jammed=WeaponJammed();
@@ -1078,7 +1090,7 @@ static void Tick(const Frame& f) {
     auto pickup=rig->shoulder?fc2vr::launchers::BackRoundPose(f):pouch.world;
     const bool available=cycle.CanTakeAmmo(rig->kind,missing-int(cycle.CountSlots()),reserve-int(cycle.CountSlots()));
     const bool ammoReach=armsAllowed && !f.twoHand && available && (rig->shoulder
-        ?fc2vr::launchers::BehindNeck(position,pickup,f.worldScale):hasPouch&&nearPouch);
+        ?fc2vr::launchers::BehindNeck(position,pickup,f.worldScale,mortar):hasPouch&&nearPouch);
     const auto* actionPose=poses.Find(rig->actionPose);
     float travel=0;
     if(actionPose && cycle.CanGrabAction(rig->kind,clip,missing,reserve)) {
@@ -1146,6 +1158,7 @@ static void Tick(const Frame& f) {
         if(cycle.stage!=Stage::Opened || cycle.boxRemoved)next.boxAvailable=false;
         if(cycle.stage!=Stage::Seated)next.beltAvailable=false;
     }
+    bool droppedMortar=false;
     if(result.transfer>0 && manual_pistol::Graph(o)) {
         const int moved=Transfer(clip,capacity,reserve,result.transfer,
             [&](int amount){return manual_pistol::debit(o.controller+8,nullptr,props+0x88,amount);},
@@ -1153,9 +1166,16 @@ static void Tick(const Frame& f) {
         if(moved) {
             clip+=moved;reserve-=moved;ReplanNativeJam(reinterpret_cast<uintptr_t>(o.weapon));
             if(mortar && haveHeld && roundReady) {
+                // The stock post-shot view timer also locks input. Once another tracked
+                // drop has paid for a round, let the next game tick finish that view.
+                // Zero would skip the native expiry callback altogether.
+                auto* viewTime=reinterpret_cast<float*>(strategy+0x98);
+                if(*viewTime>.001f)*viewTime=.001f;
+                droppedMortar=true;
                 entry.mortarSeatAt=now;
                 entry.mortarSeatAttachment=mortarRound.attachment;
                 entry.mortarSeatFrom=held;
+                entry.mortarSeatType=roundType;
             }
             LOG("reload-190: rig=%d loaded=%d reserve=%d",int(rig->kind),clip,reserve);
         }
@@ -1188,9 +1208,16 @@ static void Tick(const Frame& f) {
         }
     }
     if(mortar) {
-        const bool showRound=roundReady && next.mortar.requested && free && cycle.grip==Grip::Ammo && haveHeld;
-        SetMortarRoundVisible(showRound || seating);
-        if(showRound || seating) {
+        const bool showRound=roundReady && next.mortar.requested && (free || waitForHand) && cycle.grip==Grip::Ammo && haveHeld;
+        // The blue item's stock attachment can resume a different animation after release.
+        // Give its short visual transition one owner for both eyes and retain the release pose.
+        const bool blueSeat=entry.mortarSeatType==0 && next.mortar.planted && !showRound && entry.mortarSeatAt
+            && now>=entry.mortarSeatAt && now-entry.mortarSeatAt<MortarSeatMs;
+        SetMortarRoundVisible(showRound || (seating && !blueSeat));
+        if(blueSeat) {
+            DrawBlueSeat(next,MortarSeatPose(entry.mortarSeatFrom,next.mortarModel.mouth,
+                float(now-entry.mortarSeatAt)/MortarSeatMs));
+        } else if(showRound || seating) {
             next.roundAttachment=mortarRound.attachment;
             next.roundSeating=seating;
             next.roundWorld=seating?MortarSeatPose(entry.mortarSeatFrom,next.mortarModel.mouth,
@@ -1210,6 +1237,10 @@ static void Tick(const Frame& f) {
     AcquireSRWLockExclusive(&lock);
     const bool posed=next.showNative||next.hideAmmo||next.beltAvailable||next.fraction>0
         || next.mortar.requested;
+    if(droppedMortar) mortarDrop={f.source,f.roomEpoch,0};
+    else if(mortarDrop.source.sequence && (!next.mortar.planted || !clip || jammed || !controls::MortarControls()
+        || mortarDrop.room!=f.roomEpoch || !manual_pistol::Same(o,visual.owner) || !mortarDrop.Current(f.source)))
+        mortarDrop={};
     visual=next;presentedBones=posed?o.bones:nullptr;
     mortarAttachment=next.mortarAttachment;mortarRoundAttachment=next.roundAttachment;
     heldMortarRoundAttachment=next.roundSeating?nullptr:next.roundAttachment;
@@ -1296,6 +1327,15 @@ unsigned ReadSpecialReloadProps(ReloadRoundVisual* out,unsigned capacity) {
 bool MortarPhysicalMode() {
     return g_c.manualRifleReload && manual_pistol::supported && special_reload::mortarManualLoad
         && special_reload::mortarPose.shell.weaponKey;
+}
+bool MortarDropPress(const fc2vr::authority::Stamp& source) {
+    using namespace special_reload;
+    AcquireSRWLockExclusive(&lock);
+    const bool ready=visual.owner.weapon==g_curWeapon && visual.mortar.planted && !visual.blocked
+        && xr::InputCurrent(visual.stamp,1);
+    const bool press=mortarDrop.Press(source,GetTickCount64(),ready);
+    ReleaseSRWLockExclusive(&lock);
+    return press;
 }
 MortarHudAnchor ReadMortarHudAnchor(fc2vr::tracking::Vec3& position,fc2vr::tracking::Vec3& forward,fc2vr::tracking::Vec3& up) {
     // The original pose format animates the shell hand only. Its right glove still follows the controller.

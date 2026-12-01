@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include "late_pose.h"
 #include "pose_frame.h"
 #include "pose_authority.h"
@@ -140,12 +141,18 @@ template<class Frame> inline Matrix BackRoundPose(const Frame& f) {
     const auto p=f.game.Position(center);
     return {r.x,r.y,r.z,0,u.x,u.y,u.z,0,b.x,b.y,b.z,0,p.x,p.y,p.z,1};
 }
-inline bool BehindNeck(Vec3 hand,const Matrix& back,float scale) {
+inline bool BehindNeck(Vec3 hand,const Matrix& back,float scale,bool mortar=false) {
     if(!std::isfinite(scale)||scale<=0)return false;
     const auto d=Subtract(hand,{back[12],back[13],back[14]});
     const float side=DotProduct(d,{back[0],back[1],back[2]})/scale;
     const float up=DotProduct(d,{back[4],back[5],back[6]})/scale;
     const float rear=DotProduct(d,{back[8],back[9],back[10]})/scale;
+    if(mortar) {
+        // Also accept a reach beside the left ear, where headset cameras
+        // can still see the controller. Keep forward reaches off the vest.
+        const bool atShoulder=rear>=-.14f || (rear>=-.26f && side<=.05f && up>=-.09f);
+        return atShoulder && rear<=.32f && side>=-.36f && side<=.19f && up>=-.28f && up<=.34f;
+    }
     // Wider across the support shoulder than forward toward the vest.
     return side>=-.24f && side<=.19f && up>=-.24f && up<=.22f && rear>=-.14f && rear<=.22f;
 }

@@ -1,5 +1,6 @@
 #pragma once
 #include "pose_frame.h"
+#include "room_scale.h"
 #include <cmath>
 #include <cstdint>
 
@@ -23,6 +24,66 @@ inline bool CanSupport(Vec3 normal,float contactZ,float feetZ) {
 inline bool CanMantle(float pullDown,float handHeight,float eyeHeight,float belowHead) {
     // Grabbing a waist-high rock must establish a hold before stepping onto it.
     return pullDown>=.10f && handHeight<eyeHeight-belowHead;
+}
+
+// These modes place the character directly. Use the same horizontal sliding
+// rule as room-scale walking, and protect the feet and head on vertical pulls.
+template<class Cast>
+Vec3 LimitPull(Vec3 feet,Vec3 step,float height,float radius,Cast&& cast) {
+    using namespace tracking;
+    const float horizontal=std::hypot(step.x,step.y);
+    Vec3 move{};
+    if(horizontal>=.0005f) {
+        move=RoomScaleStep({step.x/horizontal,step.y/horizontal,0},horizontal,radius,
+            [&](Vec3 direction,float reach) {
+                RoomScaleHit nearest{reach};
+                for(float z:{.12f,height*.5f,height-.12f}) {
+                    const Vec3 from{feet.x,feet.y,feet.z+z};
+                    const auto hit=cast(from,direction,reach);
+                    if(!hit.valid) continue;
+                    const float d=DotProduct(Subtract(hit.point,from),direction);
+                    if(d>=0 && d<nearest.distance) nearest={d,hit.normal};
+                }
+                return nearest;
+            });
+    }
+    const float travel=std::fabs(step.z);
+    if(travel>=.0005f) {
+        constexpr float inset=.08f;
+        const float sign=step.z>0?1.f:-1.f;
+        const Vec3 dir{0,0,sign};
+        const auto base=Add(Add(feet,move),{0,0,sign>0?height-inset:inset});
+        const float edge=radius*.7f;
+        const Vec3 footprint[]={{},{edge,0,0},{-edge,0,0},{0,edge,0},{0,-edge,0}};
+        float allowed=travel;
+        for(auto offset:footprint) {
+            const auto from=Add(base,offset);
+            const auto hit=cast(from,dir,allowed+inset);
+            if(hit.valid) allowed=std::clamp((hit.point.z-from.z)*sign-inset,0.f,allowed);
+            if(allowed==0) break;
+        }
+        move.z=sign*allowed;
+    }
+    return move;
+}
+
+template<class Cast>
+bool MantleClear(Vec3 feet,Vec3 landing,float height,float radius,Cast&& cast) {
+    using namespace tracking;
+    const float rim=radius*.7f;
+    const Vec3 footprint[]={{},{rim,0,0},{-rim,0,0},{0,rim,0},{0,-rim,0}};
+    for(auto offset:footprint) {
+        auto from=Add(landing,offset);
+        if(cast(from,{0,0,1},height).valid) return false;
+    }
+    // Move up outside the ledge before crossing its lip. A clear landing on
+    // the far side of a wall alone is insufficient to permit the transfer.
+    const float lift=std::max(0.f,landing.z-feet.z);
+    if(LimitPull(feet,{0,0,lift},height,radius,cast).z+.005f<lift) return false;
+    feet.z+=lift;
+    const Vec3 across{landing.x-feet.x,landing.y-feet.y,0};
+    const auto delta=Subtract(across,LimitPull(feet,across,height,radius,cast));
+    return DotProduct(delta,delta)<=.005f*.005f;
 }
 
 // Cast against retail collision. A projected point on a plane (or the bounds

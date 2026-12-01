@@ -36,10 +36,12 @@ struct State {
 struct Report {
     bool ok = true, accessDenied = false;
     std::vector<std::string> lines;   // "+ text" done, "! text" warning, "x text" failed
+    bool reopenLauncher = false;
 };
 
 // Atomically replace a file, returning a Win32 error code on failure.
 unsigned long WriteAtomic(const std::wstring& path, const void* data, size_t size);
+bool SaveShortcutLauncher(const std::wstring& source, std::wstring& target);
 
 // payload embedded in the launcher (RCDATA)
 struct Blob { const void* data = nullptr; size_t size = 0; };
@@ -54,12 +56,14 @@ Report Install(const Game& g);
 Report Uninstall(const Game& g, bool deleteIni);
 // runs the operation in an elevated copy of the launcher when the folder needs admin rights
 Report RunOperation(const Game& g, const char* op, bool deleteIni);
+Report RunPackageInstaller(const Game& game, const std::wstring& package, bool elevate);
 
 struct LaunchOptions { bool godMode = false, unlimitedAmmo = false, noJam = false, allWeapons = false, skipIntro = true; int coreLimit = 16; std::wstring xrRuntime; };   // xrRuntime: OpenXR manifest for the game (XR_RUNTIME_JSON), empty = Windows default
 bool Launch(const Game& g, const LaunchOptions& o, std::string& err);
 
 // launcher preferences (%LOCALAPPDATA%\FarCry2VR\launcher.ini)
 std::wstring PrefsDir();
+std::wstring LauncherDataDir(); // shared by both editions
 bool UseGameProfile(const Game& g); // explicit --game: isolated preferences/log; seeds existing launch preferences once
 std::wstring GetPref(const wchar_t* section, const wchar_t* key, const wchar_t* def);
 void SetPref(const wchar_t* section, const wchar_t* key, const std::wstring& value);

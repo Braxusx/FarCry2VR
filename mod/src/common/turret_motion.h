@@ -65,4 +65,28 @@ public:
         return float(direction)*(.42f+.58f*std::clamp((std::fabs(error)-.32f)/4.18f,0.f,1.f));
     }
 };
+
+// A deliberate stick turn transfers yaw to the game's pad controls. Re-anchor
+// the hand on the first tracked sample after release so it can carry on there.
+class GripYaw {
+    YawResponse response{};
+    bool stickTurn=false;
+public:
+    void Reset() {*this={};}
+    float WithoutCamera(float stick) {
+        if(std::fabs(stick)<=.4f) return 0;
+        stickTurn=true;
+        return stick;
+    }
+    float Axis(float stick,float motion,float camera,double seconds,float& origin) {
+        const bool turning=std::fabs(stick)>.4f;
+        if(turning || stickTurn) {
+            origin=Wrap(camera+motion);
+            response.Reset();
+            stickTurn=turning;
+            return turning?stick:0;
+        }
+        return -response.Update(origin-motion,camera,seconds);
+    }
+};
 }

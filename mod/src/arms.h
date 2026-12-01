@@ -241,6 +241,7 @@ void RequestSpecialNativeReload();
 struct ReloadRoundVisual {float matrix[16]{};int kind=0;};
 unsigned ReadSpecialReloadProps(ReloadRoundVisual*,unsigned capacity);
 bool MortarPhysicalMode();
+bool MortarDropPress(const fc2vr::authority::Stamp& source);
 bool ContinueMortarSupportGrip(const fc2vr::authority::Stamp& previous,std::uint64_t press,std::uint64_t now);
 bool MortarPlantRequested(fc2vr::tracking::Vec3* viewOrigin=nullptr,float headOffset=0,float scale=1);
 bool MortarPlantReady();

@@ -852,6 +852,49 @@ fc2vr::dealer::Page DealerPage() {
     return fc2vr::dealer::ReadPage(g_magmaEngineSlot.load(std::memory_order_relaxed), Read);
 }
 
+// Magma prepares the catalog before drawing the two eyes. Its shop PageInstance
+// owns the list's visibility, including additive text visible through a modal.
+void UpdateDealerAdvert(bool menu) {
+    static uint32_t hiddenPage=0,hiddenShop=0;
+    if(!menu && !hiddenPage) return;
+    const auto slot=g_magmaEngineSlot.load(std::memory_order_relaxed);
+    uint32_t engine=0,span[2]{},rows[64][2]{};
+    if(!slot || !Read(slot,&engine,4) || !engine || !Read(engine+8,span,sizeof span)
+        || !span[0] || span[1]<span[0] || span[1]-span[0]>sizeof rows || (span[1]-span[0])%8) return;
+    const auto count=(span[1]-span[0])/8;
+    if(count && !Read(span[0],rows,count*sizeof rows[0])) return;
+    uint32_t topId=0;
+    if(count && !Read(rows[count-1][0]+8,&topId,4)) return;
+    constexpr uint32_t ads[]={0x1259c225,0x8b50939f,0xfc57a309,0x623336aa,0x1534063c,
+        0x8c3d5786,0xfb3a6710,0x6b857a81,0x1c824a17}; // COMPUTER_ADVERT_01..09
+    bool advert=menu && count>=2 && std::find(std::begin(ads),std::end(ads),topId)!=std::end(ads);
+    const auto catalog=advert?rows[count-2][0]:hiddenPage;
+    if(!catalog) return;
+    // Restore only a still-attached instance. Discard a mask whose page was
+    // destroyed on exit or load. A new shop may reuse the old address.
+    bool attached=false;
+    for(uint32_t i=0;i<count;++i) if(rows[i][0]==catalog) {attached=true;break;}
+    uint32_t header[0x64/4]{},shop=0,element[0x38/4]{};
+    if(!attached || !Read(catalog,header,sizeof header) || header[8/4]!=0xca8d256b
+        || !header[0x28/4] || header[0x2c/4]-header[0x28/4]!=3*sizeof(uint32_t)
+        || !Read(header[0x28/4],&shop,4) || !shop || !Read(shop,element,sizeof element)
+        || element[4/4]!=catalog || element[8/4]!=0x8d8d67c6) {
+        hiddenPage=hiddenShop=0;
+        return;
+    }
+    auto* flag=reinterpret_cast<uint8_t*>(shop+0x34);
+    if(IsBadWritePtr(flag,1)) return;
+    if(advert) {
+        if((*flag&1)!=0) {
+            hiddenPage=catalog;hiddenShop=shop;
+            *flag&=~1u;
+        }
+    } else {
+        if(hiddenPage==catalog && hiddenShop==shop) *flag|=1u;
+        hiddenPage=hiddenShop=0;
+    }
+}
+
 bool MenuVisibleForCapture() {
     const uint32_t owner=VisibleMenuOwner();
     // Only the render thread records transitions.
