@@ -90,7 +90,7 @@ struct Config {
     float grabMaxMass = 25.0f;    // GrabMaxMass: heaviest loose object a hand can lift (kg)
     float grabMaxSize = 0.8f;     // GrabMaxSize: largest loose object (Havok object radius, m)
     float bodyRadius = 0.30f;     // BodyRadius: held objects are kept this far from the body's centre line (m)
-    fc2vr::LiveValue<int> climbing = 1;           // Climbing: grip buildings to climb them
+    fc2vr::LiveValue<int> climbing = 1;           // Climbing: grip fixed world surfaces
     int   climbMode = 0;          // ClimbMode: 0 set position, 1 velocity, 2 controller out of the world (Home cycles)
     float climbReach = 0.10f;     // ClimbReach: hand to the surface (m)
     float freePitch = 0, freeYaw = 0, freeRoll = 0;
@@ -136,7 +136,7 @@ struct Config {
     float climbTurnSpeed = 120.0f; // ClimbTurnSpeed: right-stick turning on the wall, if the game doesn't turn the body itself (deg/s)
     int   climbHolster = 1;       // ClimbHolster: put the weapon away while climbing, back in hand on the roof
     int   gripInteract = 1;       // GripInteract: 1 = an empty grip press also interacts (E); 0 = X interacts
-    float climbGrace = 1.5f;      // ClimbGrace: after letting go of every hold, hang this long (s); any grip catches a new hold
+    float climbGrace = 1.5f;      // Seconds available to reach another surface after releasing both hands
     float mantleBelowHead = 0.55f; // MantleBelowHead: a hold this far below your eyes pulls you over the edge (m)
     float throwScale = 1.3f;      // ThrowScale: hand speed at release x this = throw speed
     float throwMaxSpeed = 25.0f;  // ThrowMaxSpeed (m/s)

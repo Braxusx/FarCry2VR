@@ -3,6 +3,24 @@
 #include <cstring>
 
 namespace fc2vr::render_visibility {
+struct WorldPasses {
+    bool binocular;
+    bool normalOnFoot;
+    bool localMap;
+};
+
+constexpr WorldPasses PrimaryWorldPasses(bool primaryStereo,int vehicleMode,bool riding,
+                                         bool normalControls,bool localMapView,bool mounted) {
+    if (!primaryStereo) return {};
+    const bool onFoot = vehicleMode == 0 && !riding;
+    const bool normal = onFoot && normalControls;
+    const bool map = onFoot && localMapView;
+    // Both driving and map_driving use mode 1. The cockpit world uses the
+    // tracked eyes even when the ride camera is smoothing a moving vehicle.
+    const bool driver = vehicleMode == 1;
+    return {!mounted && (normal || map || driver), normal, map};
+}
+
 struct Layout {
     uintptr_t configVtable;
     uintptr_t antiPortalVtable;

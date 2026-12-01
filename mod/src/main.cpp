@@ -705,7 +705,7 @@ static PoseFrame PreparePoseFrame(uint32_t sequence, uint8_t* rc, bool stabilize
             body.latest.camera.z-body.latest.root[14]);
         if (riding!=g_riding) LOG("steady camera: %s (ride continuity)",riding ? "riding (off)" : "on foot");
         g_riding=riding;
-        controls::SetPassiveRide(riding && controls::VehicleMode()==0);
+        controls::SetPassiveRide(detector.PassengerControls() && controls::VehicleMode()==0);
         if (g_riding) input.eligible=false;
     }
     GameBasis gb = BasisFromGameCam(rc);
@@ -5116,8 +5116,9 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
             arms::SetHeadWorld(p3, d3, u3);
         }
     }
+    const int vehicleMode = controls::VehicleMode();
     const bool localMapWorld = poseReady && controls::LocalMapControls() && !controls::MenuControls()
-        && !controls::VehicleMode() && !g_riding;
+        && vehicleMode == 0 && !g_riding;
     const bool heldMonocular = controls::MonocularOut();
     static fc2vr::presentation::MonocularCullLens monocularCull;
     fc2vr::presentation::CullLens stereoLens{};
@@ -5309,16 +5310,13 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
         xr::SetCopyBack(afwOn && dlssOn);
         if (dlssOn) dlssfc2::BeginFrame(&jx, &jy);
         arms::PreparePresentation(!g_scopeFrame && !afwOn);
-        const bool primaryWorld = poseReady && g_eyeTex && !g_scopeFrame && !g_dxvkOn
-            && !afw::Wanted() && !controls::MenuControls()
-            && controls::VehicleMode() == 0 && !g_riding;
-        const bool normalControls = controls::NormalControls();
-        const bool mapStereo = primaryWorld && localMapWorld && !controls::MonocularAtFace();
-        const bool normalWorld = primaryWorld && normalControls;
-        // The paper map and lowered monocular both draw the native primary world.
-        const bool binocularWorld = g_stereoOcclusionInstalled && (normalWorld || mapStereo)
-            && !controls::MountedWeapon();
-        const int mapView = mapStereo ? (heldMonocular ? 2 : 1) : 0;
+        const bool primaryStereo = poseReady && g_eyeTex && !g_scopeFrame && !g_dxvkOn
+            && !afw::Wanted() && !controls::MenuControls();
+        const auto worldPasses = fc2vr::render_visibility::PrimaryWorldPasses(primaryStereo,
+            vehicleMode, g_riding, controls::NormalControls(),
+            localMapWorld && !controls::MonocularAtFace(), controls::MountedWeapon());
+        const bool binocularWorld = g_stereoOcclusionInstalled && worldPasses.binocular;
+        const int mapView = worldPasses.localMap ? (heldMonocular ? 2 : 1) : 0;
         static int lastMapView = 0;
         if (mapView != lastMapView) {
             lastMapView = mapView;
@@ -5331,7 +5329,7 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
             for (int e=0;e<2;++e)
                 eyeOrigins[e]=frame.WorldPosition(ToV3(fv.views[e].pose.position));
         }
-        const bool reuseVisibility = normalWorld && !dlssOn && !g_upscale && g_cfg.visibilityReuse
+        const bool reuseVisibility = worldPasses.normalOnFoot && !dlssOn && !g_upscale && g_cfg.visibilityReuse
             && g_geometryJobsInstalled && g_cfg.fixBouncingNpcs
             && g_cfg.npcFixJobThreads && g_sceneJobWorkers.load(std::memory_order_relaxed)==1;
         if (reuseVisibility) {

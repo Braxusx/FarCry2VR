@@ -39,6 +39,7 @@
 #include "common/palm_anchor.h"
 #include "common/body_facing.h"
 #include "common/interaction_view.h"
+#include "common/climb_surface.h"
 #include "common/ied_contact.h"
 #include "common/walking_legs.h"
 #include "common/late_pose.h"
@@ -96,6 +97,11 @@ static std::atomic<float> g_appliedBodyYaw{0};
 static bool g_bodyYawSupported = false;
 static bool g_physicalTurretSupported=false;
 static bool g_useRecordSupported=false;
+static bool NativeVehicleEntry(uint8_t* entity,std::string_view action);
+static bool ReadableUseData(const void* data,size_t size) {return !IsBadReadPtr(data,size);}
+static std::string_view NativeUseName(const void* nativeString) {
+    return fc2vr::interaction::NativeUseName(nativeString,ReadableUseData);
+}
 static void ObserveTurretTarget(uint8_t* monitor);
 static void BodyYawTick(uint8_t* pawn, uint8_t* pd);
 static void UpdateStowedWeapons(uint8_t* pd,uint8_t* gfx,uint8_t* skel,bool suppressDraw);
@@ -3335,10 +3341,10 @@ static bool PhysicsBounds(uint8_t* ent,float* mn,float* mx) {
     }
     return extent>.001f;
 }
-static bool BodyOf(uint8_t* pe, Rigid& r) {
+static uint8_t* RigidBodyOf(uint8_t* pe) {
     // a CPhysRigidEntity (vtable 0x10E64A38): body wrapper +0x30 (vtable 0x10E66EE0) -> hkpRigidBody +0x68;
     // a compound part (vtable 0x10E67958): part object +0x20 (vtable 0x10E67B08) -> hkpRigidBody +0x3C
-    if (!pe || IsBadReadPtr(pe, 0x38) || r.n >= 8) return false;
+    if (!pe || IsBadReadPtr(pe, 0x38)) return nullptr;
     uint8_t* rb = nullptr;
     uintptr_t vt = *(uintptr_t*)pe;
     if (vt == A(0x10E67958)) {
@@ -3348,8 +3354,18 @@ static bool BodyOf(uint8_t* pe, Rigid& r) {
         uint8_t* w = *(uint8_t**)(pe + 0x30);
         if (w && !IsBadReadPtr(w, 0x6C) && *(uintptr_t*)w == A(0x10E66EE0)) rb = *(uint8_t**)(w + 0x68);
     }
-    if (!rb || IsBadReadPtr(rb, 0x1C0)) {
-        static int logged = 0; if (logged < 8) { ++logged; LOG("phys: part %p vtbl %08x: no rigid body", (void*)pe, (unsigned)(vt - g_base + 0x10000000)); }
+    return rb && !IsBadReadPtr(rb,0x1C0)?rb:nullptr;
+}
+static bool BodyOf(uint8_t* pe, Rigid& r) {
+    if(r.n>=8) return false;
+    auto* rb=RigidBodyOf(pe);
+    if(!rb) {
+        static unsigned logged=0;
+        if(pe && logged<8 && !IsBadReadPtr(pe,sizeof(void*))) {
+            ++logged;
+            LOG("phys: part %p vtbl %08x: no rigid body",(void*)pe,
+                unsigned(*reinterpret_cast<uintptr_t*>(pe)-g_base+0x10000000));
+        }
         return false;
     }
     float mi = *(float*)(rb + 0x19C);
@@ -3459,16 +3475,19 @@ static bool AimPoint(float o[3], float d[3], float p[3], float* dist) {
     return true;
 }
 // the entity behind a ray hit's body key (world 0x1048E790 -> object, +8 -> handle, as the game does); owned handle
-static Handle* HitEntity(uint32_t key) {
+static uint8_t* HitPhysicsObject(uint32_t key) {
     void* world = *(void**)A(0x11613D60);
     if (!world) return nullptr;
     typedef uint8_t* (__fastcall *Find_t)(void* world, void* edx, uint32_t key);
+    return ((Find_t)A(0x1048E790))(world, nullptr, key);
+}
+static Handle* PhysicsObjectHandle(uint8_t* o) {
     typedef void (__fastcall *ToHandle_t)(void* obj, void* edx, Handle** out);
-    uint8_t* o = ((Find_t)A(0x1048E790))(world, nullptr, key);
     if (!o) return nullptr;
     Handle* h = nullptr; ((ToHandle_t)A(0x1048ED40))(o + 8, nullptr, &h);
     return h;
 }
+static Handle* HitEntity(uint32_t key) { return PhysicsObjectHandle(HitPhysicsObject(key)); }
 // hand motion history (world), for throws
 struct HandHist { float p[16][3]; double t[16]; int n = 0, i = 0; };
 static HandHist g_hist[2];
@@ -3706,7 +3725,7 @@ static Handle* FindNpc(const float* hp, uint8_t* playerEnt, uint8_t** compOut, f
     return best;
 }
 // ---------------------------------------------------------------- climbing
-// A grip with the hand against a building (a fixed, non-terrain object) holds on there. While at least one hand holds,
+// A grip against fixed world collision holds there. While at least one hand holds,
 // the player's character controller is moved so that the holding hands stay where they grabbed (pull down = go up),
 // with its velocity zeroed (no falling). A hold that ends up below the chest pulls you over the edge (mantle).
 // Player: CCharacterPhysComponent (vtable 0x10E72FE0): +0x80 SetPosition(float*), +0x84 GetPosition(float* out),
@@ -3714,6 +3733,7 @@ static Handle* FindNpc(const float* hp, uint8_t* playerEnt, uint8_t** compOut, f
 struct ClimbHand { bool on = false; float anchor[3] = {}, now[3] = {}; float refStart[3] = {}; unsigned gen = 0; };
 static unsigned g_climbGen = 0;
 static ClimbHand g_climb[2]; static bool g_climbWas = false;
+static fc2vr::interaction::ClimbReach g_climbReach[2];
 static volatile LONG g_climbActive = 0;
 static volatile LONG g_roomMovedAt = 0;
 static bool WalkingAllowed() {
@@ -3860,11 +3880,10 @@ static void BodyYawTick(uint8_t* pawn,uint8_t* pd) {
     ReleaseSRWLockExclusive(&g_bodyYawLock);
 }
 static void CharSetPos(uint8_t* c, const float* p) { typedef void (__fastcall *F)(void*, void*, const float*); alignas(16) float t[4] = { p[0], p[1], p[2], 0 }; ((F)(*(void***)c)[0x80 / 4])(c, nullptr, t); }
-// Snapshot the local native selection after its use query. Only the owner
-// identity is retained. A grip never borrows the monitor or its target handle.
-struct GripUseTarget {
+// Copy the local use offer while its monitor is live. Its entity handle and
+// native action string stay with the game.
+struct GripUseTarget : fc2vr::interaction::GripOffer {
     uint8_t* player=nullptr;
-    uint64_t id=UINT64_MAX;
     fc2vr::tracking::Vec3 point{};
     bool havePoint=false;
     ULONGLONG tick=0;
@@ -3884,42 +3903,56 @@ bool GripInteractionOffered() {
     return offered;
 }
 using fc2vr::interaction::GripSurface;
-static GripSurface ClimbProbe(const float* hp, const float* hr, const float* hb, int hnd, uint8_t* playerEnt, const GripUseTarget& use) {
-    fc2vr::interaction::GripContacts contacts;
-    // pointing direction, palm side, down, plus the other axes (a hand pressed against a wall in any way)
-    float dirs[7][3] = { { -hb[0], -hb[1], -hb[2] }, { hnd ? -hr[0] : hr[0], hnd ? -hr[1] : hr[1], hnd ? -hr[2] : hr[2] }, { 0, 0, -1 },
-                         { hnd ? hr[0] : -hr[0], hnd ? hr[1] : -hr[1], hnd ? hr[2] : -hr[2] }, { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 } };
-    static const float extra[3] = { 0, -1, 0 };
-    for (int di = 0; di < 8; ++di) {
-        float d[3]; if (di < 7) memcpy(d, dirs[di], 12); else memcpy(d, extra, 12);
-        Normalize(d);
-        float from[3] = { hp[0] - d[0] * 0.05f, hp[1] - d[1] * 0.05f, hp[2] - d[2] * 0.05f }, hit[3], n[3]; uint32_t key = 0;
-        if (!GroundRayEx(from, d, 0.05f + g_c.climbReach, hit, n, &key,0x5BF,playerEnt)) continue;
-        Handle* h = HitEntity(key);
-        uint8_t* ent = h ? h->ent : nullptr;
-        const auto id=ent?(uint64_t(h->idHi)<<32)|h->idLo:UINT64_MAX;
-        if(use.id!=UINT64_MAX && id==use.id) {
-            contacts.Add(GripSurface::Use,Dist(hit,hp));
-            HandleRelease(h);
-            continue;
-        }
-        if(use.havePoint) contacts.AddNearbyUsePoint(Read3(hp),Read3(hit),use.point);
-        uint32_t vt = 0;
-        bool ok=!ent && std::isfinite(n[2]) && std::fabs(n[2])<.65f;
-        if (ent && ent != playerEnt) {
-            uint8_t* comp = *(uint32_t*)A(0x10FDE930) ? (uint8_t*)GetComp(ent, 0x10FDE940) : nullptr;
-            vt = comp ? (uint32_t)(*(uintptr_t*)comp - g_base + 0x10000000) : 0;
-            Rigid rg;
-            if (comp && *(uintptr_t*)comp == A(0x10E7BAE8)) ok = true;                                        // static object (buildings)
-            else if (GetRigid(ent, rg) && rg.type == 7) ok = true;                 // fixed parts of structures
-        }
-        LOG("climb: %s hand ray hit %s (entity %p, phys %08x) %.2f m, normal %.2f %.2f %.2f -> %s", hnd ? "right" : "left",
-            ent ? "an object" : "terrain/none", (void*)ent, vt, Dist(hit, hp), n[0], n[1], n[2], ok ? "climbable" : "not climbable");
-        HandleRelease(h);
-        if(ok && use.id==UINT64_MAX) return GripSurface::Climb;
-        if(ok) contacts.Add(GripSurface::Climb,Dist(hit,hp));
+// Decide from the physics part the hand actually hit. A compound building
+// can contain both fixed and movable pieces.
+static bool FixedClimbHit(uint32_t key,uint8_t* object,uint8_t* entity,uint8_t* player) {
+    if(entity && entity==player) return false;
+    const auto type=object?*reinterpret_cast<uintptr_t*>(object):0;
+    if(type==A(0x10E67958) || type==A(0x10E64A38)) {
+        if(auto* body=RigidBodyOf(object)) return body[0xd8]==7;
     }
-    return contacts.Nearest();
+    // The terrain key and batched scenery parts such as bark can have no
+    // game entity. Unidentified, ownerless collision objects cannot grant a hold.
+    if(!entity) return key==0 || type==A(0x10E67958);
+    auto* comp=*reinterpret_cast<uint32_t*>(A(0x10FDE930))?GetComp(entity,0x10FDE940):nullptr;
+    if(comp && *reinterpret_cast<uintptr_t*>(comp)==A(0x10E7BAE8)) return true;
+    Rigid rigid;
+    return GetRigid(entity,rigid) && rigid.type==7;
+}
+static GripSurface ClimbProbe(const float* hp,const float* hr,const float* hb,int hand,uint8_t* player,
+                              const GripUseTarget& use,const float* head,float* contact) {
+    using namespace fc2vr;
+    const auto palm=Read3(hp);
+    interaction::GripContacts contacts;
+    const auto entryVehicle=use.vehicleEntry?use.id:use.RecentVehicle(GetTickCount64());
+    float feet[3];
+    if(!EntPos(player,feet)) return GripSurface::None;
+    auto cast=[&](tracking::Vec3 from,tracking::Vec3 direction,float length) {
+        climb_surface::Hit hit;
+        hit.valid=GroundRayEx(&from.x,&direction.x,length,&hit.point.x,&hit.normal.x,&hit.key,0x5BF,player);
+        return hit;
+    };
+    auto consider=[&](const climb_surface::Hit& hit) {
+        auto* object=HitPhysicsObject(hit.key);
+        auto* h=PhysicsObjectHandle(object);
+        auto* entity=h?h->ent:nullptr;
+        const auto id=entity?(uint64_t(h->idHi)<<32)|h->idLo:UINT64_MAX;
+        const bool selected=use.id!=UINT64_MAX && id==use.id;
+        // A parked car can expose a fixed collision part. Touching that car
+        // while its seat is offered is still entry, anywhere on its door.
+        const bool atVehicle=entryVehicle!=UINT64_MAX && id==entryVehicle;
+        const bool support=!atVehicle && climb_surface::CanSupport(hit.normal,hit.point.z,feet[2])
+            && FixedClimbHit(hit.key,object,entity,player);
+        contacts.AddHit(palm,hit.point,support,selected,use.havePoint?&use.point:nullptr);
+        HandleRelease(h);
+        return use.id==UINT64_MAX && contacts.Nearest()==GripSurface::Climb;
+    };
+    const auto eyes=head?Read3(head):tracking::Vec3{};
+    climb_surface::Probe(palm,tracking::Scale(Read3(hb),-1),tracking::Scale(Read3(hr),hand?-1.f:1.f),
+                         head?&eyes:nullptr,g_c.climbReach,cast,consider);
+    const auto result=contacts.Nearest();
+    if(result==GripSurface::Climb) Put3(contact,contacts.climbPoint);
+    return result;
 }
 // Climb modes (Home key cycles, for testing): 0 = set the controller's position every frame; 1 = steer it with its
 // velocity only; 2 = take the controller out of the physics world while climbing and set its position.
@@ -4065,14 +4098,14 @@ static bool ReconcileTransitionHolster(uint8_t* player,uint64_t shoreUntil) {
     return true;
 }
 static float g_climbGrace = 0, g_climbGraceT = 0;   // hang time after both grips are released (s), time left
-static bool ClimbHanging() { return g_climbGraceT > 0; }
+static bool ClimbOwnsHands() { return g_climbWas || g_climb[0].on || g_climb[1].on; }
 static void CharEnable(uint8_t* c, bool on) { typedef void (__fastcall *F)(void*, void*, int); ((F)(*(void***)c)[0xB4 / 4])(c, nullptr, on ? 1 : 0); }
 // The body follows the most recently grabbing hand: its movement in the room since the grab (tracking space, which
 // doesn't lag behind the game like the hand's world position does) moves the body the opposite way.
-static void ClimbUpdate(uint8_t* playerEnt, const Frame& f, float dt) {
+static void ClimbUpdate(uint8_t* playerEnt, const Frame& f, float dt, bool onFoot) {
     if (g_climbMode < 0) g_climbMode = g_c.climbMode;
-    HolsterKeepAway();
-    g_climbGrace = (f.handValid || f.leftValid) ? g_c.climbGrace : 0;
+    if(onFoot) HolsterKeepAway();
+    g_climbGrace = onFoot && g_c.handGrab && (f.handValid || f.leftValid) ? g_c.climbGrace : 0;
     auto refDirToWorld = [&](const float* r, float* o) { Put3(o, f.game.Direction(Read3(r))); };
     int act = -1;
     for (int i = 0; i < 2; ++i) if (g_climb[i].on && (act < 0 || g_climb[i].gen > g_climb[act].gen)) act = i;
@@ -4118,7 +4151,13 @@ static void ClimbUpdate(uint8_t* playerEnt, const Frame& f, float dt) {
                 return;
             }
         }
-        if (g_climbWas && c) { if (modeUsed == 2) CharEnable(c, true); CharSetVel(c, 0, 0, 0); LOG("climb: let go"); if (!g_userHolster && !g_holdHolster) HolsterLock(playerEnt, false); }
+        if (g_climbWas && c) {
+            if (modeUsed == 2) CharEnable(c, true);
+            CharSetVel(c, 0, 0, 0);
+            if (!g_userHolster && !g_holdHolster && g_lockEnt==playerEnt && !LoadingTransition())
+                HolsterLock(playerEnt, false, onFoot);
+            LOG("climb: let go");
+        }
         g_climbWas = false; lastGen = 0; g_climbGraceT = 0; holdValid = false; return;
     }
     if (g_climbGraceT > 0) { LOG("climb: caught a new hold while hanging"); g_climbGraceT = 0; }
@@ -4144,12 +4183,14 @@ static void ClimbUpdate(uint8_t* playerEnt, const Frame& f, float dt) {
     static int frame = 0;
     if ((++frame % 10) == 0) { float e[3]; EntPos(playerEnt, e); LOG("climb: pos %.2f %.2f %.2f target %.2f %.2f %.2f entity z %.2f (hand moved %.2f %.2f %.2f in the room)", p[0], p[1], p[2], target[0], target[1], target[2], e[2], dref[0], dref[1], dref[2]); }
     // over the edge: the holding hand is below the chest (room space) -> climb onto what is in front of the hold
-    if (f.headValid && refNow[1] < f.headO[1] - g_c.mantleBelowHead) {
+    if (f.headValid && fc2vr::climb_surface::CanMantle(dref[1],refNow[1],f.headO[1],g_c.mantleBelowHead)) {
         float fw[3]; refDirToWorld(f.headF, fw); fw[2] = 0; Normalize(fw);
         const float* a = g_climb[act].anchor;   // world point of the hold (taken when it was grabbed)
         float aw[3] = { a[0], a[1], a[2] };
         float probe[3] = { aw[0] + fw[0] * 0.45f, aw[1] + fw[1] * 0.45f, aw[2] + 1.2f }, down[3] = { 0, 0, -1 }, floor[3];
-        if (GroundRay(probe, down, 1.6f, floor) && floor[2] > aw[2] - 0.4f) {
+        float normal[3];
+        if (GroundRayEx(probe,down,1.6f,floor,normal,nullptr,0x5BF,playerEnt)
+            && normal[2]>=.65f && floor[2]>aw[2]-.4f) {
             float feet[3] = { p[0] + footOfs[0], p[1] + footOfs[1], p[2] + footOfs[2] };
             for (int k = 0; k < 3; ++k) p[k] += floor[k] - feet[k];
             p[2] += 0.05f;
@@ -4914,6 +4955,42 @@ static void TraceTestFireState() {
 }
 #include "arms_pump_audio.inl"
 #include "arms_vehicle_repair.inl"
+static void ResolveFreeGrip(int hand,const Frame& f,const M4& palm,uint8_t* player,bool pressed,bool held,
+                            bool canClimb,bool useReady,bool& usedThisFrame) {
+    auto& reach=g_climbReach[hand];
+    if(usedThisFrame || controls::WeaponSwapAiming()) {reach.pending=false;return;}
+    const auto now=GetTickCount64();
+    const bool contextUse=!ClimbOwnsHands() && g_c.gripInteract && useReady && !f.map && !f.phone
+        && !controls::MapOpen() && !controls::PhoneOut() && controls::InteractionControls();
+    GripUseTarget target;
+    if(g_gripMonitorInstalled && (canClimb || contextUse)) {
+        Lock(); target=g_gripTarget; Unlock();
+        if(target.player!=player || now-target.tick>250) target={};
+    }
+    const bool seatOffered=target.vehicleEntry || target.RecentVehicle(now)!=target.NoTarget;
+    const bool allowUse=contextUse && (seatOffered || !PhysicalRepairGripNearHood());
+    float contact[3]{};
+    const auto action=reach.Step(now,Read3(palm.m[3]),pressed,held,canClimb,allowUse,g_gripMonitorInstalled,
+        target,[&]() {
+            const auto head=f.game.Position(Read3(f.headO));
+            return ClimbProbe(palm.m[3],palm.m[0],palm.m[2],hand,player,target,f.headValid?&head.x:nullptr,contact);
+        });
+    if(action==GripSurface::Climb) {
+        auto& hold=g_climb[hand];
+        hold.on=true; hold.gen=++g_climbGen;
+        memcpy(hold.anchor,contact,sizeof contact); memcpy(hold.now,palm.m[3],sizeof contact);
+        // The other hand can still be reaching for the face. Its squeeze now belongs to climbing.
+        g_climbReach[1-hand].DisarmUse();
+        xr::Haptic(hand,.5f,.05f);
+        LOG("climb: %s hand holds on",hand?"right":"left");
+    } else if(action==GripSurface::Use) {
+        usedThisFrame=true;
+        g_climbReach[1-hand].pending=false;
+        g_useRequest=true; if(g_useCallback) g_useCallback();
+        LOG("hands: %s grip -> interact",hand?"right":"left");
+    }
+}
+
 static void HandInteract(uint8_t* pawn, uint8_t* pd) {
     ConsumeNotebookArms();
     InterlockedIncrement(&g_jamEpoch);
@@ -4921,6 +4998,7 @@ static void HandInteract(uint8_t* pawn, uint8_t* pd) {
     if(gripSetting>=0) {
         g_c.gripInteract=gripSetting!=0;
         for(auto& gate:g_notebookGripRearm) gate.Changed();
+        for(auto& reach:g_climbReach) reach.pending=false;
         g_useRequest=false;
         controls::CancelPendingUse();
         // This setting owns only the empty-grip use fallback. Do not reset the
@@ -4937,15 +5015,21 @@ static void HandInteract(uint8_t* pawn, uint8_t* pd) {
     Handle* player = *(Handle**)(pawn + 8);
     uint8_t* playerEnt = player ? player->ent : nullptr;
     Frame f; Lock(); f = g_frame; Unlock();
-    if(!int(g_c.climbing) && g_climbWas && playerEnt) {
-        ClimbUpdate(playerEnt,f,0);
+    const bool climbControls=controls::LocomotionControls() && !f.map && !f.phone
+        && !controls::MapOpen() && !controls::PhoneOut() && !controls::VehicleMode() && !controls::MountedWeapon();
+    const bool canClimb=g_c.climbing && g_c.handGrab && climbControls;
+    if(!canClimb && ClimbOwnsHands()) {
+        for(auto& hold:g_climb) hold.on=false;
+        for(auto& reach:g_climbReach) reach.pending=false;
+        ClimbUpdate(playerEnt,f,0,climbControls);
         InterlockedExchange(&g_climbActive,0);
     }
-    if (!f.valid || g_camBoneSeq == 0) {native_throw::Clear(true);return;}
+    if (!f.valid || g_camBoneSeq == 0) {for(auto& reach:g_climbReach) reach.pending=false;native_throw::Clear(true);return;}
     f.game=f.gameplay; // physics/interaction ownership never follows presentation cancellation
     if (!xr::InputCurrent()) {
         if(xr::InputPublicationPaused()) {
             for(auto& history:g_hist) history.n=0;
+            for(auto& reach:g_climbReach) reach.pending=false;
             return;
         }
         controls::CancelPendingInput(true);
@@ -5136,6 +5220,7 @@ static void HandInteract(uint8_t* pawn, uint8_t* pd) {
     if(!g_c.handGrab)return;
     if (controls::VehicleMode() != 0 || (controls::PassiveRide() && !g_climbWas && !g_climb[0].on && !g_climb[1].on)) {   // an existing climb keeps authority
         for (int i = 0; i < 2; ++i) {
+            g_climbReach[i].pending=false;
             if (g_held[i].active) { HandleRelease(g_held[i].h); g_held[i] = Held{}; }
             const bool tracked=i?f.handValid:f.leftValid;
             const float squeeze=i?f.rSqueeze:f.lSqueeze;
@@ -5152,7 +5237,12 @@ static void HandInteract(uint8_t* pawn, uint8_t* pd) {
         const bool notebookUseAllowed=g_notebookGripRearm[hnd].Allow(sq,.35f,valid);
         bool grip = valid && sq > (g_gripPrev[hnd] ? 0.35f : 0.6f);
         bool press = grip && !g_gripPrev[hnd];
-        g_gripPrev[hnd] = grip;
+        // A tracking gap cannot supply the release edge for a new world grip.
+        g_gripPrev[hnd] = !valid || (hnd?f.handSynth:f.leftSynth) || grip;
+        auto& reach=g_climbReach[hnd];
+        if(reach.pending && (!climbControls || (!canClimb && reach.waitingVehicle==reach.NoTarget)
+            || repairing || controls::PhysicalThrowClaimed(hnd) || controls::TurretGripClaimed()
+            || g_held[hnd].active || g_npc[hnd].on || g_climb[hnd].on)) reach.pending=false;
         if(repairing) continue;
         if(controls::PhysicalThrowClaimed(hnd) && !g_held[hnd].active && !g_climb[hnd].on && !g_npc[hnd].on)continue;
         if(controls::TurretGripClaimed() && !g_held[hnd].active && !g_climb[hnd].on && !g_npc[hnd].on) continue;
@@ -5252,7 +5342,7 @@ static void HandInteract(uint8_t* pawn, uint8_t* pd) {
             continue;
         }
         if (g_climb[hnd].on) {   // a hand holding on to a building: nothing else while the grip is held
-            if (!grip || !valid) { g_climb[hnd].on = false; LOG("climb: %s hand let go", hnd ? "right" : "left"); }
+            if (!grip || (hnd?f.handSynth:f.leftSynth)) { g_climb[hnd].on = false; LOG("climb: %s hand let go", hnd ? "right" : "left"); }
             else memcpy(g_climb[hnd].now, hp, 12);
             continue;
         }
@@ -5347,14 +5437,12 @@ static void HandInteract(uint8_t* pawn, uint8_t* pd) {
             continue;
         }
         if (!valid || (hnd?f.handSynth:f.leftSynth) || !physicalSettingReady || !free
-            || (hnd && controls::RightHandInHolsterZone())) continue;
+            || (hnd && controls::RightHandInHolsterZone())) {reach.pending=false;continue;}
         if(!grip && notebookUseAllowed) emptyGripReady=true;
-        if(!press) continue;   // only a fresh tracked grip can acquire an object
-        // already climbing: any grip takes a new hold right where the hand is (you never fall while a grip is held)
-        if (int(g_c.climbing) && (g_climb[0].on || g_climb[1].on || ClimbHanging())) {
-            g_climb[hnd].on = true; memcpy(g_climb[hnd].anchor, hp, 12); memcpy(g_climb[hnd].now, hp, 12); g_climb[hnd].gen = ++g_climbGen;
-            xr::Haptic(hnd, 0.5f, 0.05f);
-            LOG("climb: %s hand takes the next hold", hnd ? "right" : "left");
+        // During a climb the free hand can reach for another surface, including during release grace.
+        if(!press || ClimbOwnsHands()) {
+            if(press || reach.pending)
+                ResolveFreeGrip(hnd,f,Hm,playerEnt,press,grip,canClimb,notebookUseAllowed,usedThisFrame);
             continue;
         }
         // a pickup within reach?
@@ -5423,37 +5511,18 @@ static void HandInteract(uint8_t* pawn, uint8_t* pd) {
                 continue;
             }
         }
-        const bool allowUse=g_c.gripInteract && notebookUseAllowed && controls::InteractionControls()
-            && !controls::WeaponSwapAiming() && !PhysicalRepairGripNearHood();
-        GripUseTarget target;
-        if(allowUse) {
-            Lock();target=g_gripTarget;Unlock();
-            if(target.player!=playerEnt || GetTickCount64()-target.tick>250) target={};
-        }
-        const auto surface=g_c.climbing?ClimbProbe(hp,hr,hb,hnd,playerEnt,target):GripSurface::None;
-        if (surface==GripSurface::Climb) {
-            g_climb[hnd].on = true; memcpy(g_climb[hnd].anchor, hp, 12); memcpy(g_climb[hnd].now, hp, 12); g_climb[hnd].gen = ++g_climbGen;
-            xr::Haptic(hnd, 0.5f, 0.05f);
-            LOG("climb: %s hand holds on", hnd ? "right" : "left");
-            continue;
-        }
-        // nothing grabbed: the grip is the game's interact (E / pad Y) - doors, turrets, weapons on the ground. The game
-        // decides which ordinary object is in reach. Both empty hands can interact.
-        if (!allowUse || usedThisFrame || (g_gripMonitorInstalled && target.id==UINT64_MAX)) continue;
-        usedThisFrame=true;
-        g_useRequest = true; if (g_useCallback) g_useCallback();
-        LOG("hands: %s grip -> interact", hnd ? "right" : "left");
+        ResolveFreeGrip(hnd,f,Hm,playerEnt,true,grip,canClimb,notebookUseAllowed,usedThisFrame);
     }
     const bool canTeachUse=emptyGripReady && g_c.gripInteract && controls::InteractionControls()
-        && !controls::WeaponSwapAiming() && !ClimbHanging() && !PhysicalRepairGripNearHood();
+        && !controls::WeaponSwapAiming() && !ClimbOwnsHands() && !PhysicalRepairGripNearHood();
     g_emptyGripAt.store(canTeachUse?GetTickCount64():0,std::memory_order_relaxed);
     if(!repairing) {
         if (int(g_c.contactPush)) ContactPush(f, playerEnt, toWorld, weapon);
         MacheteSwing(f, playerEnt, toWorld, weapon);
     }
-    if (int(g_c.climbing) || g_climbWas) {
+    if (canClimb) {
         InterlockedExchange(&g_climbActive,(g_climbWas || g_climb[0].on || g_climb[1].on) ? 1 : 0);
-        ClimbUpdate(playerEnt, f, dt);
+        ClimbUpdate(playerEnt, f, dt,climbControls);
         InterlockedExchange(&g_climbActive,(g_climbWas || g_climb[0].on || g_climb[1].on) ? 1 : 0);
     }
     SnapUpdate(playerEnt, dt);
@@ -5766,7 +5835,7 @@ static void RetireInteractionOwner() {
     for(int h=0;h<2;++h) {
         HandleRelease(g_held[h].h);g_held[h]={};
         HandleRelease(g_npc[h].h);g_npc[h]={};
-        g_climb[h]={};g_hist[h]={};g_gripPrev[h]=true;
+        g_climb[h]={};g_climbReach[h]={};g_hist[h]={};g_gripPrev[h]=true;
     }
     for(auto& fall:g_fall){HandleRelease(fall.h);fall={};}
     for(auto& force:g_npcForce)force={};
@@ -6380,12 +6449,8 @@ static UseMon_t o_UseMon = nullptr;
 // The committed interaction record starts at self+14h. The native usage
 // distinguishes a boat's mounted gun from the other uses of its hull entity.
 static bool SelectedMountedUse(const uint8_t* monitor,const Handle& handle) {
-    constexpr char use[]="use_mounted_weapon";
-    if(!g_useRecordSupported || IsBadReadPtr(monitor+0x14,0x30)
-        || *(const uint32_t*)(monitor+0x14)!=handle.idLo || *(const uint32_t*)(monitor+0x18)!=handle.idHi
-        || *(const uint32_t*)(monitor+0x30)!=sizeof(use)-1 || *(const uint32_t*)(monitor+0x34)<sizeof(use)-1) return false;
-    const auto text=*(const char* const*)(monitor+0x20);
-    return text && !IsBadReadPtr(text,sizeof use) && !std::memcmp(text,use,sizeof use);
+    const auto id=(uint64_t(handle.idHi)<<32)|handle.idLo;
+    return g_useRecordSupported && fc2vr::interaction::SelectedUseName(monitor,id,ReadableUseData)=="use_mounted_weapon";
 }
 // This only observes the native target. PulseUse still performs all native
 // eligibility/LOS checks, animation and collision handling when actually used.
@@ -6406,7 +6471,7 @@ static void ObserveTurretTarget(uint8_t* monitor) {
         Frame f;Lock();f=g_frame;Unlock();
         if(target && f.valid && f.handValid && f.leftValid && !f.handSynth && !f.leftSynth &&
            f.handAuthority && f.leftAuthority && xr::InputCurrent(f.source,0) && xr::InputCurrent(f.source,1) &&
-           !g_held[0].active && !g_held[1].active && !g_climb[0].on && !g_climb[1].on &&
+           !g_held[0].active && !g_held[1].active && !ClimbOwnsHands() &&
            !g_npc[0].on && !g_npc[1].on && controls::ThrowAimHand()<0 && !controls::PhysicalThrowClaimed(0) && !controls::PhysicalThrowClaimed(1)) {
             const auto l=f.gameplay.Position(Read3(f.lgripO)),r=f.gameplay.Position(Read3(f.gripO));
             float lp[3],rp[3];Put3(lp,l);Put3(rp,r);
@@ -6434,14 +6499,23 @@ static void ObserveTurretTarget(uint8_t* monitor) {
 static void ObserveGripTarget(const uint8_t* monitor,uint8_t* player) {
     GripUseTarget target;
     target.player=player;target.tick=GetTickCount64();
+    uint64_t candidate=UINT64_MAX;
     const auto h=*reinterpret_cast<Handle* const*>(monitor+0x10);
     if(h && !IsBadReadPtr(h,sizeof *h) && h->ent && !IsBadReadPtr(h->ent+8,8)
         && !std::memcmp(h->ent+8,&h->idLo,8)) {
-        target.id=(uint64_t(h->idHi)<<32)|h->idLo;
-        target.havePoint=!std::memcmp(monitor+0x14,&h->idLo,8);
-        if(target.havePoint) target.point=Read3(reinterpret_cast<const float*>(monitor+0x38));
+        candidate=(uint64_t(h->idHi)<<32)|h->idLo;
+        const auto action=fc2vr::interaction::SelectedUseName(monitor,candidate,ReadableUseData);
+        if(!action.empty()) {
+            target.id=candidate;
+            target.vehicleEntry=NativeVehicleEntry(h->ent,action);
+            target.point=Read3(reinterpret_cast<const float*>(monitor+0x38));
+            target.havePoint=std::isfinite(target.point.x) && std::isfinite(target.point.y) && std::isfinite(target.point.z);
+        }
     }
-    Lock();g_gripTarget=target;Unlock();
+    Lock();
+    target.RememberVehicle(g_gripTarget.player==player?g_gripTarget:GripUseTarget{},candidate,target.tick);
+    g_gripTarget=target;
+    Unlock();
 }
 static void __fastcall Hook_UseMon(uint8_t* self, void* edx, uint32_t a, uint32_t b) {
     bool mine = false;
@@ -6603,6 +6677,7 @@ static float UseViewAngle(void* cand, const float* pos) {
     float a = acosf(fmaxf(-1.0f, fminf(1.0f, (v[0] * UseDirection()[0] + v[1] * UseDirection()[1] + v[2] * UseDirection()[2]) / d))) * 57.29578f;
     return fmaxf(0.0f, a - asinf(rad / d) * 57.29578f);
 }
+#include "arms_vehicle_entry.inl"
 static bool __fastcall Use_IsUsable(void* self, void* edx, void* cand, void* usage, float* pos) {
     float cone = -1;
     if(g_swapQuery.offer.target) {
@@ -6616,7 +6691,11 @@ static bool __fastcall Use_IsUsable(void* self, void* edx, void* cand, void* usa
             const float* p0 = (const float*)(e0 + 0x60);
             float v[3] = { p0[0] - g_useHeadO[0], p0[1] - g_useHeadO[1], p0[2] - g_useHeadO[2] };
             float l = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
-            if (l > 0.05f && l < 4.0f) {
+            const auto* handle=reinterpret_cast<const Handle*>(h0);
+            if(!g_swapQuery.offer.target && l<12.f && !IsBadReadPtr(handle,sizeof *handle)
+                && VehicleEntryAim(*handle,g_useCandPt)) {
+                g_useCandOn=true;
+            } else if (l > 0.05f && l < 4.0f) {
                 cone = UseViewAngle(cand,p0);
                 if (cone <= g_c.useCone) { memcpy(g_useCandPt,p0,12); g_useCandOn = true; }
             }
@@ -6630,7 +6709,7 @@ static bool __fastcall Use_IsUsable(void* self, void* edx, void* cand, void* usa
     // physics box when it has one, else the use point it reports) must be within UseCenter - the same margin on all sides
     if (r && g_c.useCenter > 0 && g_useThread == GetCurrentThreadId()) {
         float a = UseViewAngle(cand, pos);
-        if (a > g_c.useCenter) r = false;
+        if (a > g_c.useCenter && !VehicleEntryWithinReach(cand,usage,pos)) r = false;
         static int nl = 0; if (nl < 20 && a < 1e8f) { ++nl; DLOG("use: candidate %.0f deg outside its bounds from the view centre -> %s", a, r ? "offered" : "not offered"); }
     }
     bool aimed = g_useCandOn; g_useCandOn = false;

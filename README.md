@@ -2,11 +2,11 @@
 
 A native stereo OpenXR mod for **Far Cry 2**, developed by **Braxus** and **[thefreemike](https://github.com/thefreemike31)**.
 
-**[Download Far Cry 2 VR 1.1.1 for Steam and GOG](https://github.com/Braxusx/FarCry2VR/releases/download/v1.1.1/FarCry2VR-Launcher_1.1.1.exe)** | [Patch notes](docs/RELEASE_NOTES_1.1.1.md)
+**[Download Far Cry 2 VR 1.1.2 for Steam and GOG](https://github.com/Braxusx/FarCry2VR/releases/download/v1.1.2/FarCry2VR-Launcher_1.1.2.exe)** | [Patch notes](docs/RELEASE_NOTES_1.1.2.md)
 
 The game renders each eye itself through its own engine, with the headset's per-eye projection, so the image has correct depth and scale. It is not a 3D re-projection. Output goes through **OpenXR**. Development and testing used a Meta Quest 3 through Virtual Desktop (VDXR), but any OpenXR runtime should work.
 
-**Version 1.1.1** supports the Steam and GOG 1.03 editions with one launcher. It adds controller navigation at the dealer, makes the opening objectives easier to follow, and fixes the manual mortar reload. [Full 1.1.1 changes](docs/RELEASE_NOTES_1.1.1.md) · [Previous 1.1 release notes](docs/RELEASE_NOTES_1.1.md)
+**Version 1.1.2** fixes the frame-rate drop when driving into Pala, improves hand climbing on buildings, rocks and bridges, and makes car doors easier to use. One launcher supports the Steam and GOG 1.03 editions. [Full 1.1.2 changes](docs/RELEASE_NOTES_1.1.2.md) · [1.1.1 release notes](docs/RELEASE_NOTES_1.1.1.md) · [1.1 release notes](docs/RELEASE_NOTES_1.1.md)
 
 
 On first launch, including an upgrade from 1.0.4, choose **Immersive** for hands-on controls or **Classic** for button controls. Each opens a preview. Mix choices for weapons, reloads, jams, doors, driving, climbing and comfort before selecting **Save and finish**. Press **B** on the opening page to keep your current settings. Reopen setup under **Options > VR Settings > Play style setup**.
@@ -84,7 +84,7 @@ For a support report, enable **Startup settings > Record diagnostic logs**, appl
 
 ## Install
 
-1. Download **FarCry2VR-Launcher_1.1.1.exe** from the [GitHub releases page](https://github.com/Braxusx/FarCry2VR/releases).
+1. Download **FarCry2VR-Launcher_1.1.2.exe** from the [GitHub releases page](https://github.com/Braxusx/FarCry2VR/releases).
 2. Close Far Cry 2. Open the launcher, choose your Steam or GOG game folder and select **Install VR mod** for a new installation or **Reinstall / update** to upgrade. The launcher keeps your settings and saved weapon holds.
 3. Make sure the game is set to **DirectX 10** (see above).
 4. Start your OpenXR runtime (for example Virtual Desktop), then start the game from the launcher.
@@ -135,7 +135,9 @@ Mission conversations and folders still use the normal **Use** action. If a miss
 | Right grip | Draw from a holster. Grip in front of you with the map open to take out the monocular. |
 | Menu | Pause. On SteamVR, press A and X together. |
 
-With **Grab to climb** and grip interaction enabled, reach for the door the game is offering and squeeze either empty hand to open it. Grip a nearby cliff face or wall to climb. While hanging, the next grip takes another hold. Once seated, use the wheel or boat lever as usual.
+With **Grab to climb** enabled, touch a wall, tree, boulder or bridge, squeeze an empty hand and pull it down. Reach for another surface with your free hand to continue. Pull a low hold down to climb over a ledge.
+
+With grip interaction enabled, squeeze either empty hand to open an offered door. At a car door, an empty grip or the regular Use button enters the seat the game offers. Once seated, use the wheel or boat lever as usual.
 
 An **IED** replaces your sidearm. Draw it from your right hip. With controller aiming, touch the charge to the ground, a wall or a solid object and press the right trigger. You can press the side of the charge against the surface while pointing your hand along it. Pressing in open space tosses it. The left trigger switches between the charge and remote. With the remote in hand, press the right trigger to activate your placed charges.
 

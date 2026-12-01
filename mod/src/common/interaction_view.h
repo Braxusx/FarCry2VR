@@ -1,9 +1,37 @@
 #pragma once
 #include "pose_frame.h"
+#include <cstdint>
 #include <limits>
 #include <cmath>
+#include <cstring>
+#include <string_view>
 
 namespace fc2vr::interaction {
+// Dunia's Win32 string stores up to 15 bytes inline. Longer names have a
+// pointer in the same slot. The caller consumes the view in the native callback.
+template<typename Readable>
+std::string_view NativeUseName(const void* nativeString,Readable readable) {
+    const auto* bytes=static_cast<const unsigned char*>(nativeString);
+    if(!bytes || !readable(bytes,0x1c)) return {};
+    std::uint32_t length,capacity;
+    std::memcpy(&length,bytes+0x14,sizeof length);
+    std::memcpy(&capacity,bytes+0x18,sizeof capacity);
+    if(!length || length>255 || length>capacity) return {};
+    const char* name=reinterpret_cast<const char*>(bytes+4);
+    if(capacity>=16) {
+        std::memcpy(&name,bytes+4,sizeof name);
+        if(!name || !readable(name,length+1)) return {};
+    }
+    if(name[length]!=0 || std::memchr(name,0,length)) return {};
+    return {name,length};
+}
+template<typename Readable>
+std::string_view SelectedUseName(const unsigned char* monitor,std::uint64_t candidate,Readable readable) {
+    if(!monitor || candidate==UINT64_MAX || !readable(monitor+0x14,8)) return {};
+    std::uint64_t published;
+    std::memcpy(&published,monitor+0x14,sizeof published);
+    return published==candidate?NativeUseName(monitor+0x1c,readable):std::string_view{};
+}
 struct Ray { tracking::Vec3 origin{}, direction{}; bool valid=false; };
 inline Ray MakeRay(tracking::Vec3 origin,tracking::Vec3 direction,bool allowed) {
     Ray ray;
@@ -13,9 +41,93 @@ inline Ray MakeRay(tracking::Vec3 origin,tracking::Vec3 direction,bool allowed) 
     ray={origin,{direction.x/length,direction.y/length,direction.z/length},true}; return ray;
 }
 enum class GripSurface { None, Climb, Use };
+
+struct GripOffer {
+    static constexpr std::uint64_t NoTarget=UINT64_MAX;
+    std::uint64_t id=NoTarget;
+    bool vehicleEntry=false;
+    std::uint64_t recentVehicle=NoTarget,vehicleAt=0;
+
+    std::uint64_t RecentVehicle(std::uint64_t now) const {return now-vehicleAt<=150?recentVehicle:NoTarget;}
+    void RememberVehicle(const GripOffer& previous,std::uint64_t candidate,std::uint64_t now) {
+        if(vehicleEntry) {recentVehicle=id;vehicleAt=now;}
+        else if(id==NoTarget && previous.RecentVehicle(now)!=NoTarget
+            && (candidate==NoTarget || candidate==previous.recentVehicle)) {
+            recentVehicle=previous.recentVehicle;
+            vehicleAt=previous.vehicleAt;
+        } else {recentVehicle=NoTarget;vehicleAt=0;}
+    }
+};
+
+// A squeeze and a palm arriving at a surface need not land on the same game tick.
+// Only a new, unclaimed grip can start this window. Retain the original native
+// use target so a reach cannot activate something selected after the squeeze.
+struct ClimbReach {
+    static constexpr std::uint64_t NoTarget=UINT64_MAX;
+    static constexpr std::uint64_t WindowMs=350;
+    bool pending=false;
+    std::uint64_t started=0, sampled=0, useTarget=NoTarget, waitingVehicle=NoTarget;
+    tracking::Vec3 lastPalm{};
+
+    void Begin(std::uint64_t now,tracking::Vec3 palm,std::uint64_t target) {
+        pending=true; started=sampled=now; lastPalm=palm; useTarget=target; waitingVehicle=NoTarget;
+    }
+    void ObserveTarget(std::uint64_t target) {
+        if(target!=useTarget) useTarget=NoTarget;
+    }
+    void DisarmUse() {useTarget=waitingVehicle=NoTarget;}
+    bool Moved(std::uint64_t now,tracking::Vec3 palm) {
+        if(!pending || now-started>WindowMs || now-sampled<18) return false;
+        const auto d=tracking::Subtract(palm,lastPalm);
+        if(!(tracking::DotProduct(d,d)>=.012f*.012f)) return false;
+        sampled=now; lastPalm=palm; return true;
+    }
+    bool Finish(std::uint64_t now,bool held) {
+        if(!pending || (held && now-started<WindowMs)) return false;
+        pending=false;
+        return useTarget!=NoTarget;
+    }
+
+    template<typename Probe>
+    GripSurface Step(std::uint64_t now,tracking::Vec3 palm,bool pressed,bool held,bool canClimb,
+                     bool allowUse,bool monitored,const GripOffer& offer,Probe probe) {
+        const bool canUse=allowUse && (!monitored || offer.id!=NoTarget);
+        ObserveTarget(canUse?offer.id:NoTarget);
+        const auto vehicle=offer.vehicleEntry?offer.id:offer.RecentVehicle(now);
+        if(!allowUse || vehicle!=waitingVehicle) waitingVehicle=NoTarget;
+        if(!canClimb && waitingVehicle==NoTarget) pending=false;
+        // The native selector can momentarily pass over the car's plain body.
+        // Only the same, newly confirmed seat can finish this squeeze.
+        const bool vehicleReturned=pending && waitingVehicle!=NoTarget && offer.vehicleEntry
+            && offer.id==waitingVehicle && now-started<=WindowMs;
+        if(pressed || vehicleReturned || (canClimb && held && Moved(now,palm))) {
+            const auto surface=canClimb?probe():GripSurface::None;
+            if(surface==GripSurface::Climb) {
+                pending=false;
+                return surface;
+            }
+            if(canUse && (pressed || vehicleReturned)
+                && (surface==GripSurface::Use || offer.vehicleEntry || !canClimb || !monitored)) {
+                pending=false;
+                return GripSurface::Use;
+            }
+            if(pressed) {
+                pending=false;
+                const auto retry=allowUse && offer.id==NoTarget?vehicle:NoTarget;
+                if(canClimb || retry!=NoTarget) {
+                    Begin(now,palm,canUse?offer.id:NoTarget);
+                    waitingVehicle=retry;
+                }
+            }
+        }
+        return Finish(now,held) && canUse?GripSurface::Use:GripSurface::None;
+    }
+};
+
 struct GripContacts {
     float use=std::numeric_limits<float>::infinity();
     float climb=std::numeric_limits<float>::infinity();
+    tracking::Vec3 climbPoint{};
     void Add(GripSurface surface,float distance) {
         if(!std::isfinite(distance) || distance<0) return;
         if(surface==GripSurface::Use && distance<use) use=distance;
@@ -29,6 +141,21 @@ struct GripContacts {
             const auto reach=tracking::Subtract(hand,point);
             Add(GripSurface::Use,std::sqrt(tracking::DotProduct(reach,reach)));
         }
+    }
+    void AddHit(tracking::Vec3 hand,tracking::Vec3 hit,bool climbable,bool selectedUseEntity,
+                const tracking::Vec3* usePoint) {
+        const auto reach=tracking::Subtract(hand,hit);
+        const float distance=std::sqrt(tracking::DotProduct(reach,reach));
+        if(!std::isfinite(distance)) return;
+        const bool located=usePoint && std::isfinite(usePoint->x) && std::isfinite(usePoint->y)
+            && std::isfinite(usePoint->z);
+        if(selectedUseEntity && !climbable) {
+            Add(GripSurface::Use,distance);
+            return;
+        }
+        // A handle and the surrounding building can have the same native ID.
+        if(located) AddNearbyUsePoint(hand,hit,*usePoint);
+        if(climbable && distance<climb) {climb=distance;climbPoint=hit;}
     }
     GripSurface Nearest() const {
         // A door can share a few millimetres of collision with its frame.
