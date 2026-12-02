@@ -19,11 +19,17 @@ void SetDamageFeedback(const fc2vr::damage::Frame& damage,const XrQuaternionf& h
 struct FrameViews {
     bool    valid = false;        // views located with valid orientation
     bool    positionValid = false; // finite valid eye positions; required before recenter/height/6DoF use
-    bool    poseTracked = false;   // both orientation/position tracked; required to capture a new reference
+    bool    poseTracked = false;   // both tracked; required for room-scale and controller actions
     bool    shouldRender = false;
     XrTime  displayTime = 0;
     uint64_t spaceGeneration = 0;
     XrView  views[2]{};           // LOCAL space, per eye
+
+    // Menus may have an established world behind them. During gameplay,
+    // valid eye views can present the scene while tracking or the body recovers.
+    bool CanRenderWorld(bool loading, bool menu, bool hasPlayerPose) const {
+        return shouldRender && valid && positionValid && !loading && (!menu || hasPlayerPose);
+    }
 };
 
 // Two-phase init on the render thread.

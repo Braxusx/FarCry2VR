@@ -616,8 +616,27 @@ static V3 g_rsTraceTaken{}, g_rsTraceApplied{}; // render-thread observations on
 static V3 g_rsApplied{},g_rsPending[4]{};static uint64_t g_rsEpoch=0;static int g_rsPendingCount=0;
 static int g_motionTrace = 0;
 static int g_motionDiag = 0; static int g_camBodyClock = 1;   // v231 CameraOnBodyClock   // v231: frames left to trace camera / bone / player positions (F4)   // v231 room-scale (see arms RoomScaleUpdate)
-struct Recenter { bool valid = false; V3 pos{}; V3 fwdH{ 0, 0, -1 }; V3 rightH{ 1, 0, 0 }; } g_ref;
+struct Recenter {
+    bool valid = false;
+    V3 pos{}, fwdH{0,0,-1}, rightH{1,0,0};
+
+    void Capture(const XrPosef& head, V3 forward) {
+        float yaw=0;
+        if(fc2vr::body_yaw::HeadYaw(forward.x,forward.z,yaw)) fwdH=Norm({forward.x,0,forward.z});
+        pos=ToV3(head.position);
+        rightH={-fwdH.z,0,fwdH.x};
+        valid=true;
+    }
+};
+static Recenter g_ref, g_viewRef;
 static fc2vr::tracking::RoomScalePivot g_roomPivot;
+
+static XrPosef HeadBetweenEyes(const xr::FrameViews& views) {
+    XrPosef head=views.views[0].pose;
+    const V3 mid=(ToV3(head.position)+ToV3(views.views[1].pose.position))*0.5f;
+    head.position={mid.x,mid.y,mid.z};
+    return head;
+}
 
 static void DoRecenter(const XrPosef& head) {
     if (!fc2vr::authority::FinitePosition(head) || !fc2vr::authority::FiniteOrientation(head)) return;
@@ -625,11 +644,8 @@ static void DoRecenter(const XrPosef& head) {
     V3 f = QRot(head.orientation, { 0, 0, -1 });
     const V3 up=QRot(head.orientation,{0,1,0});
     g_roomPivot.Calibrate({f.x,f.y,f.z},{up.x,up.y,up.z});
-    float yaw=0;
-    if(fc2vr::body_yaw::HeadYaw(f.x,f.z,yaw)) g_ref.fwdH=Norm({f.x,0,f.z});
-    g_ref.pos = ToV3(head.position);
-    g_ref.rightH = {-g_ref.fwdH.z,0,g_ref.fwdH.x};
-    g_ref.valid = true;
+    g_ref.Capture(head,f);
+    g_viewRef={};
     g_rsEpoch=arms::ResetRoomScale();g_rsApplied={};
     for(auto& pending:g_rsPending) pending={};g_rsPendingCount=0;
     xr::InvalidateForRecenter();
@@ -652,8 +668,8 @@ static void UpdateHeightRef(float headY, double nowMs) {
         g_ref.pos.y += (headY - g_ref.pos.y) * k;
     }
 }
-static inline fc2vr::tracking::ReferenceFrame TrackingReference() {
-    return { g_ref.pos, g_ref.rightH, g_ref.fwdH, g_cfg.heightOffset };
+static inline fc2vr::tracking::ReferenceFrame TrackingReference(const Recenter& ref=g_ref) {
+    return { ref.pos, ref.rightH, ref.fwdH, g_cfg.heightOffset };
 }
 using GameBasis = fc2vr::tracking::GameBasis;
 using PoseFrame = fc2vr::tracking::PoseFrame;
@@ -667,6 +683,21 @@ static GameBasis BasisFromGameCam(uint8_t* c) {
     b.F = Fh; b.U = { 0, 0, 1 }; b.R = { Fh.y, -Fh.x, 0 };  // R = F x U
     b.P = GetV3(c, cam::Pos);
     return b;
+}
+// OpenXR can supply usable eye poses before positional tracking or the local
+// player's animation is ready. Anchor the picture once in this scene/space.
+static PoseFrame PrepareViewOnlyFrame(uint32_t sequence, uint8_t* camera, const xr::FrameViews& views) {
+    if(!g_ref.valid && !g_viewRef.valid) {
+        const XrPosef head=HeadBetweenEyes(views);
+        g_viewRef.Capture(head,QRot(head.orientation,{0,0,-1}));
+    }
+    PoseFrame frame{};
+    frame.raw=frame.game=frame.gameplay=BasisFromGameCam(camera);
+    frame.nativeOrigin=frame.raw.P;
+    frame.reference=TrackingReference(g_ref.valid ? g_ref : g_viewRef);
+    frame.worldScale=g_cfg.worldScale;
+    frame.sequence=sequence;
+    return frame;
 }
 // Existing SteadyCamera policy: smooth native lateral/vertical camera bob and
 // sprint yaw sway at stick rest; follow forward motion and deliberate turns.
@@ -3112,6 +3143,7 @@ static bool g_scopeOn = false, g_scopeFrame = false; static volatile bool g_twoH
 static fc2vr::presentation::ScopeRelease g_scopeRelease;
 static void ObserveLoadingReference(bool loading) {
     if(!loading)return;
+    g_viewRef={};
     arms::SetLoadingTransition(true);
     if(!g_loadingReference.Observe(NowMs()))return;
     g_ref.valid=false;g_scopeOn=false;g_twoHandGrip=false;g_scopeRelease.Reset();
@@ -4852,22 +4884,18 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
     if (begun) {
         static uint64_t lastSpaceGeneration = 0;
         if (lastSpaceGeneration != fv.spaceGeneration) {
-            lastSpaceGeneration = fv.spaceGeneration; g_ref.valid = false; g_scopeOn = false; g_scopeRelease.Reset();
+            lastSpaceGeneration = fv.spaceGeneration; g_ref.valid = false; g_viewRef={}; g_scopeOn = false; g_scopeRelease.Reset();
             LOG("tracking: LOCAL generation %llu; auto-recenter before using new space", (unsigned long long)fv.spaceGeneration);
         }
     }
     if(g_ref.valid && fc2vr::tracking::RoomScaleReferenceChanged(g_rsEpoch,arms::CurrentRoomScaleEpoch())) {
         // A loading pulse or pawn replacement can reach the game owner after
         // DoRecenter. Adopt its newer ledger only with fresh scene/tracking data.
-        g_ref.valid=false;arms::SubmitFrame({});
+        g_ref.valid=false;g_viewRef={};arms::SubmitFrame({});
         controls::SetBodyForward(0,-1,false,false);
     }
     if (begun && fv.valid && fv.positionValid && fv.poseTracked) {
-        // Head pose = midpoint of the eyes, orientation of the left eye (identical on HMDs).
-        XrPosef head = fv.views[0].pose;
-        head.position.x = 0.5f * (fv.views[0].pose.position.x + fv.views[1].pose.position.x);
-        head.position.y = 0.5f * (fv.views[0].pose.position.y + fv.views[1].pose.position.y);
-        head.position.z = 0.5f * (fv.views[0].pose.position.z + fv.views[1].pose.position.z);
+        const XrPosef head=HeadBetweenEyes(fv);
         const double referenceNow=NowMs();
         const auto referenceBody=arms::ReadBodyPoses();
         const auto* referenceCamera=(uint8_t*)(uintptr_t)(a4-4)+vp::RenderCam;
@@ -5041,7 +5069,8 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
     scopeRayRendered=renderScope;
     previousScopeMono=monoScope;
     const bool turretHandoff=controls::TurretMountViewPending() || arms::TurretExitTransition();
-    const bool renderStereo = poseReady && !showScopePanel && fv.shouldRender && g_stereoOn && sizeOk
+    const bool renderStereo = begun && fv.CanRenderWorld(loadingReference,controls::MenuControls(),poseReady)
+        && !showScopePanel && g_stereoOn && sizeOk
         && !(g_cfg.cinematicPanels && controls::CinematicControls() && !turretHandoff);
     if(!g_rsOn || !poseReady || !renderStereo)
         arms::SetRoomScaleOffset(nullptr,{},g_rsApplied,g_rsEpoch,false);
@@ -5066,9 +5095,13 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
             g_ref.pos.z += (g_ref.rightH.z*apply.x-g_ref.fwdH.z*apply.z)/ws;
         }
     }
-    const PoseFrame frame = poseReady
-        ? PreparePoseFrame(g_frame, (uint8_t*)(uintptr_t)(a4 - 4) + vp::RenderCam,
+    uint8_t* renderCamera=(uint8_t*)(uintptr_t)(a4-4)+vp::RenderCam;
+    PoseFrame frame = poseReady
+        ? PreparePoseFrame(g_frame, renderCamera,
             renderScope || renderStereo,.5f*(fv.views[0].pose.position.y+fv.views[1].pose.position.y)) : PoseFrame{};
+    if(renderStereo && !poseReady) {
+        frame=PrepareViewOnlyFrame(g_frame,renderCamera,fv);
+    }
     damage_hud::Prepare(frame,fv,poseReady && (renderStereo || renderScope));
     {   // Keep the loading-time inventory placeholder out of both diagnostics.
         static fc2vr::diagnostics::ArmedGate gate;
@@ -5300,11 +5333,15 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
             lastF = fN; haveF = true;
         }
         // AFW (experimental): one eye rendered per frame, alternating; the other rebuilt from its last image
-        const auto wristPanel=g_scopeFrame?wrist_ammo::Panel{}:WristAmmoPanel(frame);
-        const auto grenadePanel=g_scopeFrame?wrist_ammo::Panel{}:GrenadePanel(frame);
+        const bool drawTrackedGear=poseReady && !g_scopeFrame;
+        const auto wristPanel=drawTrackedGear ? WristAmmoPanel(frame) : wrist_ammo::Panel{};
+        const auto grenadePanel=drawTrackedGear ? GrenadePanel(frame) : wrist_ammo::Panel{};
         arms::ReloadRoundVisual reloadProps[7];
-        auto reloadPropCount=g_scopeFrame?0:arms::ReadSpecialReloadProps(reloadProps,5);
-        if (!g_scopeFrame) reloadPropCount+=reload_round_draw::ReadRepairProps(reloadProps+reloadPropCount);
+        int reloadPropCount=0;
+        if(drawTrackedGear) {
+            reloadPropCount=arms::ReadSpecialReloadProps(reloadProps,5);
+            reloadPropCount+=reload_round_draw::ReadRepairProps(reloadProps+reloadPropCount);
+        }
         const bool wristVisible=wristPanel.width>0 || grenadePanel.width>0;
         const bool needsGearDepth=reloadPropCount>0 || wristVisible;
         if(needsGearDepth && afw::Wanted())afw::Invalidate();
@@ -5506,7 +5543,7 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
         const auto drawn=arms::EquippedWeapon();
         const bool firearm=drawn.kind==fc2vr::weapons::Kind::Other && arms::WeaponVisibleForHud()
             && controls::HandPresentationControls() && controls::PhysicalThrowHand()!=1 && !arms::VehicleRepairOwnsHands();
-        const bool wantDot=(g_cfg.reticleDot || g_liveAlignment) && controls::Active() && !controls::MapOpen() && !controls::PhoneOut()
+        const bool wantDot=poseReady && (g_cfg.reticleDot || g_liveAlignment) && controls::Active() && !controls::MapOpen() && !controls::PhoneOut()
             && !controls::MenuControls() && !controls::LoadingControls() && (mortarMode?mortarDot:mounted || firearm);
         if (wantDot && mortarDot) {
             const auto mid=(ToV3(fv.views[0].pose.position)+ToV3(fv.views[1].pose.position))*.5f;
@@ -5545,7 +5582,7 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
             }
         }
         // v234: clock under the map - its top edge on the map's bottom edge, centred, turned and moved with the map
-        if (g_cfg.hideStatusHud && (g_cfg.mapClock || g_cfg.mapHealth) && controls::MapOpen() && !controls::MonocularOut()) {
+        if (poseReady && g_cfg.hideStatusHud && (g_cfg.mapClock || g_cfg.mapHealth) && controls::MapOpen() && !controls::MonocularOut()) {
             float cp[3], cw[3], ch[3]; int hh=0, mm=0;
             if (arms::MapClock(cp, cw, ch)) {
                 const bool clockOn=g_cfg.mapClock && arms::GameTimeOfDay(hh,mm);
@@ -5593,7 +5630,7 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
         }
         {   // throwing arc (grip + trigger): drawn into both eyes
             static float ap[64][3]; bool land = false, aok = false; float an[3];
-            int n = arms::GetThrowArc(ap, 64, land, an, aok);
+            int n = poseReady ? arms::GetThrowArc(ap, 64, land, an, aok) : 0;
             if (n >= 2) {
                 XrVector3f lp[64];
                 for (int i = 0; i < n; ++i) {
@@ -5672,7 +5709,9 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
     perf::SetPhase(perf::P_RFPOST);
     Trace("VP<");
     if ((++g_frame % 900) == 1) {
-        LOG("frame %u: xr running=%d eyes=%d", g_frame, xr::SessionRunning(), eyes);
+        LOG("frame %u: xr running=%d eyes=%d valid=%d position=%d tracked=%d reference=%d pending=%d loading=%d menu=%d sizeOk=%d shouldRender=%d stereo=%d scope=%d",
+            g_frame,xr::SessionRunning(),eyes,fv.valid,fv.positionValid,fv.poseTracked,g_ref.valid,g_loadingReference.Pending(),
+            loadingReference,controls::MenuControls(),sizeOk,fv.shouldRender,g_stereoOn,showScopePanel);
         // Walking the full 32-bit address space can consume an entire VR frame.
         if (g_diagLog) LogVA("frame");
     }
