@@ -47,7 +47,7 @@ void EndFrame(const FrameViews& fv, bool submittedEyes, bool loadingPanel=false)
 void SetEyeRect(int e, int x, int y, int w, int h);
 // Called at the submit for each eye image (D3D11, after the game's D3D10 work is visible): return a texture to
 // show instead of it (same size and format family), or null for the eye image itself.
-typedef ID3D11Texture2D* (*EyeFilter)(ID3D11Device* dev, ID3D11DeviceContext* ctx, int eye, ID3D11Texture2D* eyeImage);
+typedef ID3D11Texture2D* (*EyeFilter)(ID3D11Device* dev, ID3D11DeviceContext* ctx, int eye, ID3D11Texture2D* eyeImage, ID3D11Texture2D* nextEye);
 void SetEyeFilter(EyeFilter f);
 void SetPlainSharing(bool on);
 void SetFrameAheadLimit(bool on);   // v234 test 69: at most one frame of GPU work in flight with the GPU hand-over

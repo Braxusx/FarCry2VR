@@ -64,6 +64,7 @@ void PrepareEye10(ID3D10Device* dev, int e, ID3D10Texture2D* depthTex, ID3D10Tex
 // The engine's linear depth colour target (R32F, found by main's census); used for the depth when set.
 void SetLinearDepth(ID3D10Texture2D* t);
 // Called by xr::EndFrame (D3D11) per eye after the D3D10 work is visible: the DLSS result, or null.
-ID3D11Texture2D* Evaluate11(ID3D11Device* dev, ID3D11DeviceContext* ctx, int e, ID3D11Texture2D* color);
+ID3D11Texture2D* Evaluate11(ID3D11Device* dev, ID3D11DeviceContext* ctx, int e, ID3D11Texture2D* color, ID3D11Texture2D* nextEye);
 void Shutdown();
+void OnProcessExit();
 }

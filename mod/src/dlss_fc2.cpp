@@ -136,6 +136,8 @@ struct Eye10 {
     unsigned historyIndex = 0;
     float previousJitter[2]{}, previousP10 = 0, previousP14 = 0;
     bool fresh = false, reset = true; float jx = 0, jy = 0;
+    int builtPreset = -1;
+    uint64_t prepared = 0;
     bool handover = false;   // v234 test 66: guides are keyed-mutex hand-over textures (no CPU wait for the GPU)
 };
 Eye10 g_e[2];
@@ -438,6 +440,12 @@ void Configure(const Config& c, const char* binDir) {
     LOG("dlss: %s, %s, preset %s, jitter %d (%d phases), near-pass mask %d", g_on ? "on" : "off", QualityName(c.quality), PresetName(c.preset), c.jitter, c.phases, c.mask);
 }
 bool Wanted() { return g_on && !g_failed; }
+static void DisableAfterFailure() {
+    g_failed = true;
+    // An allocation can fail on the second eye. Release the helper and the
+    // first eye's full-resolution surfaces before continuing on the native path.
+    if (g_client.running()) g_client.stopAfterFailure();
+}
 bool Active() { return Wanted() && g_started && g_client.running(); }
 bool GuidesHandover() { for (auto& e : g_e) if (e.w && !e.handover) return false; return true; }
 void Toggle() {
@@ -481,6 +489,8 @@ void ArmSnapshot() {
     if (g_notify) g_notify("DLSS snapshot armed");
 }
 void BeginFrame(float* sx, float* sy) {
+    // Loading, alternating eyes or a skipped XR submission can leave an unused eye.
+    for (auto& eye : g_e) { eye.fresh = false; eye.prepared = 0; }
     *sx = *sy = 0;
     if (!Wanted() || !g_c.jitter || !g_started || g_debug == 1) return;   // jitter only once the helper is up (not in the no-jitter test mode)
     uint32_t n = g_c.phases > 1 ? (uint32_t)g_c.phases : 16;
@@ -517,8 +527,8 @@ void PrepareEye10(ID3D10Device* dev, int ei, ID3D10Texture2D* depth, ID3D10Textu
     Eye10& e = g_e[ei];
     e.fresh = false;
     if (!Wanted() || !depth || !dev) return;
-    if (!Init10(dev)) { g_failed = true; return; }
-    if (!Ensure10(dev, e, depth)) { g_failed = true; Release10(e); return; }
+    if (!Init10(dev)) { DisableAfterFailure(); return; }
+    if (!Ensure10(dev, e, depth)) { DisableAfterFailure(); Release10(e); return; }
     CB cb = {};
     if (vpPrev && g_debug != 3) {
         double inv[16], m[16];
@@ -621,7 +631,14 @@ void PrepareEye10(ID3D10Device* dev, int ei, ID3D10Texture2D* depth, ID3D10Textu
     e.jx = sg * jitterX; e.jy = sg * jitterY;
 }
 
-ID3D11Texture2D* Evaluate11(ID3D11Device* dev, ID3D11DeviceContext* ctx, int ei, ID3D11Texture2D* color) {
+static fc2vr::dlss::EyeInputs InputsFor(const Eye10& eye, ID3D11Texture2D* color) {
+    fc2vr::dlss::EyeInputs in;
+    in.color = color; in.depth = eye.out11[0]; in.motion = eye.out11[1]; in.bias = g_c.mask ? eye.out11[2] : nullptr;
+    in.reset = eye.reset; in.jitterX = eye.jx; in.jitterY = eye.jy; in.sharpness = g_c.sharpness;
+    return in;
+}
+
+ID3D11Texture2D* Evaluate11(ID3D11Device* dev, ID3D11DeviceContext* ctx, int ei, ID3D11Texture2D* color, ID3D11Texture2D* nextEye) {
     if (ei < 0 || ei > 1 || !Wanted() || !color) return nullptr;
     Eye10& e = g_e[ei];
     if (!e.fresh) return nullptr;
@@ -637,24 +654,28 @@ ID3D11Texture2D* Evaluate11(ID3D11Device* dev, ID3D11DeviceContext* ctx, int ei,
     }
     if (!g_client.running()) { if (!g_failed) LOG("dlss: the helper stopped - DLSS off"); g_failed = true; return nullptr; }
     for (int i = 0; i < 3; ++i) if (!e.out11[i]) {
-        if (FAILED(dev->OpenSharedResource(e.shared[i], __uuidof(ID3D11Texture2D), (void**)&e.out11[i]))) { LOG("dlss: guide %d not openable on D3D11 - DLSS off", i); g_failed = true; return nullptr; }
+        if (FAILED(dev->OpenSharedResource(e.shared[i], __uuidof(ID3D11Texture2D), (void**)&e.out11[i]))) { LOG("dlss: guide %d not openable on D3D11 - DLSS off", i); DisableAfterFailure(); return nullptr; }
     }
     D3D11_TEXTURE2D_DESC cd; color->GetDesc(&cd);
     if (cd.Width != e.w || cd.Height != e.h) { e.historyReady = false; static int n = 0; if (n++ < 3) LOG("dlss: colour %ux%u differs from depth %ux%u", cd.Width, cd.Height, e.w, e.h); return nullptr; }
-    static int builtPreset[2] = { -1, -1 };
     const int want = g_preset < 0 ? g_c.preset : g_preset;
     const uint32_t ow = g_outW ? g_outW : e.w, oh = g_outH ? g_outH : e.h;
-    if (!g_client.built(ei, e.w, e.h, ow, oh, cd.Format) || builtPreset[ei] != want) {
-        builtPreset[ei] = want;
+    if (!g_client.built(ei, e.w, e.h, ow, oh, cd.Format) || e.builtPreset != want) {
         if (!g_client.build(ei, e.w, e.h, ow, oh, cd.Format, want, why, sizeof why, false, g_c.autoExposure != 0)) {
-            LOG("dlss: eye %d build failed: %s - DLSS off", ei, why); g_failed = true; return nullptr;
+            LOG("dlss: eye %d build failed: %s - DLSS off", ei, why); DisableAfterFailure(); return nullptr;
         }
-        e.reset = true;
+        e.builtPreset = want; e.prepared = 0; e.reset = true;
     }
-    fc2vr::dlss::EyeInputs in;
-    in.color = color; in.depth = e.out11[0]; in.motion = e.out11[1]; in.bias = g_c.mask ? e.out11[2] : nullptr;
-    in.reset = e.reset; in.jitterX = e.jx; in.jitterY = e.jy; in.mvSign = 1.0f; in.sharpness = g_c.sharpness;
-    if (!g_client.evaluate(ctx, ei, in, why, sizeof why)) {
+    const auto in = InputsFor(e, color);
+    auto& right = g_e[1];
+    if (ei == 0 && nextEye && right.fresh && right.builtPreset == want && right.out11[0] && right.out11[1] && right.out11[2]) {
+        D3D11_TEXTURE2D_DESC rd; nextEye->GetDesc(&rd);
+        if (rd.Width == right.w && rd.Height == right.h && g_client.built(1, right.w, right.h, ow, oh, rd.Format)) {
+            const fc2vr::dlss::EyeInputs pair[] = {in, InputsFor(right, nextEye)};
+            e.prepared = right.prepared = g_client.prepareStereoInputs(ctx, pair);
+        }
+    }
+    if (!g_client.evaluate(ctx, ei, in, why, sizeof why, e.prepared)) {
         e.historyReady = false;
         static int n = 0; if (n++ < 10) LOG("dlss: eye %d evaluate: %s", ei, why);
         if (!g_client.running()) g_failed = true;
@@ -680,4 +701,5 @@ ID3D11Texture2D* Evaluate11(ID3D11Device* dev, ID3D11DeviceContext* ctx, int ei,
     return g_client.output_texture(ei);
 }
 void Shutdown() { g_client.stop(); for (auto& e : g_e) Release10(e); dlss_skin::Shutdown(); }
+void OnProcessExit() { g_client.onProcessExit(); }
 }

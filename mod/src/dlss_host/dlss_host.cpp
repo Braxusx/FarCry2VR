@@ -124,14 +124,29 @@ struct Gpu {
     UINT64 freq = 0;
     bool slotTimed[kRing] = {};
     float lastGpuMs = -1.0f;
+    bool failed = false;
     char adapter[128] = "?";
 } g;
 
+bool CheckGpu(HRESULT hr, const char* operation) {
+    if (SUCCEEDED(hr)) return true;
+    Log("[gpu] %s failed 0x%08lx, device reason 0x%08lx", operation, (unsigned long)hr,
+        (unsigned long)g.dev->GetDeviceRemovedReason());
+    g.failed = true;
+    return false;
+}
+
 bool WaitValue(UINT64 v, DWORD ms) {
-    if (g.fence->GetCompletedValue() >= v) return true;
+    UINT64 done = g.fence->GetCompletedValue();
+    if (done == UINT64_MAX) return CheckGpu(DXGI_ERROR_DEVICE_REMOVED, "read completion fence");
+    if (done >= v) return true;
     ResetEvent(g.event);
-    if (FAILED(g.fence->SetEventOnCompletion(v, g.event))) return false;
-    return WaitForSingleObject(g.event, ms) == WAIT_OBJECT_0;
+    if (!CheckGpu(g.fence->SetEventOnCompletion(v, g.event), "observe completion fence")) return false;
+    const DWORD wait = WaitForSingleObject(g.event, ms);
+    done = g.fence->GetCompletedValue();
+    if (done == UINT64_MAX) return CheckGpu(DXGI_ERROR_DEVICE_REMOVED, "wait for GPU completion");
+    if (done >= v) return true;
+    return CheckGpu(HRESULT_FROM_WIN32(wait == WAIT_FAILED ? GetLastError() : WAIT_TIMEOUT), "wait for GPU completion");
 }
 
 bool Begin() {
@@ -148,17 +163,16 @@ bool Begin() {
         }
         g.slotTimed[g.slot] = false;
     }
-    if (FAILED(g.alloc[g.slot]->Reset())) return false;
-    return SUCCEEDED(g.list->Reset(g.alloc[g.slot], nullptr));
+    return CheckGpu(g.alloc[g.slot]->Reset(), "reset allocator") && CheckGpu(g.list->Reset(g.alloc[g.slot], nullptr), "reset list");
 }
 
 UINT64 End() {
-    g.list->Close();
+    if (!CheckGpu(g.list->Close(), "close list")) return 0;
     ID3D12CommandList* l[] = {g.list};
     g.queue->ExecuteCommandLists(1, l);
-    const UINT64 v = ++g.next;
-    g.queue->Signal(g.fence, v);
-    g.slotValue[g.slot] = v;
+    const UINT64 v = g.next + 1;
+    if (!CheckGpu(g.queue->Signal(g.fence, v), "signal allocator fence")) return 0;
+    g.next = g.slotValue[g.slot] = v;
     return v;
 }
 
@@ -294,7 +308,7 @@ struct Eye {
 void ReleaseEye(Eye& e) {
     if (e.feature) {
         // The feature may still be referenced by work in flight.
-        WaitValue(g.next, 5000);
+        if (g.failed || !WaitValue(g.next, 5000)) return;
         SafeReleaseFeature(e.feature);
         e.feature = nullptr;
     }
@@ -326,6 +340,7 @@ bool DoBuild(const Build& b, BuildAck& ack) {
     if (b.eye > 1) { snprintf(ack.detail, sizeof(ack.detail), "%s", "invalid eye"); return false; }
     Eye& e = eyes[b.eye];
     ReleaseEye(e);
+    if (g.failed) return false;
     e = Eye{};
     e.b = b;
     static const char* kNames[SlotCount] = {"Color", "Output", "Depth", "Motion", "Bias"};
@@ -378,7 +393,7 @@ bool DoBuild(const Build& b, BuildAck& ack) {
     const NVSDK_NGX_Result r = SafeCreate(&e.feature, &cp, &code);
     ack.ngxResult = (uint32_t)r;
     const UINT64 v = End();
-    if (!WaitValue(v, 10000)) { snprintf(ack.detail, sizeof(ack.detail), "%s", "feature creation did not complete"); ReleaseEye(e); return false; }
+    if (!v || !WaitValue(v, 10000)) { snprintf(ack.detail, sizeof(ack.detail), "%s", "feature creation did not complete"); return false; }
     if (code || NVSDK_NGX_FAILED(r) || !e.feature) {
         snprintf(ack.detail, sizeof(ack.detail), "CreateFeature 0x%08X %s%s", (unsigned)r, NgxName(r), code ? " (fault)" : "");
         Log("[eye%u] %s, exception 0x%08lX", b.eye, ack.detail, (unsigned long)code);
@@ -398,8 +413,7 @@ bool DoFrame(const Frame& f, FrameAck& ack) {
     if (f.eye > 1 || !eyes[f.eye].feature) { ack.ok = 0; return false; }
     Eye& e = eyes[f.eye];
     // The proxy's copies into the inputs are ordered before this evaluate on the GPU.
-    g.queue->Wait(e.in, f.value);
-    if (!Begin()) { g.queue->Signal(e.out, f.value); ack.ok = 0; return false; }
+    if (!CheckGpu(g.queue->Wait(e.in, f.value), "wait for eye input") || !Begin()) return false;
     const bool timed = g.stamps && g.freq;
     if (timed) g.list->EndQuery(g.stamps, D3D12_QUERY_TYPE_TIMESTAMP, g.slot * 2);
     // Shared textures arrive (and leave) in COMMON: explicit transitions, never implicit promotion
@@ -439,9 +453,8 @@ bool DoFrame(const Frame& f, FrameAck& ack) {
         g.list->ResolveQueryData(g.stamps, D3D12_QUERY_TYPE_TIMESTAMP, g.slot * 2, 2, g.readback, g.slot * 16);
         g.slotTimed[g.slot] = true;
     }
-    End();
-    // Always signal: the proxy waits on this value, and a refused evaluate must not hang it.
-    g.queue->Signal(e.out, f.value);
+    // A reply promises that the output signal was submitted, even on an NGX refusal.
+    if (!End() || !CheckGpu(g.queue->Signal(e.out, f.value), "signal eye output")) return false;
     ack.ngxResult = (uint32_t)r;
     ack.ok = (!code && NVSDK_NGX_SUCCEED(r)) ? 1 : 0;
     ack.gpuMs = g.lastGpuMs;
@@ -456,7 +469,7 @@ bool DoFrame(const Frame& f, FrameAck& ack) {
     if (e.frames % 900 == 0)
         Log("[eye%u] %llu frames, %llu refused, evaluate GPU avg %.3f ms", f.eye, (unsigned long long)e.frames,
             (unsigned long long)e.failures, e.gpuN ? e.gpuSum / e.gpuN : -1.0);
-    return ack.ok != 0;
+    return true;
 }
 
 // ---------------------------------------------------------------------------------------
@@ -517,13 +530,12 @@ int Serve(DWORD pid, LUID luid, const wchar_t* dataDir) {
             BuildAck ack = {};
             if (!ReadAll(&b, sizeof(b))) break;
             DoBuild(b, ack);
-            if (!WriteAll(&ack, sizeof(ack))) break;
+            if (g.failed || !WriteAll(&ack, sizeof(ack))) break;
         } else if (tag == TagFrame) {
             Frame f = {};
             FrameAck ack = {};
             if (!ReadAll(&f, sizeof(f))) break;
-            DoFrame(f, ack);
-            if (!WriteAll(&ack, sizeof(ack))) break;
+            if (!DoFrame(f, ack) || !WriteAll(&ack, sizeof(ack))) break;
         } else if (tag == TagQuit) {
             Log("[pipe] quit requested");
             break;
@@ -532,17 +544,21 @@ int Serve(DWORD pid, LUID luid, const wchar_t* dataDir) {
             break;
         }
     }
-    return 0;
+    return g.failed ? 6 : 0;
 }
 
 void Shutdown() {
-    if (g.fence) WaitValue(g.next, 3000);
+    // Wake the proxy before cleanup. After submission/device failure the OS
+    // tears down this isolated process without releasing a feature still in use.
+    if (g_pipe != INVALID_HANDLE_VALUE) { CloseHandle(g_pipe); g_pipe = INVALID_HANDLE_VALUE; }
+    if (g.failed || (g.fence && !WaitValue(g.next, 3000))) return;
     for (auto& e : eyes) ReleaseEye(e);
     if (ngx.params) { NVSDK_NGX_D3D12_DestroyParameters(ngx.params); ngx.params = nullptr; }
     if (ngx.inited && g.dev) { NVSDK_NGX_D3D12_Shutdown1(g.dev); ngx.inited = false; }
     Release(g.readback); Release(g.stamps); Release(g.list);
     for (auto& a : g.alloc) Release(a);
     Release(g.fence); Release(g.queue); Release(g.dev);
+    if (g.event) CloseHandle(g.event);
 }
 
 } // namespace

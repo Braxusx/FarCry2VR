@@ -1479,7 +1479,7 @@ void SetEyeOutputSize(UINT w, UINT h) { g_outW = w; g_outH = h; }
 // rect: the eye's shown rect in swapchain (output) pixels; out: the rect actually used for this frame's image
 static bool BlitEye(int e, const XrRect2Di& rect, XrRect2Di& out) {
     out = rect;
-    if (g_eyeFilter) if (ID3D11Texture2D* t = g_eyeFilter(g_dev11, g_ctx11, e, g_shared[e].tex11)) {
+    if (g_eyeFilter) if (ID3D11Texture2D* t = g_eyeFilter(g_dev11, g_ctx11, e, g_shared[e].tex11, e == 0 ? g_shared[1].tex11 : nullptr)) {
         // AFW: the eye's shared texture holds what it showed (the DLSS result), the source for rebuilding it next frame
         if (g_copyBack && !g_outW) {
             g_ctx11->CopyResource(g_shared[e].tex11, t);

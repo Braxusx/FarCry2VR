@@ -17,10 +17,10 @@
 // Per eye image n (same-frame):
 //   game:   copy colour/depth/motion into the eye's shared inputs, Signal(in, n), send Frame
 //   helper: queue Wait(in, n), evaluate, Signal(out, n), send FrameAck
-//   game:   CPU-wait out >= n (bounded, escapes on helper exit), read FrameAck,
-//           GPU Wait(out, n), read the eye's shared Output
-// The CPU wait comes first so a dead helper can never leave the game's GPU queue waiting on
-// a fence nobody will signal.
+//   game:   read FrameAck, queue a GPU wait on the game's publication fence
+//   local copy worker: observe out >= n with a timeout, copy the finished Output,
+//           then signal the publication fence. On helper failure, retain the last
+//           published eye and retire the wait. The helper cannot write that eye.
 #pragma once
 #include <stdint.h>
 

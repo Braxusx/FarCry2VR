@@ -24,6 +24,8 @@ struct ID3D11ShaderResourceView;
 
 namespace fc2vr::dlss {
 
+class Publication;
+
 // 0 info, 1 warn, 2 error
 using LogFn = void (*)(int level, const char* line);
 
@@ -56,14 +58,16 @@ struct EyeInputs {
 
 struct Stats {
     uint64_t frames[2] = {}, refused[2] = {};
-    double cpuMsSum[2] = {};            // submit to output-ready, present thread
+    double cpuMsSum[2] = {};            // evaluate submission time on the present thread
     double gpuMsSum[2] = {}; uint64_t gpuN[2] = {};   // the helper's evaluate timestamps
     double cpuMsMax[2] = {};
 };
 
 class Client {
 public:
-    ~Client() { stop(); }
+    ~Client() { if (!processExiting_) stop(); }
+    // Windows has already stopped other threads during process-termination detach.
+    void onProcessExit() { processExiting_ = true; }
     // Launches the helper on this device's adapter and completes the handshake. False with
     // a reason; the helper is gone again.
     bool start(ID3D11Device* dev, const StartParams& sp, char* why, size_t cap);
@@ -74,12 +78,16 @@ public:
     // One eye image. On success output(eye) holds the result, ordered on the context after
     // the helper's work. False with a reason: nothing usable was produced (the caller takes
     // its normal path); a transport failure also stops the client (running() goes false).
-    bool evaluate(ID3D11DeviceContext* ctx, int eye, const EyeInputs& in, char* why, size_t cap);
+    // When both current eye images are available, queue both input transfers before
+    // either output wait. The ticket applies once per eye and expires on rebuild.
+    uint64_t prepareStereoInputs(ID3D11DeviceContext* ctx, const EyeInputs (&inputs)[2]);
+    bool evaluate(ID3D11DeviceContext* ctx, int eye, const EyeInputs& in, char* why, size_t cap, uint64_t prepared = 0);
     ID3D11ShaderResourceView* output(int eye) const;
     ID3D11Texture2D* output_texture(int eye) const;
     bool built(int eye, uint32_t w, uint32_t h, uint32_t ow, uint32_t oh, DXGI_FORMAT colorFormat) const;
     bool running() const;
     void stop();
+    void stopAfterFailure() { disconnect(true); }
     const char* adapter() const { return adapter_; }
     const char* runtime() const { return runtime_; }    // FSR: the provider in use ("FSR 3.1.3")
     const char* offered() const { return offered_; }    // FSR: every version the runtime offers
@@ -94,6 +102,7 @@ private:
     void release_eye(int eye);
     void say(int level, const char* fmt, ...);
     void fail(const char* fmt, ...);
+    void disconnect(bool failed);
 
     ID3D11Device* dev_ = nullptr;
     void* dev5_ = nullptr;     // ID3D11Device5
@@ -101,6 +110,7 @@ private:
     void* job_ = nullptr;
     void* pipe_ = nullptr;
     void* event_ = nullptr;
+    Publication* publication_ = nullptr;
     Eye* eyes_[2] = {};
     LogFn log_ = nullptr;
     char adapter_[128] = "";
@@ -108,7 +118,9 @@ private:
     char offered_[128] = "";
     uint32_t backend_ = 0;
     uint64_t bytes_ = 0;
+    uint64_t inputTicket_ = 0;
     bool running_ = false;
+    bool processExiting_ = false;
 };
 
 } // namespace fc2vr::dlss

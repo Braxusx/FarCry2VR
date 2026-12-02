@@ -12,6 +12,7 @@
 
 #include "dlss_client.h"
 #include "dlss_ipc.h"
+#include "dlss_publication.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -43,12 +44,17 @@ struct Client::Eye {
     ID3D11ShaderResourceView* outSrv = nullptr;
     ID3D11Fence* in = nullptr;
     ID3D11Fence* out = nullptr;
+    std::shared_ptr<Publication::Surface> published;
     HANDLE inShared = nullptr, outShared = nullptr;
     uint64_t value = 0;
+    uint64_t prepared = 0;
+    double prepareMs = 0;
     uint32_t w = 0, h = 0, ow = 0, oh = 0;
     DXGI_FORMAT color = DXGI_FORMAT_UNKNOWN;
     uint64_t bytes = 0;
     bool ready = false;
+    bool hasHistory = false;
+    HRESULT writeInputs(ID3D11DeviceContext4* ctx, const EyeInputs& inputs);
 };
 
 void Client::say(int level, const char* fmt, ...) {
@@ -65,8 +71,9 @@ void Client::fail(const char* fmt, ...) {
     va_list a; va_start(a, fmt);
     vsnprintf(line, sizeof(line), fmt, a);
     va_end(a);
-    say(2, "dlss: transport failed (%s) - the helper is stopped and every eye takes its normal path", line);
-    stop();
+    say(2, "dlss: transport failed (%s, game device 0x%08lx) - switching to the normal eye images", line,
+        (unsigned long)(dev_ ? dev_->GetDeviceRemovedReason() : S_OK));
+    disconnect(true);
 }
 
 bool Client::running() const { return running_; }
@@ -204,6 +211,12 @@ bool Client::start(ID3D11Device* dev, const StartParams& sp, char* why, size_t c
                 ack.ngxResult, ack.dlssAvailable);
         stop(); return false;
     }
+    publication_ = new Publication();
+    const HRESULT publicationHr = publication_->start(dev, pi.hProcess, log_);
+    if (FAILED(publicationHr)) {
+        put(why, cap, "cannot create the eye publication device (0x%08lx)", (unsigned long)publicationHr);
+        stop(); return false;
+    }
     running_ = true;
     if (sp.backend == BackendFsr)
         say(0, "dlss: helper ready on %s in %.0f ms - AMD %s through the FidelityFX API (the runtime offers: %s)", ack.adapter,
@@ -269,13 +282,18 @@ bool Client::build(int e, uint32_t w, uint32_t h, uint32_t ow, uint32_t oh, DXGI
               make(Depth, w, h, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE) &&
               make(Motion, w, h, DXGI_FORMAT_R16G16_FLOAT, D3D11_BIND_SHADER_RESOURCE) &&
               make(Bias, w, h, DXGI_FORMAT_R8_UNORM, D3D11_BIND_SHADER_RESOURCE);
-    if (ok && FAILED(dev_->CreateShaderResourceView(eye->tex[Output], nullptr, &eye->outSrv))) { put(why, cap, "output SRV"); ok = false; }
     if (ok) {
         HRESULT hr = d5->CreateFence(0, D3D11_FENCE_FLAG_SHARED, __uuidof(ID3D11Fence), (void**)&eye->in);
         if (SUCCEEDED(hr)) hr = d5->CreateFence(0, D3D11_FENCE_FLAG_SHARED, __uuidof(ID3D11Fence), (void**)&eye->out);
         if (SUCCEEDED(hr)) hr = eye->in->CreateSharedHandle(nullptr, GENERIC_ALL, nullptr, &eye->inShared);
         if (SUCCEEDED(hr)) hr = eye->out->CreateSharedHandle(nullptr, GENERIC_ALL, nullptr, &eye->outShared);
         if (FAILED(hr)) { put(why, cap, "shared fence 0x%08lX", (unsigned long)hr); ok = false; }
+    }
+    if (ok) {
+        HRESULT hr = publication_->createSurface(d5, eye->shared[Output], eye->outShared, ow, oh, eye->published);
+        if (SUCCEEDED(hr)) hr = dev_->CreateShaderResourceView(eye->published->image.Get(), nullptr, &eye->outSrv);
+        if (FAILED(hr)) { put(why, cap, "published eye image 0x%08lx", (unsigned long)hr); ok = false; }
+        else { const uint64_t size = (uint64_t)ow * oh * 4; eye->bytes += size; bytes_ += size; }
     }
     Build b = {};
     b.eye = (uint32_t)e; b.width = w; b.height = h; b.outWidth = ow; b.outHeight = oh;
@@ -306,25 +324,54 @@ bool Client::build(int e, uint32_t w, uint32_t h, uint32_t ow, uint32_t oh, DXGI
     return true;
 }
 
-bool Client::evaluate(ID3D11DeviceContext* ctx, int e, const EyeInputs& in, char* why, size_t cap) {
+HRESULT Client::Eye::writeInputs(ID3D11DeviceContext4* ctx, const EyeInputs& inputs) {
+    ctx->CopyResource(tex[Color], inputs.color);
+    ctx->CopyResource(tex[Depth], inputs.depth);
+    ctx->CopyResource(tex[Motion], inputs.motion);
+    if (inputs.bias) ctx->CopyResource(tex[Bias], inputs.bias);
+    if (inputs.afterCopy) inputs.afterCopy(ctx);
+    return ctx->Signal(in, ++value);
+}
+
+uint64_t Client::prepareStereoInputs(ID3D11DeviceContext* ctx, const EyeInputs (&inputs)[2]) {
+    if (!running_ || !ctx || publication_->failed()) return 0;
+    for (int e = 0; e < 2; ++e) {
+        if (!eyes_[e] || !eyes_[e]->ready || !inputs[e].color || !inputs[e].depth || !inputs[e].motion) return 0;
+    }
+    const double start = now_ms();
+    Microsoft::WRL::ComPtr<ID3D11DeviceContext4> c4;
+    if (FAILED(ctx->QueryInterface(IID_PPV_ARGS(&c4)))) return 0;
+    const uint64_t ticket = ++inputTicket_;
+    for (int e = 0; e < 2; ++e) {
+        const HRESULT hr = eyes_[e]->writeInputs(c4.Get(), inputs[e]);
+        if (FAILED(hr)) { fail("stereo input signal 0x%08lx", (unsigned long)hr); return 0; }
+        eyes_[e]->prepared = ticket;
+    }
+    ctx->Flush();
+    eyes_[0]->prepareMs = eyes_[1]->prepareMs = (now_ms() - start) * 0.5;
+    return ticket;
+}
+
+bool Client::evaluate(ID3D11DeviceContext* ctx, int e, const EyeInputs& in, char* why, size_t cap, uint64_t prepared) {
     if (!running_) { put(why, cap, "helper not running"); return false; }
+    if (publication_->failed()) { fail("previous eye did not finish"); put(why, cap, "eye publication failed"); return false; }
     Eye* eye = (e == 0 || e == 1) ? eyes_[e] : nullptr;
     if (!eye || !eye->ready) { put(why, cap, "eye %d not built", e); return false; }
     if (!ctx || !in.color || !in.depth || !in.motion) { put(why, cap, "missing input"); return false; }
     ID3D11DeviceContext4* c4 = nullptr;
     if (FAILED(ctx->QueryInterface(__uuidof(ID3D11DeviceContext4), (void**)&c4)) || !c4) { put(why, cap, "ID3D11DeviceContext4 unavailable"); return false; }
     const double t0 = now_ms();
-    ctx->CopyResource(eye->tex[Color], in.color);
-    ctx->CopyResource(eye->tex[Depth], in.depth);
-    ctx->CopyResource(eye->tex[Motion], in.motion);
-    if (in.bias) ctx->CopyResource(eye->tex[Bias], in.bias);
-    if (in.afterCopy) in.afterCopy(ctx);
-    const uint64_t v = ++eye->value;
-    HRESULT hr = c4->Signal(eye->in, v);
-    ctx->Flush();   // the helper's queue waits on this value: it must reach the GPU now
-    if (FAILED(hr)) { c4->Release(); fail("Signal(in) 0x%08lX", (unsigned long)hr); put(why, cap, "signal failed"); return false; }
+    HRESULT hr = S_OK;
+    const bool inputsReady = prepared && eye->prepared == prepared;
+    if (!inputsReady) {
+        hr = eye->writeInputs(c4, in);
+        ctx->Flush();
+        if (FAILED(hr)) { c4->Release(); fail("Signal(in) 0x%08lX", (unsigned long)hr); put(why, cap, "signal failed"); return false; }
+    }
+    eye->prepared = 0;
+    const uint64_t v = eye->value;
     Frame f = {};
-    f.eye = (uint32_t)e; f.value = v; f.reset = (in.reset || v == 1) ? 1u : 0u;
+    f.eye = (uint32_t)e; f.value = v; f.reset = in.reset || !eye->hasHistory;
     f.jitterX = in.jitterX; f.jitterY = in.jitterY;
     f.mvScaleX = in.mvSign * (float)eye->w; f.mvScaleY = in.mvSign * (float)eye->h;
     f.sharpness = in.sharpness;
@@ -341,15 +388,19 @@ bool Client::evaluate(ID3D11DeviceContext* ctx, int e, const EyeInputs& in, char
                             (unsigned long long)ack.value);
         put(why, cap, "desynchronised"); return false;
     }
-    // The ack means the helper has queued its Signal(out, v). The GPU wait orders the output
-    // read after the evaluate without a CPU stall on the present thread.
-    hr = c4->Wait(eye->out, v);
+    // Only the local publisher can release this wait. It also retires a frame if
+    // the helper disappears after its ack. No CPU wait for the GPU on this thread.
+    if (!publication_->submit(eye->published, e, v, ack.ok != 0)) {
+        c4->Release(); fail("eye publication stopped or queue full"); put(why, cap, "eye publication unavailable"); return false;
+    }
+    hr = c4->Wait(eye->published->ready.Get(), v);
     c4->Release();
     if (FAILED(hr)) { fail("Wait(out) 0x%08lX", (unsigned long)hr); put(why, cap, "wait failed"); return false; }
-    const double ms = now_ms() - t0;
+    const double ms = now_ms() - t0 + (inputsReady ? eye->prepareMs : 0);
     stats.cpuMsSum[e] += ms;
     if (ms > stats.cpuMsMax[e]) stats.cpuMsMax[e] = ms;
     if (ack.gpuMs >= 0) { stats.gpuMsSum[e] += ack.gpuMs; ++stats.gpuN[e]; }
+    eye->hasHistory = ack.ok != 0;
     if (!ack.ok) { ++stats.refused[e]; put(why, cap, "%s refused the evaluate (0x%08X)", backend_ == BackendFsr ? "FSR" : "NGX", ack.ngxResult); return false; }
     ++stats.frames[e];
     return true;
@@ -359,33 +410,37 @@ ID3D11ShaderResourceView* Client::output(int e) const {
     return (e == 0 || e == 1) && eyes_[e] ? eyes_[e]->outSrv : nullptr;
 }
 ID3D11Texture2D* Client::output_texture(int e) const {
-    return (e == 0 || e == 1) && eyes_[e] ? eyes_[e]->tex[Output] : nullptr;
+    return (e == 0 || e == 1) && eyes_[e] && eyes_[e]->published ? eyes_[e]->published->image.Get() : nullptr;
 }
 
 void Client::stop() {
+    disconnect(false);
+}
+
+void Client::disconnect(bool failed) {
     const bool was = running_ || process_;
     running_ = false;
+    if (failed && publication_) publication_->cancel();
     if (pipe_) {
         const uint8_t tag = TagQuit;
-        DWORD put = 0;
-        OVERLAPPED o = {}; o.hEvent = (HANDLE)event_;
-        if (event_ && (WriteFile((HANDLE)pipe_, &tag, 1, &put, &o) || GetLastError() == ERROR_IO_PENDING))
-            WaitForSingleObject((HANDLE)event_, 200);
-        CancelIoEx((HANDLE)pipe_, nullptr);
+        if (!failed && event_) send(&tag, 1, 200);
         CloseHandle((HANDLE)pipe_);
         pipe_ = nullptr;
     }
+    delete publication_;
+    publication_ = nullptr;
     if (process_) {
-        // The helper drains its queue and releases the features on Quit; a stuck one is killed.
-        if (WaitForSingleObject((HANDLE)process_, 3000) != WAIT_OBJECT_0) {
-            say(1, "dlss: the helper did not exit in 3 s - terminating it");
+        // On a broken transport the scratch textures are already isolated. No
+        // graceful shutdown delay on the game's render thread in that case.
+        if (WaitForSingleObject((HANDLE)process_, failed ? 0 : 3000) != WAIT_OBJECT_0) {
+            if (!failed) say(1, "dlss: the helper did not exit in 3 s - terminating it");
             TerminateProcess((HANDLE)process_, 0xD155);
-            WaitForSingleObject((HANDLE)process_, 1000);
+            if (!failed) WaitForSingleObject((HANDLE)process_, 1000);
         }
         CloseHandle((HANDLE)process_);
         process_ = nullptr;
     }
-    // Only now: the helper is gone, so no GPU work of its can still read these.
+    // The helper owns its own references to scratch. It has no handle to a published image.
     release_eye(0); release_eye(1);
     if (job_) { CloseHandle((HANDLE)job_); job_ = nullptr; }
     if (event_) { CloseHandle((HANDLE)event_); event_ = nullptr; }

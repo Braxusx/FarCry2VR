@@ -6335,7 +6335,7 @@ extern "C" __declspec(dllexport) HRESULT WINAPI DirectInput8Create(HINSTANCE h, 
     return o_DI8Create ? o_DI8Create(h, v, r, o, u) : E_FAIL;
 }
 
-BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
+BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(inst);
         GetModuleFileNameA(inst, g_dir, MAX_PATH);
@@ -6430,7 +6430,9 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
         }
         if (g_diagLog && g_cfg.hangWatch) hang::Start(g_dir, true);
         Install();   // Dunia.dll is mapped and relocated when its import (us) initialises
-    } else if (reason == DLL_PROCESS_DETACH && g_diagLog) {
+    } else if (reason == DLL_PROCESS_DETACH) {
+        if (reserved) dlssfc2::OnProcessExit();
+        if (!g_diagLog) return TRUE;
         LOG("process exiting (thread %lu); Dunia frames on this stack:", GetCurrentThreadId());
         uintptr_t esp; __asm__ volatile("movl %%esp, %0" : "=r"(esp));
         LogDuniaStack((const uintptr_t*)esp, 4096);
