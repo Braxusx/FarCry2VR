@@ -2,11 +2,11 @@
 
 A native stereo OpenXR mod for **Far Cry 2**, developed by **Braxus** and **[thefreemike](https://github.com/thefreemike31)**.
 
-**[Download Far Cry 2 VR 1.1.3.2 for Steam and GOG](https://github.com/Braxusx/FarCry2VR/releases/download/v1.1.3.2/FarCry2VR-Launcher_1.1.3.2.exe)** | [Patch notes](docs/RELEASE_NOTES_1.1.3.2.md)
+**[Download Far Cry 2 VR 1.1.3.3 for Steam and GOG](https://github.com/Braxusx/FarCry2VR/releases/download/v1.1.3.3/FarCry2VR-Launcher_1.1.3.3.exe)** | [Patch notes](docs/RELEASE_NOTES_1.1.3.3.md)
 
 The game renders each eye itself through its own engine, with the headset's per-eye projection, so the image has correct depth and scale. It is not a 3D re-projection. Output goes through **OpenXR**. Development and testing used a Meta Quest 3 through Virtual Desktop (VDXR), but any OpenXR runtime should work.
 
-**Version 1.1.3.2** fixes a bug that could leave gameplay on a small flat screen in the headset. [1.1.3.1 hotfix notes](docs/RELEASE_NOTES_1.1.3.1.md) · [1.1.3 release notes](docs/RELEASE_NOTES_1.1.3.md) · [1.1.2 release notes](docs/RELEASE_NOTES_1.1.2.md) · [1.1.1 release notes](docs/RELEASE_NOTES_1.1.1.md)
+**Version 1.1.3.3** fixes a regression that could leave both in-game hands frozen. [1.1.3.2 hotfix notes](docs/RELEASE_NOTES_1.1.3.2.md) · [1.1.3.1 hotfix notes](docs/RELEASE_NOTES_1.1.3.1.md) · [1.1.3 release notes](docs/RELEASE_NOTES_1.1.3.md) · [1.1.2 release notes](docs/RELEASE_NOTES_1.1.2.md) · [1.1.1 release notes](docs/RELEASE_NOTES_1.1.1.md)
 
 
 On first launch, including an upgrade from 1.0.4, choose **Immersive** for hands-on controls or **Classic** for button controls. Each opens a preview. Mix choices for weapons, reloads, jams, doors, driving, climbing and comfort before selecting **Save and finish**. Press **B** on the opening page to keep your current settings. Reopen setup under **Options > VR Settings > Play style setup**.
@@ -87,7 +87,7 @@ For a support report, enable **Startup settings > Record diagnostic logs**, appl
 ## Install
 
 1. Close Far Cry 2. If you have launcher 1.1.3 or later, open it. For a first install, or if your old launcher says **Reinstall / update**, download the current launcher once. [GitHub release](https://github.com/Braxusx/FarCry2VR/releases/latest)
-2. Select your Steam or GOG game folder. Click the highlighted **Update to 1.1.3.2** for an older installation or **Install VR mod** for a fresh install. Settings and saved weapon holds carry over.
+2. Select your Steam or GOG game folder. Click the highlighted **Update to 1.1.3.3** for an older installation or **Install VR mod** for a fresh install. Settings and saved weapon holds carry over.
 3. Select **Create desktop shortcut** in the new launcher. It keeps its own copy and remembers the game folder. When a new release is available, open that shortcut and click the highlighted **Update to** button. It updates the selected game and reopens the new launcher, with the new version shown at the top. The same shortcut works for future updates. **Reinstall** repairs the version already installed in the selected folder.
 4. Make sure the game is set to **DirectX 10** (see above). Start your OpenXR runtime, then start the game from the launcher.
 

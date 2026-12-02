@@ -273,7 +273,7 @@ static void TutorialTick(const xr::FrameViews& fv) {
     const bool loading=controls::LoadingControls();
     const bool campaign=native_notice::campaignVisible.load();
     g_introTiming.Frame(now,menu || loading || campaign || !fv.shouldRender);
-    if(!fv.shouldRender || !fv.poseTracked || !controls::Active()
+    if(!fv.shouldRender || !fv.HasTrackedHead() || !controls::Active()
         || !xr::InputCurrent() || menu || loading
         || controls::CinematicControls() || controls::PhoneOut() || controls::PassiveRide()
         || g_loadingPresentation.Active(loading)

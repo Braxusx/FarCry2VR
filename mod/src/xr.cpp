@@ -723,23 +723,6 @@ bool AcceptedInputCurrent(const InputStamp& source, int hand) {
         && fc2vr::authority::SameContext(source,g_stamp,hand) && g_snapHeadValid && g_snap[hand].poseAuthority;
     LeaveCriticalSection(&g_inCs); return ok;
 }
-static void RevokeViewPoses() {
-    // View location can fail AFTER SyncInput succeeded. Revoke spatial use, not
-    // fresh ordinary buttons; changing authority must not renew receipt age.
-    for (int h = 0; h < 2; ++h) { g_poseGate[h].Clear(); g_hs[h].poseAuthority = false; }
-    EnterCriticalSection(&g_inCs);
-    const bool changed = g_snapHeadValid || g_snap[0].poseAuthority || g_snap[1].poseAuthority;
-    g_snapHeadValid = false;
-    if (changed) g_stamp.sequence = ++g_snapSeq;
-    for (int h = 0; h < 2; ++h) {
-        if (changed) ++g_handGeneration[h];
-        g_stamp.handGeneration[h] = g_handGeneration[h]; g_wasTracked[h] = false; g_snap[h].poseAuthority = false;
-    }
-    LeaveCriticalSection(&g_inCs);
-    static unsigned count = 0;
-    if (changed && count++ % 90 == 0) LOG("XR: input-authority-1 spatial use revoked: incomplete view tracking (events=%u, buttons remain fresh)",count);
-}
-
 static void ClearControllerProfiles() {
     g_controllerDetection.ClearProfiles();
     for(auto& calibration:g_palmCalibration) calibration.Reset();
@@ -772,7 +755,7 @@ static void RefreshControllerProfiles() {
     // Drop old controller poses and action leases before publishing new hardware.
     if (changed) InvalidateInput("controller profile changed",true);
 }
-static void SyncInput(XrTime t) {
+static void SyncInput(XrTime t,FrameViews& views) {
     bool spaceChanged = false;
     for (auto it = g_referenceChanges.begin(); it != g_referenceChanges.end();) {
         if (t >= *it) { it = g_referenceChanges.erase(it); ++g_spaceGeneration; spaceChanged = true; }
@@ -796,7 +779,11 @@ static void SyncInput(XrTime t) {
     RefreshControllerProfiles();
     XrSpaceLocation hl{XR_TYPE_SPACE_LOCATION};
     const bool headLocated = g_view && p_xrLocateSpace(g_view,g_local,t,&hl) == XR_SUCCESS;
-    const bool headOk = Evidence(headLocated,headLocated,hl).Tracked();
+    views.localHeadTracked = Evidence(headLocated,headLocated,hl).Tracked();
+    if (views.localHeadTracked) views.localHead=hl.pose;
+    // Publish once with both location results. Valid inferred eyes can share
+    // a LOCAL frame with a directly tracked head and controllers.
+    const bool headOk = views.valid && views.positionValid && views.localHeadTracked;
     for (int h = 0; h < 2; ++h) {
         HandState s;
         s.questTouch = g_controllerDetection.QuestTouch(h,g_forceQuestTouch);
@@ -1236,7 +1223,6 @@ static bool WaitBegin(XrFrameState& fs) {
     if (g_menuFooterRows) {g_menuFooterRows=0;g_menuOn=false;}
     g_frameBegun = true;
     diag::GpuFrameStart(g_dev10);
-    SyncInput(fs.predictedDisplayTime);
     return true;
 }
 
@@ -1247,6 +1233,7 @@ bool BeginFrame(FrameViews& out) {
     XrFrameState fs{ XR_TYPE_FRAME_STATE };
     if (!WaitBegin(fs)) return false;
     if (!gameOwnsTextures) {
+        SyncInput(fs.predictedDisplayTime,out); // buttons still work without a spatial frame
         XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO};
         end.displayTime = fs.predictedDisplayTime;
         end.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
@@ -1255,7 +1242,6 @@ bool BeginFrame(FrameViews& out) {
         return false;
     }
     out.displayTime = fs.predictedDisplayTime;
-    out.spaceGeneration = g_spaceGeneration;
     out.shouldRender = fs.shouldRender == XR_TRUE;
     XrViewLocateInfo li{ XR_TYPE_VIEW_LOCATE_INFO };
     li.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
@@ -1270,7 +1256,8 @@ bool BeginFrame(FrameViews& out) {
     const XrViewStateFlags trackedViews = XR_VIEW_STATE_ORIENTATION_VALID_BIT | XR_VIEW_STATE_POSITION_VALID_BIT
         | XR_VIEW_STATE_ORIENTATION_TRACKED_BIT | XR_VIEW_STATE_POSITION_TRACKED_BIT;
     out.poseTracked=out.positionValid && (vs.viewStateFlags & trackedViews)==trackedViews;
-    if (!out.poseTracked) RevokeViewPoses();
+    SyncInput(fs.predictedDisplayTime,out);
+    out.spaceGeneration = g_spaceGeneration; // SyncInput applies effective LOCAL changes
     return true;
 }
 

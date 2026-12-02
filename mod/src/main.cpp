@@ -631,13 +631,6 @@ struct Recenter {
 static Recenter g_ref, g_viewRef;
 static fc2vr::tracking::RoomScalePivot g_roomPivot;
 
-static XrPosef HeadBetweenEyes(const xr::FrameViews& views) {
-    XrPosef head=views.views[0].pose;
-    const V3 mid=(ToV3(head.position)+ToV3(views.views[1].pose.position))*0.5f;
-    head.position={mid.x,mid.y,mid.z};
-    return head;
-}
-
 static void DoRecenter(const XrPosef& head) {
     if (!fc2vr::authority::FinitePosition(head) || !fc2vr::authority::FiniteOrientation(head)) return;
     arms::ResetBodyYaw();
@@ -688,7 +681,7 @@ static GameBasis BasisFromGameCam(uint8_t* c) {
 // player's animation is ready. Anchor the picture once in this scene/space.
 static PoseFrame PrepareViewOnlyFrame(uint32_t sequence, uint8_t* camera, const xr::FrameViews& views) {
     if(!g_ref.valid && !g_viewRef.valid) {
-        const XrPosef head=HeadBetweenEyes(views);
+        const XrPosef head=views.HeadPose();
         g_viewRef.Capture(head,QRot(head.orientation,{0,0,-1}));
     }
     PoseFrame frame{};
@@ -4484,7 +4477,7 @@ static void SubmitArmsFrame(const xr::FrameViews& fv, uint8_t* rc, const PoseFra
         const bool onFootHands=(controls::HandPresentationControls() || controls::MapControls())
             && !controls::VehicleMode() && !controls::MountedWeapon() && !g_riding
             && !controls::LoadingControls() && !controls::MenuControls();
-        const XrPosef* trackedHead=onFootHands && fv.poseTracked && af.headAuthority ? &inputHead : nullptr;
+        const XrPosef* trackedHead=onFootHands && af.headAuthority ? &inputHead : nullptr;
         xr::HandState rh=SmoothHand(1,fv.displayTime,palmEligible && (equipped.owner?g_handAlignment.weaponPalm:g_handAlignment.freePalm),
                                     af.source,af.handAuthority?trackedHead:nullptr);
         af.weapon = (void*)equipped.owner;
@@ -4581,7 +4574,7 @@ static void SubmitArmsFrame(const xr::FrameViews& fv, uint8_t* rc, const PoseFra
                 h.aim.position = v3(ToV3(base.position) + QRot(base.orientation, ToV3(rap)));
                 h.grip.orientation = qmul(base.orientation, rqg); h.aim.orientation = qmul(base.orientation, rqa);
                 h.gripValid = h.aimValid = true; };
-            const bool held = g_twoHandGrip && haveRel && lh.squeeze > 0.35f;
+            const bool held = af.headAuthority && g_twoHandGrip && haveRel && lh.squeeze > 0.35f;
             if (af.handAuthority && af.leftAuthority && rh.gripValid && rh.aimValid && lh.gripValid && lh.aimValid) {
                 store(lh, rh.grip, relLP, relLAimP, relLQg, relLQa);
                 store(rh, lh.grip, relRP, relRAimP, relRQg, relRQa); haveRel = true;
@@ -4623,10 +4616,9 @@ static void SubmitArmsFrame(const xr::FrameViews& fv, uint8_t* rc, const PoseFra
             put(af.laimB, frame.ReferenceDirection(QRot(lh.aim.orientation, { 0, 0, 1 })));
             put(af.lgripO, frame.ReferencePosition(ToV3(lh.grip.position)));
         }
-        {   // head (midpoint of the eyes)
-            const XrPosef& hv = fv.views[0].pose;
-            V3 mid = (ToV3(fv.views[0].pose.position) + ToV3(fv.views[1].pose.position)) * 0.5f;
-            put(af.headO, frame.ReferencePosition(mid)); put(af.eyeL, frame.ReferencePosition(ToV3(fv.views[0].pose.position))); put(af.eyeR, frame.ReferencePosition(ToV3(fv.views[1].pose.position))); put(af.headF, frame.ReferenceDirection(QRot(hv.orientation, { 0, 0, -1 }))); af.headValid = true;
+        {
+            const XrPosef hv=fv.HeadPose();
+            put(af.headO, frame.ReferencePosition(ToV3(hv.position))); put(af.eyeL, frame.ReferencePosition(ToV3(fv.views[0].pose.position))); put(af.eyeR, frame.ReferencePosition(ToV3(fv.views[1].pose.position))); put(af.headF, frame.ReferenceDirection(QRot(hv.orientation, { 0, 0, -1 }))); af.headValid = true;
             put(af.headU, frame.ReferenceDirection(QRot(hv.orientation, { 0, 1, 0 })));
             float headYaw=0,corrected=0,transferred=0;uint64_t reference=0;
             arms::BodyYawBasis(atan2f(frame.raw.F.y,frame.raw.F.x),false,corrected,transferred,reference,&af.bodyHeadingValid);
@@ -4894,12 +4886,14 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
         g_ref.valid=false;g_viewRef={};arms::SubmitFrame({});
         controls::SetBodyForward(0,-1,false,false);
     }
-    if (begun && fv.valid && fv.positionValid && fv.poseTracked) {
-        const XrPosef head=HeadBetweenEyes(fv);
+    const bool trackedHeadReady=begun && fv.HasTrackedHead();
+    const XrPosef playerHead=fv.HeadPose();
+    if (trackedHeadReady) {
+        const XrPosef& head=playerHead;
         const double referenceNow=NowMs();
         const auto referenceBody=arms::ReadBodyPoses();
         const auto* referenceCamera=(uint8_t*)(uintptr_t)(a4-4)+vp::RenderCam;
-        const bool referenceReady=g_loadingReference.Ready(loadingReference,fv.poseTracked,
+        const bool referenceReady=g_loadingReference.Ready(loadingReference,trackedHeadReady,
             !controls::MenuControls()&&!controls::LoadingControls(),referenceBody.latest,
             GetV3((uint8_t*)referenceCamera,cam::Pos),referenceNow);
         if ((!g_ref.valid || g_loadingReference.Pending()) && referenceReady) {
@@ -5015,9 +5009,8 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
     }
     // Snapshot the unposed native camera and recenter state BEFORE publishing arms
     // or posing scope/cull/eye cameras. Stateful smoothing advances once per frame.
-    const bool poseReady = begun && fv.valid && fv.positionValid && fv.poseTracked && g_ref.valid
+    const bool poseReady = trackedHeadReady && g_ref.valid
         && !loadingReference && !g_loadingReference.Pending();
-    if(!poseReady)arms::SubmitFrame({});
     if (controls::MountedWeapon()) {   // v234 test 88: the mounted gun's heading for motion aiming (the unposed game camera)
         auto* nat = (uint8_t*)(uintptr_t)(a4 - 4) + vp::RenderCam;
         const float fx = F<float>(nat, cam::World + 16), fy = F<float>(nat, cam::World + 20), fz = F<float>(nat, cam::World + 24);
@@ -5098,10 +5091,24 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
     uint8_t* renderCamera=(uint8_t*)(uintptr_t)(a4-4)+vp::RenderCam;
     PoseFrame frame = poseReady
         ? PreparePoseFrame(g_frame, renderCamera,
-            renderScope || renderStereo,.5f*(fv.views[0].pose.position.y+fv.views[1].pose.position.y)) : PoseFrame{};
+            renderScope || renderStereo,playerHead.position.y) : PoseFrame{};
+    bool visualHands=false;
     if(renderStereo && !poseReady) {
         frame=PrepareViewOnlyFrame(g_frame,renderCamera,fv);
+        // A runtime can infer both head locations while the hands still move.
+        // Animate only in the current player's scene; the input publication
+        // has no spatial authority until a tracked head returns.
+        if(!trackedHeadReady && xr::InputCurrent() && !controls::LoadingControls() && !controls::MenuControls()) {
+            const auto& left=xr::Hand(0); const auto& right=xr::Hand(1);
+            const bool live=(left.gripEvidence.Valid() && left.aimEvidence.Valid())
+                || (right.gripEvidence.Valid() && right.aimEvidence.Valid());
+            const auto body=arms::ReadBodyPoses();
+            visualHands=live && g_loadingReference.HasCurrentPlayer(loadingReference,controls::HandPresentationControls() || controls::MapControls(),
+                body.latest,frame.nativeOrigin,NowMs());
+        }
     }
+    if(visualHands) SubmitArmsFrame(fv,renderCamera,frame);
+    else if(!poseReady) arms::SubmitFrame({});
     damage_hud::Prepare(frame,fv,poseReady && (renderStereo || renderScope));
     {   // Keep the loading-time inventory placeholder out of both diagnostics.
         static fc2vr::diagnostics::ArmedGate gate;
@@ -5118,7 +5125,7 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
         if (g_cfg.profile==2 && g_armedDiagnosticMs>=7000 && (g_cfg.autoVehicleTrace!=4 || g_autoTraceComplete))
             perf::StartSampler(GetCurrentThreadId(),20000);
         float yaw=0,basis=0,transfer=0;uint64_t reference=0;
-        const V3 head=QRot(fv.views[0].pose.orientation,{0,0,-1});
+        const V3 head=QRot(playerHead.orientation,{0,0,-1});
         const bool supported=arms::BodyYawBasis(0,false,basis,transfer,reference);
         const V3 worldHead=frame.WorldDirection(head);
         const bool facingValid=renderStereo && supported && fc2vr::body_yaw::HeadYaw(head.x,head.z,yaw);
@@ -5141,8 +5148,8 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
             cbcap::mxValid = true;
         }
         if (g_rsOn) {   // Neck translation drives native room movement; eye rotation remains in the view.
-            V3 mid = (ToV3(fv.views[0].pose.position) + ToV3(fv.views[1].pose.position)) * 0.5f;
-            const V3 forward=QRot(fv.views[0].pose.orientation,{0,0,-1}),up=QRot(fv.views[0].pose.orientation,{0,1,0});
+            V3 mid=ToV3(playerHead.position);
+            const V3 forward=QRot(playerHead.orientation,{0,0,-1}),up=QRot(playerHead.orientation,{0,1,0});
             fc2vr::tracking::Vec3 movement{};
             const bool pivotValid=g_roomPivot.MovementPoint({mid.x,mid.y,mid.z},{forward.x,forward.y,forward.z},{up.x,up.y,up.z},movement);
             fc2vr::tracking::Vec3 t = frame.reference.Position(movement);
@@ -5689,7 +5696,7 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
     } else {
         o_RenderViewport(self, edx, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13);
     }
-    if (poseReady && g_frame % 90 == 0) {
+    if ((poseReady || visualHands) && g_frame % 90 == 0) {
         arms::FrameUsage use;
         if (arms::ReadFrameUsage(use)) DLOG("pose use shared-camera-1 published=%llu eyes=%d scope=%d renderThread=%lu appliedValid=%d applied=%llu appliedCalls=%u applyThread=%u interactionValid=%d interaction=%llu interactionCalls=%u interactionThread=%u",
             (unsigned long long)frame.sequence, eyes, g_scopeFrame, GetCurrentThreadId(), use.haveApplied,
@@ -5709,8 +5716,8 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
     perf::SetPhase(perf::P_RFPOST);
     Trace("VP<");
     if ((++g_frame % 900) == 1) {
-        LOG("frame %u: xr running=%d eyes=%d valid=%d position=%d tracked=%d reference=%d pending=%d loading=%d menu=%d sizeOk=%d shouldRender=%d stereo=%d scope=%d",
-            g_frame,xr::SessionRunning(),eyes,fv.valid,fv.positionValid,fv.poseTracked,g_ref.valid,g_loadingReference.Pending(),
+        LOG("frame %u: xr running=%d eyes=%d valid=%d position=%d tracked=%d localHeadTracked=%d visualHands=%d reference=%d pending=%d loading=%d menu=%d sizeOk=%d shouldRender=%d stereo=%d scope=%d",
+            g_frame,xr::SessionRunning(),eyes,fv.valid,fv.positionValid,fv.poseTracked,fv.localHeadTracked,visualHands,g_ref.valid,g_loadingReference.Pending(),
             loadingReference,controls::MenuControls(),sizeOk,fv.shouldRender,g_stereoOn,showScopePanel);
         // Walking the full 32-bit address space can consume an entire VR frame.
         if (g_diagLog) LogVA("frame");

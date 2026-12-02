@@ -19,11 +19,24 @@ void SetDamageFeedback(const fc2vr::damage::Frame& damage,const XrQuaternionf& h
 struct FrameViews {
     bool    valid = false;        // views located with valid orientation
     bool    positionValid = false; // finite valid eye positions; required before recenter/height/6DoF use
-    bool    poseTracked = false;   // both tracked; required for room-scale and controller actions
+    bool    poseTracked = false;   // tracking flags from xrLocateViews
+    bool    localHeadTracked = false; // independent VIEW-in-LOCAL location at this display time
+    XrPosef localHead{};
     bool    shouldRender = false;
     XrTime  displayTime = 0;
     uint64_t spaceGeneration = 0;
     XrView  views[2]{};           // LOCAL space, per eye
+
+    bool HasTrackedHead() const {
+        return valid && positionValid && (poseTracked || localHeadTracked);
+    }
+    XrPosef HeadPose() const {
+        if(!poseTracked && localHeadTracked) return localHead;
+        XrPosef head=views[0].pose;
+        const auto& other=views[1].pose.position;
+        head.position={(head.position.x+other.x)*.5f,(head.position.y+other.y)*.5f,(head.position.z+other.z)*.5f};
+        return head;
+    }
 
     // Menus may have an established world behind them. During gameplay,
     // valid eye views can present the scene while tracking or the body recovers.

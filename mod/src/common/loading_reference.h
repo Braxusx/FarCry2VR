@@ -29,8 +29,11 @@ public:
         // camera. A placeholder/previous world must not qualify as that body.
         return std::isfinite(distance)&&distance<=.75f*.75f;
     }
+    bool HasCurrentPlayer(bool loading,bool gameplay,const BodyPose& body,Vec3 camera,double nowMs)const {
+        return !loading&&gameplay&&SceneReady(body,camera,nowMs,pending?lastLoadingMs:0);
+    }
     bool Ready(bool loading,bool tracked,bool gameplay,const BodyPose& body,Vec3 camera,double nowMs)const {
-        return !loading&&tracked&&gameplay&&SceneReady(body,camera,nowMs,pending?lastLoadingMs:0);
+        return tracked&&HasCurrentPlayer(loading,gameplay,body,camera,nowMs);
     }
     void Rebased(){pending=false;}
 };
