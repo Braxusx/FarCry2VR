@@ -6307,7 +6307,7 @@ static void Install() {
         ac.nativePistolSupport = (int)IniF("NativePistolSupport", 1);
         ac.handOfs[0] = IniF("HandOffsetX", 0); ac.handOfs[1] = IniF("HandOffsetY", 0); ac.handOfs[2] = IniF("HandOffsetZ", 0);
         ac.leftHandRoll = IniF("LeftHandRoll", 45.0f); ac.macheteAngle = IniF("MacheteAngle", 60.0f);
-        ac.leftHandYaw = IniF("LeftHandYaw", 30.0f); ac.leftForearmTwist = IniF("LeftForearmTwist", 1.0f); ac.armsIndependent = (int)IniF("ArmsIndependent", 1); ac.steadyHands = (int)IniF("SteadyHands", 0); ac.grabBoxShrink = IniF("GrabBoxShrink", 0.25f); ac.upperArmTwist = IniF("UpperArmTwist", 0.5f); ac.macheteYaw = IniF("MacheteYaw", 15.0f); ac.macheteRoll = IniF("MacheteRoll", 0.0f); ac.mapAngle = IniF("MapPitch", 0.0f); ac.mapYaw = IniF("MapYaw", 0.0f); ac.mapRoll = IniF("MapRoll", 0.0f); ac.freePitch = IniF("FreeHandPitch", 0.0f); ac.freeYaw = IniF("FreeHandYaw", 0.0f); ac.freeRoll = IniF("FreeHandRoll", 0.0f); ac.phonePitch = IniF("PhonePitch", ac.freePitch); ac.phoneYaw = IniF("PhoneYaw", ac.freeYaw); ac.phoneRoll = IniF("PhoneRoll", ac.freeRoll); ac.phoneDiag = (int)IniF("PhoneDiag", 0);
+        ac.leftHandYaw = IniF("LeftHandYaw", 30.0f); ac.leftForearmTwist = IniF("LeftForearmTwist", 1.0f); ac.armsIndependent = (int)IniF("ArmsIndependent", 1); ac.steadyHands = (int)IniF("SteadyHands", 0); ac.grabBoxShrink = IniF("GrabBoxShrink", 0.25f); ac.upperArmTwist = IniF("UpperArmTwist", 0.5f); ac.macheteYaw = IniF("MacheteYaw", 15.0f); ac.macheteRoll = IniF("MacheteRoll", 0.0f); ac.mapAngle = IniF("MapPitch", 0.0f); ac.mapYaw = IniF("MapYaw", 0.0f); ac.mapRoll = IniF("MapRoll", 0.0f); ac.freePitch = IniF("FreeHandPitch", 0.0f); ac.freeYaw = IniF("FreeHandYaw", 0.0f); ac.freeRoll = IniF("FreeHandRoll", 0.0f); ac.phoneDiag = (int)IniF("PhoneDiag", 0);
         ac.headInteraction = (int)IniF("HeadInteraction", 1);
         ac.worldBodyOcclusion = (int)IniF("WorldBodyOcclusion", 1);
         ac.legMotionTrace = (int)IniF("LegMotionTrace", 0);
@@ -6337,7 +6337,14 @@ static void Install() {
         ac.weaponFollow = (int)IniF("WeaponFollow", 1);
         ac.mapAngle = IniF("MapPitch", -30.0f); ac.mapYaw = IniF("MapYaw", -20.0f); ac.mapRoll = IniF("MapRoll", 15.0f);
         ac.freePitch = IniF("FreeHandPitch", -15.0f); ac.freeYaw = IniF("FreeHandYaw", -15.0f); ac.freeRoll = IniF("FreeHandRoll", 10.0f);
-        ac.phonePitch = IniF("PhonePitch", 35.0f); ac.phoneYaw = IniF("PhoneYaw", -90.0f); ac.phoneRoll = IniF("PhoneRoll", 95.0f);
+        ac.phonePitch = IniF("PhonePitch", ac.freePitch);
+        ac.phoneYaw = IniF("PhoneYaw", ac.freeYaw);
+        ac.phoneRoll = IniF("PhoneRoll", ac.freeRoll);
+        // Former releases shipped these offsets to counter the animated wrist.
+        // Use the player's neutral grip on upgrades, preserving other calibrations.
+        if(ac.phonePitch==35.f && ac.phoneYaw==-90.f && ac.phoneRoll==95.f) {
+            ac.phonePitch=ac.freePitch; ac.phoneYaw=ac.freeYaw; ac.phoneRoll=ac.freeRoll;
+        }
         // Install selects native yaw versus visual follow only after the exact
         // image gate succeeds, preserving the fallback on unknown binaries.
         ac.manualVehicleRepair = IniF("ManualVehicleRepair", 1) == 1;

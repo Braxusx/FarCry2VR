@@ -167,7 +167,7 @@ static volatile int g_aimHand = -1; static volatile LONG g_throwRelease = 0, g_t
 static bool g_bDown = false, g_bHoldFired = false; static ULONGLONG g_bTime = 0;
 static int g_shoulderNext = 0;                               // 0 = primary next, 1 = special next
 static volatile bool g_sightsAllowed = true;
-static void* volatile g_supportedWeapon = nullptr;
+static std::atomic<void*> g_supportedWeapon{nullptr};
 static int g_cycle = 0; static volatile bool g_mapOpen = false; static volatile bool g_zoneNow = false;
 static const WORD kSlots[4] = { XINPUT_GAMEPAD_DPAD_LEFT /*primary*/, XINPUT_GAMEPAD_DPAD_RIGHT /*secondary*/,
                                 XINPUT_GAMEPAD_DPAD_DOWN /*special*/, XINPUT_GAMEPAD_DPAD_UP /*machete*/ };
@@ -522,11 +522,17 @@ bool MountedWeapon() { return g_mounted; }
 
 static volatile LONG g_holsterReq = 0, g_selectReq = 0;   // utility chord: put away/back; native weapon selection requested
 static volatile bool g_mapReal = false;   // v219: the map controls are up for the map itself (not a phone call)
-static volatile bool g_phoneOut = false; static ULONGLONG g_phoneT = 0;
-bool PhoneOut() { return g_phoneOut; }
-bool ItemControls() { return g_itemMap || g_phoneOut; }
-unsigned long long PhoneAgeMs() { return g_phoneOut ? GetTickCount64() - g_phoneT : 0; }
-void ClearPhone() { if (g_phoneOut) { g_phoneOut = false; LOG("controls: phone away (weapon back)"); } }
+// The equipped gadget belongs to the game thread. Input and rendering only
+// consume its published state. Older layouts can still infer a phone from input.
+static std::atomic<int> g_nativePhone{-1};
+static std::atomic<bool> g_phoneOut{false}; // handset observed by the current pad poll, or inferred on older layouts
+static ULONGLONG g_inferredPhoneSince=0; // only the pad thread writes it; a call survives a tracking gap
+void SetNativePhone(bool equipped) { g_nativePhone.store(equipped,std::memory_order_relaxed); }
+bool PhoneOut() {
+    const int native=g_nativePhone.load(std::memory_order_relaxed);
+    return native>=0 ? native!=0 : g_phoneOut.load(std::memory_order_relaxed);
+}
+bool ItemControls() { return g_itemMap || PhoneOut(); }
 static volatile LONG g_recapReq = 0;
 int TakeRecapture() { return (int)InterlockedExchange(&g_recapReq, 0); }
 int TakeHolsterToggle() { return (int)InterlockedExchange(&g_holsterReq, 0); }
@@ -1120,6 +1126,8 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
     }
     h=alignmentHands;
     const auto now=GetTickCount64();
+    const int nativePhone=g_nativePhone.load(std::memory_order_relaxed);
+    if(nativePhone>=0) g_phoneOut.store(nativePhone!=0,std::memory_order_relaxed);
     auto& recenterChord=g_history.recenterChord;
     auto& recenterStamp=g_history.recenterStamp;
     const bool chordContext=!align && !resume && !g_menuMode && !g_menuMap && !g_loadingMap && !g_cinematicMap
@@ -1500,21 +1508,20 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
     // the map / GPS is out while the game's map controls are up ("mapcompass"). The same button answers the phone,
     // so counting presses would leave the hands in map mode after a call (the rifle turned by the map angles).
     // The button press still counts until the game's controls catch up (~0.5 s), and as a fallback.
-    // The phone: answering a call (same button) shows the game's map controls for ~1.5 s, then the game closes
-    // them itself; the map stays up until the button is pressed again. So map controls ending without a press
-    // = the phone is out (until the weapon comes back - arms clears it - or the button is pressed again).
+    // Only use action-map timing for a phone when the native gadget is unavailable.
     { auto& prev = g_history.mapPrev; auto& pressT = g_history.mapPress; auto& lastMc = g_history.lastMap;
       if (mapButton && !prev && g_mono) { g_mono = false; LOG("controls: monocular away (map button)"); }
-      if (mapButton && !prev) { g_mapOpen = !g_mapOpen; pressT = now; if (g_phoneOut) { g_phoneOut = false; LOG("controls: phone away (button)"); } LOG("controls: map button (%s)", g_mapOpen ? "out" : "away"); }
+      if (mapButton && !prev) { g_mapOpen = !g_mapOpen; pressT = now; if(nativePhone<0) g_phoneOut=false; LOG("controls: map button (%s)", g_mapOpen ? "out" : "away"); }
       prev = mapButton;
-      if (pressT && lastMc == 1 && g_mapCompass == 0 && !g_mapReal && g_normalMap && now - pressT > 600) { g_phoneOut = true; g_phoneT = now; LOG("controls: the game closed its map controls by itself - phone out"); }
+      if (nativePhone<0 && pressT && lastMc == 1 && g_mapCompass == 0 && !g_mapReal && g_normalMap && now - pressT > 600) { g_inferredPhoneSince=now; g_phoneOut=true; LOG("controls: the game closed its map controls by itself - phone out"); }
       // v219: the map's controls also come up for a phone call (answered with the same button). A map opened with the
       // button shows them within ~0.2 s; a call takes ~2 s (the phone animation). Only the real map offers the monocular.
       if (lastMc != 1 && g_mapCompass == 1) { g_mapReal = pressT ? now - pressT < 1000 : g_mapOpen && !g_phoneOut; LOG("controls: map controls up %llu ms after the button - %s", now - pressT, g_mapReal ? "the map" : "a phone call (no monocular)"); }
       if (g_mapCompass != 1) g_mapReal = false;
       lastMc = g_mapCompass;
-      if (g_phoneOut && (now - g_phoneT > 180000 || g_vehMode != 0)) g_phoneOut = false;
-      if (g_mapCompass >= 0 && now - pressT > 1500) {
+      if (nativePhone<0 && g_phoneOut && ((!g_rightFree && now-g_inferredPhoneSince>2500) || now-g_inferredPhoneSince>180000 || g_vehMode!=0)) g_phoneOut=false;
+      if (nativePhone==1) { g_mapOpen=false; g_mapReal=false; }
+      else if (g_mapCompass >= 0 && now - pressT > 1500) {
           bool m = g_mapCompass == 1;
           if (m != g_mapOpen) { g_mapOpen = m; LOG("controls: map %s (game controls)", m ? "out" : "away"); }
       } }
@@ -2143,9 +2150,9 @@ bool MacheteSelected() {   // v234 test 70: the held weapon decides when it is k
     return g_cycle == 3;
 }
 bool SecondarySelected() { return g_cycle == 1; }   // the hip slot (pistols, SMGs, sawed-off, M-79, flare gun, IED)
-bool MapOpen() { return g_mapOpen; }
-bool LocalMapControls() { return MapControls() && g_mapReal && !g_phoneOut; }
-bool MapPresentation() { return g_mapOpen || (g_mapReal && g_mapCompass==1 && !g_phoneOut); }
+bool MapOpen() { return g_mapOpen && !PhoneOut(); }
+bool LocalMapControls() { return MapControls() && g_mapReal && !PhoneOut(); }
+bool MapPresentation() { return (g_mapOpen || (g_mapReal && g_mapCompass==1)) && !PhoneOut(); }
 void SetSightsAllowed(bool a) { g_sightsAllowed = a; }
 bool RightHandInHolsterZone() { return g_zoneNow; }
 bool SightsUp() { return g_active && g_sightOn; }
@@ -2157,6 +2164,9 @@ void PulseUse() {
 void SetLeftGripClaimed(bool c, void* supportingWeapon) {
     g_leftClaimed=c;
     g_supportedWeapon=supportingWeapon;
+}
+bool SupportingWeapon(void* weapon) {
+    return weapon && g_supportedWeapon.load() == weapon;
 }
 
 } // namespace controls

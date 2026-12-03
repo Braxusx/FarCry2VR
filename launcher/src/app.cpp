@@ -86,6 +86,7 @@ static const SOpt kShadowRes[] = { { "Game's own (2048)", "0" }, { "High (2720)"
 static const Setting kSettings[] = {
     // Display
     { 0, "Picture", L"RenderScale", "Resolution scale (per side)", "Width and height relative to what the headset asks for. Higher is sharper and slower.", SSlider, 0.5f, 2.0f, "%.0f%%", 100, nullptr, 0, "1.0" },
+    { 0, "Picture", L"DesktopMirror", "Desktop mirror", "Show the headset view in the game window for spectators and recording.", SCheck, 0, 0, nullptr, 0, nullptr, 0, "0" },
     { 0, "Upscaling & anti-aliasing", L"Dlss", "Upscaler", "RTX graphics cards.", SCombo, 0, 0, nullptr, 0, kUpscaler, 2, "1" },
     { 0, "Upscaling & anti-aliasing", L"DlssQuality", "Upscaler quality", nullptr, SCombo, 0, 0, nullptr, 0, kQuality, 6, "0" },
     { 0, "Upscaling & anti-aliasing", L"DlssPreset", "DLSS preset", "K and J are the tested models. M suits Performance and L suits Ultra Performance; \"NVIDIA recommended\" picks K, M or L by mode.", SCombo, 0, 0, nullptr, 0, kPreset, 5, "10" },
@@ -125,6 +126,7 @@ static void LoadPrefs() {
     LaunchOptions& o = g_app.launch;
     o.godMode = GetPref(L"Cheats", L"GodMode", L"0") == L"1"; o.unlimitedAmmo = GetPref(L"Cheats", L"UnlimitedAmmo", L"0") == L"1";
     o.noJam = GetPref(L"Cheats", L"NoGunJam", L"0") == L"1"; o.allWeapons = GetPref(L"Cheats", L"UnlockAllWeapons", L"0") == L"1";
+    o.originalExe = GetPref(L"Game", L"OriginalExecutable", L"0") == L"1";
     o.skipIntro = GetPref(L"Cheats", L"SkipIntroMovies", L"1") == L"1";
     o.coreLimit = _wtoi(GetPref(L"Launch", L"CoreLimit", L"16").c_str()); if (o.coreLimit < 0) o.coreLimit = 16;
     o.xrRuntime = GetPref(L"Launch", L"XrRuntime", L"");
@@ -133,6 +135,7 @@ static void SavePrefs() {
     LaunchOptions& o = g_app.launch;
     SetPref(L"Cheats", L"GodMode", o.godMode ? L"1" : L"0"); SetPref(L"Cheats", L"UnlimitedAmmo", o.unlimitedAmmo ? L"1" : L"0");
     SetPref(L"Cheats", L"NoGunJam", o.noJam ? L"1" : L"0"); SetPref(L"Cheats", L"UnlockAllWeapons", o.allWeapons ? L"1" : L"0");
+    SetPref(L"Game", L"OriginalExecutable", o.originalExe ? L"1" : L"0");
     SetPref(L"Cheats", L"SkipIntroMovies", o.skipIntro ? L"1" : L"0");
 }
 // v234 options: ini key, label, help, default, inverted (the checkbox means "0" in the ini)
@@ -319,7 +322,7 @@ static void DesktopShortcut() {
         }
         const auto& game=g_app.game;
         const auto args=target::ShortcutArguments(game.root);
-        const wchar_t* edition=game.store==StoreSteam?L"Steam":game.store==StoreGog?L"GOG":L"Selected game";
+        const wchar_t* edition=game.store==StoreSteam?L"Steam":game.store==StoreGog?L"GOG":game.store==StoreUbisoft?L"Ubisoft Connect":L"Selected game";
         std::wstring linkPath;
         for(unsigned copy=1;copy<=100;++copy) {
             const auto candidate=std::wstring(desktop)+L"\\"+target::ShortcutName(edition,copy);
@@ -347,7 +350,7 @@ static void DesktopShortcut() {
 }
 
 // ---------------------------------------------------------------- pages
-static const char* StoreName(Store s) { return s == StoreSteam ? "Steam" : s == StoreGog ? "GOG" : "other"; }
+static const char* StoreName(Store s) { return s == StoreSteam ? "Steam" : s == StoreGog ? "GOG" : s == StoreUbisoft ? "Ubisoft Connect" : "Retail / custom install"; }
 static void StatusLine(char kind, const char* text) { theme::Mark(kind); ImGui::TextWrapped("%s", text); }
 
 static void PageOverviewDraw(HWND hwnd) {
@@ -360,7 +363,7 @@ static void PageOverviewDraw(HWND hwnd) {
         ImGui::SameLine(110 * g_scale); ImGui::TextWrapped("%s", Narrow(g_app.game.root).c_str());
         ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(theme::Faded())); ImGui::TextUnformatted("Edition"); ImGui::PopStyleColor();
         ImGui::SameLine(110 * g_scale);
-        ImGui::Text("%s%s", StoreName(g_app.game.store), g_app.game.build == BuildUnknown ? "  (unrecognised game version: the mod supports Steam and GOG 1.03)" : "");
+        ImGui::Text("%s%s", StoreName(g_app.game.store), g_app.game.build == BuildUnknown ? "  (engine layout checked at launch)" : "");
         if (g_app.games.size() > 1) {
             ImGui::SetNextItemWidth(-1);
             std::string cur = Narrow(g_app.game.root);
@@ -384,7 +387,8 @@ static void PageOverviewDraw(HWND hwnd) {
         if (s.installed) {
             std::string t = "Installed" + (s.installedVersion.empty() ? std::string() : " (version " + s.installedVersion + ")") + ".";
             StatusLine('+', t.c_str());
-            if (!s.vrExe) StatusLine('!', "FarCry2VR.exe is missing: Reinstall to recreate it.");
+            if (s.useOriginalExe) StatusLine('+', "Play uses the original FarCry2.exe.");
+            else if (!s.vrExe) StatusLine('!', "FarCry2VR.exe is missing: Reinstall to recreate it.");
         } else if (!s.unreadableDinput) {
             StatusLine('!', hasInstall ? "The VR installation is incomplete. Reinstall to repair it or choose Uninstall." : "Not installed.");
         }
@@ -503,6 +507,7 @@ static void PageSettingsDraw() {
     if (!g_app.state.iniExists) { theme::Wrapped("Install the VR mod first (Overview).", theme::Faded()); return; }
     if (!g_set.loaded) LoadSettings();
     NotebookSettingsNotice();
+    if (theme::Checkbox("Launch the original FarCry2.exe", &g_app.launch.originalExe, "Use this if your store or other mods expect the original executable name.")) SavePrefs();
     g_set.tab=0;
     if (g_set.tab == 0) {   // render quality presets, as the Dishonored VR launcher has them
         theme::Section("Render quality");
@@ -683,13 +688,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     const auto launchFolder = g_targetPinned ? g_targetGame.root : std::wstring{};
     if (updates::OpenUpdatedLauncher(launchFolder, show)) { CoUninitialize(); return 0; }
-    if(g_targetPinned && !UseGameProfile(g_targetGame)) {
-        MessageBoxW(nullptr,L"Couldn't prepare this game's launcher preferences.",L"Far Cry 2 VR",MB_ICONERROR);CoUninitialize();return 2;
-    }
+    if (g_targetPinned && !UseGameProfile(g_targetGame))
+        g_app.notice = "Launcher preferences for this game can be kept for this session only.";
     Log("launcher %s started", kModVersion);
     const auto version = Widen(kModVersion);
     std::wstring title=L"Far Cry 2 VR " + version;
-    if (g_targetPinned) title += g_targetGame.build==BuildSteam ? L" - Steam" : g_targetGame.build==BuildGog ? L" - GOG" : L" - Selected game";
+    if (g_targetPinned) title += L" - " + Widen(StoreName(g_targetGame.store));
     const auto mutex=L"Local\\FarCry2VR.Launcher." + version + (g_targetPinned ? L"." + target::ProfileId(g_targetGame.root) : L"");
     HANDLE single = CreateMutexW(nullptr, TRUE, mutex.c_str());
     if (GetLastError() == ERROR_ALREADY_EXISTS) { HWND o = FindWindowW(L"FarCry2VRLauncher",title.c_str()); if (o) { ShowWindow(o, SW_RESTORE); SetForegroundWindow(o); } if(single)CloseHandle(single);CoUninitialize();return 0; }

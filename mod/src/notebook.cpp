@@ -33,8 +33,6 @@ static_assert(sizeof(void*) == 4 && sizeof(wchar_t) == 2,
 constexpr size_t kPageSize = 0x210;
 constexpr size_t kVtableSlots = 26;
 constexpr size_t kSlotCount = 20;
-constexpr uint32_t kImageSize = 0x0192a000;
-constexpr uint32_t kTimestamp = 0x49fb4bf6;
 constexpr uint32_t kOptionsRva = 0x0080e200;
 constexpr uint32_t kVtableRva = 0x00e255b0;
 constexpr uint8_t kOptionsPrologue[] = {0x83, 0xec, 0x40, 0x53, 0x55, 0x56, 0x57};
@@ -235,10 +233,8 @@ bool ValidateProfile(uintptr_t base) {
         !Read(base + dos.e_lfanew, &nt, sizeof(nt)) || nt.Signature != IMAGE_NT_SIGNATURE ||
         nt.FileHeader.Machine != IMAGE_FILE_MACHINE_I386 ||
         nt.OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR32_MAGIC ||
-        !gameaddr::Verified() ||
-        nt.FileHeader.TimeDateStamp != (gameaddr::Detect()==gameaddr::Steam ? 0x4aae9636u : kTimestamp) ||
-        nt.OptionalHeader.SizeOfImage != (gameaddr::Detect()==gameaddr::Steam ? 0x019e8000u : kImageSize)) {
-        LOG("notebook: unsupported Dunia image; native notebook disabled (verified GOG/Steam profile required)");
+        !gameaddr::Verified()) {
+        LOG("notebook: native interface layout unavailable");
         return false;
     }
     if (!ValidateGuards(base, kGuards) || !ValidateGuards(base, kNavigationGuards)) return false;

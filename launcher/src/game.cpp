@@ -43,28 +43,42 @@ static bool DirExists(const std::wstring& p) { DWORD a = GetFileAttributesW(p.c_
 static std::wstring Join(const std::wstring& a, const std::wstring& b) { return a.empty() ? b : (a.back() == L'\\' || a.back() == L'/') ? a + b : a + L"\\" + b; }
 
 static std::wstring g_profileDir;
+static std::map<std::pair<std::wstring, std::wstring>, std::wstring> g_sessionPrefs;
+static bool g_sessionOnly = false;
 std::wstring LauncherDataDir() {
     wchar_t* p = nullptr; std::wstring d;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &p))) d = Join(p, L"FarCry2VR");
     CoTaskMemFree(p);
-    if (!d.empty()) CreateDirectoryW(d.c_str(), nullptr);
-    return d;
+    if (!d.empty() && (DirExists(d) || CreateDirectoryW(d.c_str(), nullptr))) return d;
+    wchar_t fallback[32768];
+    const auto count = GetEnvironmentVariableW(L"LOCALAPPDATA", fallback, 32768);
+    if (!count || count >= 32768) return {};
+    d = Join(fallback, L"FarCry2VR");
+    return DirExists(d) || CreateDirectoryW(d.c_str(), nullptr) ? d : std::wstring{};
 }
 std::wstring PrefsDir() { return g_profileDir.empty() ? LauncherDataDir() : g_profileDir; }
 bool UseGameProfile(const Game& g) {
-    if(!g.valid || !g_profileDir.empty())return false;
-    const auto base=PrefsDir();if(base.empty())return false;
-    const auto parent=Join(base,L"profiles"),dir=Join(parent,target::ProfileId(g.root));
-    if(!CreateDirectoryW(parent.c_str(),nullptr) && GetLastError()!=ERROR_ALREADY_EXISTS)return false;
-    if(!CreateDirectoryW(dir.c_str(),nullptr) && GetLastError()!=ERROR_ALREADY_EXISTS)return false;
-    const auto original=Join(base,L"launcher.ini"),prefs=Join(dir,L"launcher.ini");
-    // Existing per-game preferences are never overwritten by the common profile.
-    if(Exists(original) && !Exists(prefs) && !CopyFileW(original.c_str(),prefs.c_str(),TRUE))return false;
-    if(!WritePrivateProfileStringW(L"Game",L"Directory",g.root.c_str(),prefs.c_str()))return false;
-    g_profileDir=dir;return true;
+    if (!g.valid) return false;
+    const auto base = LauncherDataDir();
+    // A pinned game remains playable if the optional per-game preferences cannot be saved.
+    g_sessionOnly = true;
+    g_sessionPrefs[{L"Game", L"Directory"}] = g.root;
+    if (base.empty()) return false;
+    const auto parent = Join(base, L"profiles");
+    g_profileDir = Join(parent, target::ProfileId(g.root));
+    if ((!DirExists(parent) && !CreateDirectoryW(parent.c_str(), nullptr)) ||
+        (!DirExists(g_profileDir) && !CreateDirectoryW(g_profileDir.c_str(), nullptr))) return false;
+    const auto original = Join(base, L"launcher.ini"), prefs = Join(g_profileDir, L"launcher.ini");
+    if (Exists(original) && !Exists(prefs)) CopyFileW(original.c_str(), prefs.c_str(), TRUE);
+    if (!WritePrivateProfileStringW(L"Game", L"Directory", g.root.c_str(), prefs.c_str())) return false;
+    g_sessionOnly = false;
+    g_sessionPrefs.clear();
+    return true;
 }
 void Log(const char* fmt, ...) {
-    static std::wstring path = Join(PrefsDir(), L"launcher.log");
+    const auto dir = PrefsDir();
+    if (dir.empty()) return;
+    const std::wstring path = Join(dir, L"launcher.log");
     char buf[2048]; va_list a; va_start(a, fmt); vsnprintf(buf, sizeof buf, fmt, a); va_end(a);
     SYSTEMTIME st; GetLocalTime(&st);
     char line[2200]; int n = snprintf(line, sizeof line, "[%04d-%02d-%02d %02d:%02d:%02d] %s\r\n", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, buf);
@@ -74,10 +88,18 @@ void Log(const char* fmt, ...) {
 
 // ---------------------------------------------------------------- preferences / ini
 std::wstring GetPref(const wchar_t* section, const wchar_t* key, const wchar_t* def) {
-    wchar_t buf[1024]; GetPrivateProfileStringW(section, key, def, buf, 1024, Join(PrefsDir(), L"launcher.ini").c_str()); return buf;
+    const auto override = g_sessionPrefs.find({section, key});
+    if (override != g_sessionPrefs.end()) return override->second;
+    const auto dir = PrefsDir();
+    if (dir.empty()) return def;
+    wchar_t buf[1024]; GetPrivateProfileStringW(section, key, def, buf, 1024, Join(dir, L"launcher.ini").c_str()); return buf;
 }
 void SetPref(const wchar_t* section, const wchar_t* key, const std::wstring& value) {
-    WritePrivateProfileStringW(section, key, value.c_str(), Join(PrefsDir(), L"launcher.ini").c_str());
+    const auto dir = PrefsDir();
+    if (g_sessionOnly || dir.empty() || !WritePrivateProfileStringW(section, key, value.c_str(), Join(dir, L"launcher.ini").c_str()))
+        g_sessionPrefs[{section, key}] = value;
+    else
+        g_sessionPrefs.erase({section, key});
 }
 std::wstring IniPath(const Game& g) { return Join(g.bin, L"fc2vr.ini"); }
 std::wstring IniGet(const Game& g, const wchar_t* key, const wchar_t* def) {
@@ -178,7 +200,7 @@ static Build DuniaBuild(const std::wstring& bin) {
     if (h == INVALID_HANDLE_VALUE) return BuildUnknown;
     uint8_t hdr[0x400]; DWORD rd = 0; ReadFile(h, hdr, sizeof hdr, &rd, nullptr); CloseHandle(h);
     if (rd < 0x100) return BuildUnknown;
-    uint32_t pe = *(uint32_t*)(hdr + 0x3C); if (pe + 0x60 > rd) return BuildUnknown;
+    uint32_t pe = *(uint32_t*)(hdr + 0x3C); if (pe > rd - 0x60 || memcmp(hdr + pe, "PE\0\0", 4)) return BuildUnknown;
     uint32_t ts = *(uint32_t*)(hdr + pe + 8), size = *(uint32_t*)(hdr + pe + 24 + 56);
     if (ts == 0x4AAE9636 || size == 0x019E8000) return BuildSteam;
     if (ts == 0x49FB4BF6 || size == 0x0192A000) return BuildGog;
@@ -186,6 +208,7 @@ static Build DuniaBuild(const std::wstring& bin) {
 }
 Game Inspect(const std::wstring& dirIn) {
     Game g; std::wstring d = dirIn;
+    for (auto& c : d) if (c == L'/') c = L'\\';
     while (!d.empty() && (d.back() == L'\\' || d.back() == L'/')) d.pop_back();
     if (Lower(d).size() > 4 && Lower(d).substr(Lower(d).size() - 4) == L"\\bin") { g.bin = d; g.root = d.substr(0, d.size() - 4); }
     else { g.root = d; g.bin = Join(d, L"bin"); }
@@ -198,8 +221,7 @@ Game Inspect(const std::wstring& dirIn) {
         WIN32_FIND_DATAW fd; HANDLE f = FindFirstFileW(Join(g.bin, L"goggame-*.dll").c_str(), &fd);
         if (f == INVALID_HANDLE_VALUE) f = FindFirstFileW(Join(g.root, L"goggame-*.info").c_str(), &fd);
         if (f != INVALID_HANDLE_VALUE) { g.store = StoreGog; FindClose(f); }
-        else if (g.build == BuildSteam) g.store = StoreSteam;
-        else if (g.build == BuildGog) g.store = StoreGog;
+        else if (l.find(L"ubisoft game launcher\\games\\") != std::wstring::npos) g.store = StoreUbisoft;
     }
     return g;
 }
@@ -247,6 +269,26 @@ std::vector<Game> FindGames() {
             }
             RegCloseKey(k);
         }
+    // Ubisoft Connect records an install directory per title. Inspect the actual
+    // game files, so language and edition-specific product IDs need no list.
+    std::vector<std::wstring> ubisoftBins;
+    constexpr auto installs = L"SOFTWARE\\Ubisoft\\Launcher\\Installs";
+    for (HKEY root : {HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER}) {
+        for (REGSAM view : {KEY_WOW64_32KEY, KEY_WOW64_64KEY}) {
+            HKEY key;
+            if (RegOpenKeyExW(root, installs, 0, KEY_READ | view, &key) != ERROR_SUCCESS) continue;
+            for (DWORD i = 0;; ++i) {
+                wchar_t id[256]; DWORD length = 256;
+                if (RegEnumKeyExW(key, i, id, &length, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
+                auto sub = std::wstring(installs) + L"\\" + id;
+                auto path = RegString(root, sub.c_str(), L"InstallDir", view);
+                if (path.empty()) continue;
+                Game game = Inspect(path);
+                if (game.valid) { dirs.push_back(game.root); ubisoftBins.push_back(Lower(game.bin)); }
+            }
+            RegCloseKey(key);
+        }
+    }
     // uninstall entries (retail, Ubisoft, other installers)
     for (REGSAM v : { KEY_WOW64_32KEY, KEY_WOW64_64KEY }) {
         HKEY k; if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall", 0, KEY_READ | v, &k) != ERROR_SUCCESS) continue;
@@ -263,6 +305,7 @@ std::vector<Game> FindGames() {
     std::vector<Game> out;
     for (auto& d : dirs) {
         Game g = Inspect(d); if (!g.valid) continue;
+        for (const auto& bin : ubisoftBins) if (bin == Lower(g.bin)) g.store = StoreUbisoft;
         bool dup = false; for (auto& o : out) dup |= Lower(o.bin) == Lower(g.bin);
         if (!dup) out.push_back(g);
     }
@@ -303,6 +346,7 @@ State Check(const Game& g) {
     std::string rec, bytes;
     ReadFileAll(Join(g.bin, kRecord), rec);
     s.installedVersion = RecordValue(rec, "version");
+    s.useOriginalExe = RecordValue(rec, "launch-exe") == "original";
     const auto path = Join(g.bin, L"dinput8.dll");
     const bool dll = Exists(path);
     const bool readable = dll && ReadFileAll(path, bytes);
@@ -367,7 +411,7 @@ bool SaveIniSettings(const Game& g, const std::vector<std::pair<std::string,std:
 // FarCry2VR.exe: FarCry2.exe with the large-address-aware flag (4 GB of address space for the 32-bit game)
 static DWORD MakeVrExe(const Game& g) {
     std::string exe; if (!ReadFileAll(Join(g.bin, L"FarCry2.exe"), exe) || exe.size() < 0x200) return ERROR_FILE_NOT_FOUND;
-    uint32_t pe = *(uint32_t*)&exe[0x3C]; if (pe + 0x60 > exe.size() || memcmp(&exe[pe], "PE\0\0", 4)) return ERROR_BAD_FORMAT;
+    uint32_t pe = *(uint32_t*)&exe[0x3C]; if (pe > exe.size() - 0x60 || memcmp(&exe[pe], "PE\0\0", 4)) return ERROR_BAD_FORMAT;
     *(uint16_t*)&exe[pe + 22] |= 0x0020;
     uint32_t co = pe + 24 + 64; *(uint32_t*)&exe[co] = 0;
     uint64_t sum = 0; size_t n = exe.size() & ~(size_t)1;
@@ -419,7 +463,7 @@ Report Install(const Game& g) {
     if (GameRunning()) { Add(r, 'x', "Far Cry 2 is running. Close the game first."); return r; }
     InstallLock lock;
     if (!lock.Acquire(g, r)) return r;
-    if (g.build == BuildUnknown) Add(r, '!', "This Far Cry 2 version isn't one the mod was made for (Steam or GOG 1.03). It may not work.");
+    if (g.build == BuildUnknown) Add(r, '!', "This copy uses a different engine header. The mod will check the available features when the game starts.");
     for (const auto& f : kFiles) if (!Payload(f.id).data) { Add(r, 'x', "The launcher is incomplete (missing " + Narrow(f.rel) + ")."); return r; }
     State s = Check(g);
     if (s.unreadableDinput) { Add(r, 'x', "Couldn't read dinput8.dll. Close applications using it and retry."); return r; }
@@ -447,12 +491,14 @@ Report Install(const Game& g) {
         Add(r, '+', n ? "Your settings were kept; " + std::to_string(n) + " new option(s) added to fc2vr.ini" : std::string("Your settings in fc2vr.ini were kept"));
     }
     DWORD e = MakeVrExe(g);
-    if (e) { Add(r, 'x', "Couldn't create FarCry2VR.exe: " + ErrText(e)); return r; }
-    Add(r, '+', "FarCry2VR.exe created (the game with 4 GB memory access)");
+    const bool originalLaunch = e != ERROR_SUCCESS;
+    if (originalLaunch) Add(r, '!', "The VR executable copy could not be prepared. Play will use your original FarCry2.exe. " + ErrText(e));
+    else Add(r, '+', "FarCry2VR.exe created (the game with 4 GB memory access)");
     std::string rec = std::string("version=") + kModVersion + "\r\nbuild=" + (g.build == BuildSteam ? "steam" : g.build == BuildGog ? "gog" : "unknown") + "\r\n";
     rec += "proxy-sha256=" + proxyHash + "\r\n";
     for (const auto& f : kFiles) rec += "file=" + Narrow(f.rel) + "\r\n";
-    rec += "file=FarCry2VR.exe\r\n";
+    rec += originalLaunch ? "launch-exe=original\r\n" : "file=FarCry2VR.exe\r\n";
+    for (const auto& name : r.skippedAssets) rec += "optional-skipped=" + name + "\r\n";
     e=WriteAtomic(Join(g.bin, kRecord), rec.data(), rec.size());
     if (e) { Add(r, 'x', "Couldn't write the installation record: " + ErrText(e)); r.accessDenied=e==ERROR_ACCESS_DENIED; return r; }
     Add(r, '+', std::string("Far Cry 2 VR ") + kModVersion + " is installed");
@@ -480,7 +526,8 @@ Report Uninstall(const Game& g, bool deleteIni) {
     };
     if (s.foreignDinput) Add(r, '!', "dinput8.dll belongs to another mod and was left in place");
     for (const auto& f : kFiles) if (f.id != IDR_DINPUT8 && f.id != IDR_OPENXR && !del(f.rel)) return r;
-    for (const wchar_t* f : { L"fc2vr_dlss\\dlss_host.log", L"fc2vr_dlss\\dlss_host.prev.log", L"FarCry2VR.exe", L"fc2vr.log", L"fc2vr_prev.log" }) if (!del(f)) return r;
+    if (!s.useOriginalExe && !del(L"FarCry2VR.exe")) return r;
+    for (const wchar_t* f : { L"fc2vr_dlss\\dlss_host.log", L"fc2vr_dlss\\dlss_host.prev.log", L"fc2vr.log", L"fc2vr_prev.log" }) if (!del(f)) return r;
     { WIN32_FIND_DATAW fd; HANDLE h = FindFirstFileW(Join(g.bin, L"fc2vr_hang_*.txt").c_str(), &fd);
       if (h != INVALID_HANDLE_VALUE) { do del(fd.cFileName); while (FindNextFileW(h, &fd)); FindClose(h); } }
     RemoveDirectoryW(Join(g.bin, L"fc2vr_dlss").c_str());   // only if empty
@@ -523,12 +570,9 @@ int ElevatedMain(int argc, wchar_t** argv) {
         else if (!wcscmp(argv[i], L"--delete-ini")) delIni = true;
     }
     Game g = Inspect(game);
-    if(g.valid && !UseGameProfile(g)) {
-        Report r{false,false,{"x Couldn't prepare this game's launcher preferences."}};
-        if(!result.empty())WriteResult(result,r);
-        return 2;
-    }
+    bool savedPrefs = !g.valid || UseGameProfile(g);
     Report r = op == L"install" ? Install(g) : op == L"uninstall" ? Uninstall(g, delIni) : Report{ false, false, { "x unknown operation" } };
+    if (!savedPrefs) r.lines.push_back("! Launcher preferences for this game are available for this session only.");
     if (!result.empty()) WriteResult(result, r);
     return r.ok ? 0 : r.accessDenied ? 3 : 2;
 }
@@ -584,7 +628,9 @@ Report RunOperation(const Game& g, const char* op, bool deleteIni) {
 // ---------------------------------------------------------------- launch
 bool Launch(const Game& g, const LaunchOptions& o, std::string& err) {
     std::wstring exe = Join(g.bin, L"FarCry2VR.exe");
-    if (!Exists(exe)) exe = Join(g.bin, L"FarCry2.exe");
+    std::string receipt;
+    ReadFileAll(Join(g.bin, kRecord), receipt);
+    if (o.originalExe || RecordValue(receipt, "launch-exe") == "original" || !Exists(exe)) exe = Join(g.bin, L"FarCry2.exe");
     std::wstring cmd = L"\"" + exe + L"\"";
     if (o.skipIntro) cmd += L" -GameProfile_SkipIntroMovies 1";
     if (o.godMode) cmd += L" -GameProfile_GodMode 1";
@@ -594,12 +640,23 @@ bool Launch(const Game& g, const LaunchOptions& o, std::string& err) {
     STARTUPINFOW si{ sizeof si }; PROCESS_INFORMATION pi{};
     std::vector<wchar_t> buf(cmd.begin(), cmd.end()); buf.push_back(0);
     Log("launch: %s (core limit %d)", Narrow(cmd).c_str(), o.coreLimit);
-    // v1.0.2: a chosen OpenXR runtime goes to the game through XR_RUNTIME_JSON (inherited by the game only)
-    bool envSet = false;
-    if (!o.xrRuntime.empty() && Exists(o.xrRuntime)) { SetEnvironmentVariableW(L"XR_RUNTIME_JSON", o.xrRuntime.c_str()); envSet = true; Log("launch: OpenXR runtime %s", Narrow(o.xrRuntime).c_str()); }
-    BOOL created = CreateProcessW(exe.c_str(), buf.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED, nullptr, g.bin.c_str(), &si, &pi);
+    std::vector<wchar_t> environment;
+    if (!o.xrRuntime.empty() && Exists(o.xrRuntime)) {
+        const auto inherited = GetEnvironmentStringsW();
+        if (!inherited) { err = ErrText(GetLastError()); return false; }
+        std::vector<std::wstring> entries;
+        for (auto* p = inherited; *p; p += wcslen(p) + 1)
+            if (_wcsnicmp(p, L"XR_RUNTIME_JSON=", 16) != 0) entries.emplace_back(p);
+        FreeEnvironmentStringsW(inherited);
+        entries.emplace_back(L"XR_RUNTIME_JSON=" + o.xrRuntime);
+        std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) { return _wcsicmp(a.c_str(), b.c_str()) < 0; });
+        for (const auto& entry : entries) environment.insert(environment.end(), entry.c_str(), entry.c_str() + entry.size() + 1);
+        environment.push_back(0);
+        Log("launch: OpenXR runtime %s", Narrow(o.xrRuntime).c_str());
+    }
+    BOOL created = CreateProcessW(exe.c_str(), buf.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
+                                  environment.empty() ? nullptr : environment.data(), g.bin.c_str(), &si, &pi);
     DWORD cerr = GetLastError();
-    if (envSet) SetEnvironmentVariableW(L"XR_RUNTIME_JSON", nullptr);
     if (!created) { err = "Couldn't start the game: " + ErrText(cerr); Log("%s", err.c_str()); return false; }
     // the game doesn't start on more than 16 logical processors: keep it to the first coreLimit of them
     DWORD_PTR procMask = 0, sysMask = 0;
@@ -640,7 +697,8 @@ std::wstring CollectLogs(const Game& g, std::string& err) {
         for (auto& r : xrprobe::Installed()) info += "  installed: " + Narrow(r.json) + " (" + xrprobe::BitsText(r.bits) + ")\r\n";
         std::wstring pick = GetPref(L"Launch", L"XrRuntime", L"");
         info += "Launcher OpenXR runtime choice: " + (pick.empty() ? std::string("Windows default") : Narrow(pick)) + "\r\n"; }
-    info += "Game: " + Narrow(g.root) + " (" + (g.store == StoreSteam ? "Steam" : g.store == StoreGog ? "GOG" : "other") + ", Dunia " + (g.build == BuildSteam ? "Steam" : g.build == BuildGog ? "GOG" : "unknown") + ")\r\n";
+    for (const auto& layer : xrprobe::RegisteredLayers32()) info += layer + "\r\n";
+    info += "Game: " + Narrow(g.root) + " (" + (g.store == StoreSteam ? "Steam" : g.store == StoreGog ? "GOG" : g.store == StoreUbisoft ? "Ubisoft Connect" : "retail/custom") + ", Dunia " + (g.build == BuildSteam ? "Steam" : g.build == BuildGog ? "GOG" : "unknown") + ")\r\n";
     State s = Check(g);
     info += "Mod installed: " + std::string(s.installed ? "yes " + s.installedVersion : "no") + ", FarCry2VR.exe: " + (s.vrExe ? "yes" : "no") + ", other dinput8: " + (s.foreignDinput ? "yes" : "no") + "\r\n";
     info += SystemReport();

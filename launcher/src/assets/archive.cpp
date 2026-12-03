@@ -48,10 +48,9 @@ Archive::Archive(const std::filesystem::path& game) {
         std::array<uint32_t, 4> head{};
         if (!fat.read(reinterpret_cast<char*>(head.data()), sizeof(head)) || head[0] != 0x46415432 ||
             head[1] != 5 || head[3] > 2000000)
-            throw std::runtime_error(std::string("Could not read Data_Win32/") + stem + ".fat.");
+            continue;
         std::vector<std::array<uint32_t, 4>> index(head[3]);
-        Require(bool(fat.read(reinterpret_cast<char*>(index.data()), index.size() * 16)),
-                "Incomplete game archive index.");
+        if (!fat.read(reinterpret_cast<char*>(index.data()), index.size() * 16)) continue;
         auto storage = std::filesystem::path(base.wstring() + L".dat");
         for (auto [id, meta, size, where] : index) {
             if (!wanted.count(id) || entries.count(id))
@@ -97,16 +96,22 @@ const Bytes& Archive::Get(const std::string& name) {
     return decoded.emplace(name, std::move(data)).first->second;
 }
 
-Files Generate(const std::filesystem::path& root) {
+Files Generate(const std::filesystem::path& root, std::vector<std::string>& warnings) {
     Archive archive(root);
     Files files;
-    MakePoses(archive, files);
-    MakeProps(archive, files);
-    MakeSounds(archive, files);
+    for (auto generate : {MakePoses, MakeProps, MakeSounds}) {
+        try {
+            generate(archive, files);
+        } catch (const std::runtime_error& e) {
+            warnings.push_back(std::string("! Optional VR assets: ") + e.what());
+        }
+    }
     for (const auto& asset : Outputs) {
-        const auto& data = files.at(asset.name);
-        Require(data.size() == asset.size && Sha256(data) == asset.generated,
-                "Generated game asset has an unexpected size.");
+        const auto it = files.find(asset.name);
+        if (it != files.end() && (it->second.size() != asset.size || Sha256(it->second) != asset.generated)) {
+            warnings.push_back(std::string("! Could not generate optional asset ") + asset.name);
+            files.erase(it);
+        }
     }
     return files;
 }

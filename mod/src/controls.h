@@ -68,6 +68,7 @@ bool MotionSprintCurrent(); // fresh arm-swing request, head-directed on-foot mo
 void SetBodyForward(float x, float z, bool valid,bool anatomical=false); // horizontal recenter forward in XR LOCAL
 float LastMoveStick();           // v231: magnitude of the last on-foot left stick (0..1)
 void SetLeftGripClaimed(bool c, void* supportingWeapon=nullptr);
+bool SupportingWeapon(void* weapon);
 bool ChargingTriggerClaimed(void* weapon);
 void PulseUse();
 void PublishTurretTarget(uint64_t target,bool handsNear); // native-selected target only, no ownership transfer
@@ -142,9 +143,8 @@ bool AmmoPouchAdjusting(); // support grip+trigger hold, drag, and neutral rearm
 bool WeaponTestMenuActive();
 fc2vr::weapon_test::Menu WeaponTestMenuState();
 bool PhysicalThrowVisual(float pose[7],int& kind,bool& held,const fc2vr::authority::Stamp* frame=nullptr); // LOCAL position, quaternion; presentation only
-bool PhoneOut();                  // a phone call is up (see controls.cpp)
-void ClearPhone();
-unsigned long long PhoneAgeMs();   // v234: how long the phone has been out
+bool PhoneOut();
+void SetNativePhone(bool equipped);
 int TakeRecapture();              // unclaimed left grip + right-stick click held 1s: take the hold again
 int TakeHolsterToggle();          // same chord tapped: put the weapon away / bring it back
 int TakeReloadPress();            // the reload button was pressed since the last call

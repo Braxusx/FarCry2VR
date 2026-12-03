@@ -5,7 +5,7 @@
 
 namespace fc2vr::native_profile {
 #include "../localmap.inc"
-// Only the exact-image verifier may select a profile. Unknown is always inert.
+// The mapped engine interfaces identify a profile. Unknown has no native offsets.
 enum class Build { Unknown, Steam, GOG };
 inline uint32_t Rva(Build build, uint32_t gog) {
     if(build==Build::Unknown) return 0;

@@ -1,14 +1,17 @@
 // The phone and paper map share an input. Read map-specific fields only from
 // the installed edition's map strategy when its gadget belongs to this pawn.
-static uint8_t* LocalMapGadget(uint8_t* strategy,uintptr_t mapType,const uint8_t* player) {
-    if(!mapType || !player || controls::LoadingControls() || !strategy
-        || IsBadReadPtr(strategy,sizeof(uintptr_t)) || *reinterpret_cast<uintptr_t*>(strategy)!=mapType
-        || IsBadReadPtr(strategy,0x2DA)) return nullptr;
+static uint8_t* LocalGadget(uint8_t* strategy,uintptr_t type,const uint8_t* player,size_t size) {
+    if(!type || !player || controls::LoadingControls() || !strategy
+        || IsBadReadPtr(strategy,sizeof(uintptr_t)) || *reinterpret_cast<uintptr_t*>(strategy)!=type
+        || IsBadReadPtr(strategy,size)) return nullptr;
     const auto gadget=*reinterpret_cast<uint8_t**>(strategy+0x38);
     if(!gadget || IsBadReadPtr(gadget+0x18,4)) return nullptr;
     const auto owner=*reinterpret_cast<uint8_t**>(gadget+0x18);
     if(!owner || IsBadReadPtr(owner+0xC,4) || *reinterpret_cast<uint8_t**>(owner+0xC)!=player) return nullptr;
     return gadget;
+}
+static uint8_t* LocalMapGadget(uint8_t* strategy,uintptr_t mapType,const uint8_t* player) {
+    return LocalGadget(strategy,mapType,player,0x2DA);
 }
 
 // The map's native idle wrist is distinct from the saved empty-hand wrist.

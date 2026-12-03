@@ -16,9 +16,7 @@
 namespace notebook_package {
 namespace {
 static_assert(sizeof(void*) == 4, "Native notebook ABI requires x86");
-constexpr uintptr_t kPreferredBase = 0x10000000;
-constexpr uint32_t kImageSize = 0x0192A000;
-constexpr uint32_t kTimeStamp = 0x49FB4BF6;
+size_t g_imageSize = 0;
 
 // GOG RVAs, resolved from the pinned SDK table then checked against local
 // Dunia.dll SHA256 7b82f20088e5c046a99fcaed65dc8bbb8202fd622a69737be83e00686b172d53.
@@ -104,8 +102,8 @@ template<class T> T Read(const void* base, size_t offset = 0) {
 }
 
 bool InImage(uintptr_t address, size_t size) {
-    return address >= g_base && size <= (gameaddr::Detect()==gameaddr::Steam ? 0x019e8000u : kImageSize) &&
-        address - g_base <= (gameaddr::Detect()==gameaddr::Steam ? 0x019e8000u : kImageSize) - size;
+    return address >= g_base && size <= g_imageSize &&
+        address - g_base <= g_imageSize - size;
 }
 
 template<size_t N> bool Guard(const char* name, uint32_t rva, const uint8_t (&bytes)[N],
@@ -131,8 +129,8 @@ bool Preflight() {
     const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(g_base + dos->e_lfanew);
     if (!Accessible(nt, sizeof(*nt)) || nt->Signature != IMAGE_NT_SIGNATURE ||
         nt->FileHeader.Machine != IMAGE_FILE_MACHINE_I386 ||
-        !gameaddr::Verified() || nt->FileHeader.TimeDateStamp != (gameaddr::Detect()==gameaddr::Steam ? 0x4aae9636u : kTimeStamp) || nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR32_MAGIC ||
-        nt->OptionalHeader.SizeOfImage != (gameaddr::Detect()==gameaddr::Steam ? 0x019e8000u : kImageSize) || nt->OptionalHeader.ImageBase != kPreferredBase) return false;
+        !gameaddr::Verified() || nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR32_MAGIC) return false;
+    g_imageSize = nt->OptionalHeader.SizeOfImage;
     return Guard("filename constructor", kFileNameCtor, kCtorBytes, {9,45}) &&
         Guard("filename identifier", kFileNameSetIdentifier, kSetNameBytes, {11}) &&
         Guard("reader open", kReaderOpen, kOpenBytes) &&

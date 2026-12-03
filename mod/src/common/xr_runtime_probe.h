@@ -65,7 +65,7 @@ inline std::string JsonString(const std::string& j, const char* key) {
 inline std::wstring W(const std::string& s) { int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0); std::wstring w(n > 0 ? n - 1 : 0, 0); if (n > 1) MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, &w[0], n); return w; }
 inline std::string N(const std::wstring& w) { int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, nullptr, 0, nullptr, nullptr); std::string s(n > 0 ? n - 1 : 0, 0); if (n > 1) WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, &s[0], n, nullptr, nullptr); return s; }
 
-inline Runtime Inspect(const std::wstring& json) {
+inline Runtime Inspect(const std::wstring& json, bool layer = false) {
     Runtime r; r.json = json;
     if (json.empty()) { r.bits = BitsMissing; return r; }
     HANDLE h = CreateFileW(json.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
@@ -78,8 +78,14 @@ inline Runtime Inspect(const std::wstring& json) {
     if (lib.empty()) { r.bits = BitsMissing; return r; }
     for (auto& c : lib) if (c == L'/') c = L'\\';
     bool absolute = lib.size() > 1 && (lib[1] == L':' || (lib[0] == L'\\' && lib[1] == L'\\'));
+    if (layer && !absolute && lib.find(L'\\') == std::wstring::npos) {
+        wchar_t found[32768];
+        const DWORD length = SearchPathW(nullptr, lib.c_str(), nullptr, 32768, found, nullptr);
+        if (length && length < 32768) { lib = found; absolute = true; }
+    }
     if (!absolute) { size_t s = json.find_last_of(L"\\/"); lib = (s == std::wstring::npos ? L"" : json.substr(0, s + 1)) + lib; }
-    wchar_t full[MAX_PATH * 2]; if (GetFullPathNameW(lib.c_str(), MAX_PATH * 2, full, nullptr)) lib = full;
+    wchar_t full[MAX_PATH * 2]; DWORD length = GetFullPathNameW(lib.c_str(), MAX_PATH * 2, full, nullptr);
+    if (length && length < MAX_PATH * 2) lib = full;
     r.library = lib;
     r.bits = DllBits(lib);
     return r;
@@ -116,5 +122,32 @@ inline std::vector<Runtime> Installed() {
 }
 
 inline const char* BitsText(Bits b) { return b == Bits32 ? "32-bit" : b == Bits64 ? "64-bit only" : b == BitsMissing ? "missing" : "unknown"; }
+
+// Report the registry entries seen by a Win32 loader. Registration alone does
+// not mean a layer was enabled or successfully negotiated for this session.
+inline std::vector<std::string> RegisteredLayers32() {
+    std::vector<std::string> result;
+    for (HKEY root : {HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER}) {
+        HKEY key;
+        if (RegOpenKeyExW(root, L"SOFTWARE\\Khronos\\OpenXR\\1\\ApiLayers\\Implicit", 0,
+                          KEY_QUERY_VALUE | KEY_WOW64_32KEY, &key) != ERROR_SUCCESS) continue;
+        DWORD longest = 0;
+        RegQueryInfoKeyW(key, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &longest, nullptr, nullptr, nullptr);
+        std::vector<wchar_t> name(longest + 1);
+        for (DWORD i = 0;; ++i) {
+            DWORD length = DWORD(name.size()), enabled = 1, bytes = sizeof(enabled), type = 0;
+            const auto status = RegEnumValueW(key, i, name.data(), &length, nullptr, &type,
+                                               reinterpret_cast<BYTE*>(&enabled), &bytes);
+            if (status == ERROR_NO_MORE_ITEMS) break;
+            if (status != ERROR_SUCCESS) { if (status == ERROR_MORE_DATA) continue; break; }
+            if (type != REG_DWORD || bytes != sizeof(enabled) || enabled != 0) continue;
+            const auto layer = Inspect(std::wstring(name.data(), length), true);
+            result.push_back("Registered implicit OpenXR layer: " + (layer.name.empty() ? N(layer.json) : layer.name)
+                + " (" + BitsText(layer.bits) + ") " + N(layer.library));
+        }
+        RegCloseKey(key);
+    }
+    return result;
+}
 
 } // namespace xrprobe

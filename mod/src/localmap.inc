@@ -139,6 +139,7 @@ static constexpr uint32_t kLocalMap[][2] = {
     {0x006862df,0x00693c0f},
     {0x006862fb,0x00693c2b},
     {0x006d3768,0x006e0ff8},
+    {0x006dd310,0x006eaca0}, // CGadgetUsePhoneStrategy::Update
     {0x006e76d0,0x006f4d30},
     {0x00767980,0x008b9460},
     {0x007912a2,0x0079da82},
@@ -193,6 +194,7 @@ static constexpr uint32_t kLocalMap[][2] = {
     {0x00dea4ac,0x00e729dc},
     {0x00deb344,0x00e7386c},
     {0x00df70ec,0x00e7f55c},
+    {0x00e113f0,0x00e99760}, // CGadgetUsePhoneStrategy primary vtable
     {0x00e11b68,0x00e99ec0},
     {0x00e19734,0x00ea1adc}, // CGameMessageBoxPopUpConfirmation primary vtable
     {0x00e255b0,0x00ead9d8},

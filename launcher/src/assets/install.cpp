@@ -9,6 +9,7 @@
 #include <limits>
 #include <optional>
 #include <sstream>
+#include <set>
 #include <string_view>
 #include <system_error>
 
@@ -300,8 +301,12 @@ void Fail(Report& report, const std::exception& e) {
 bool GameAssetsCurrent(const Game& game) {
     try {
         if (!InspectLoader(game.bin).current) return false;
+        std::set<std::string> skipped;
+        std::ifstream record(fs::path(game.bin) / "fc2vr_install.txt");
+        for (std::string line; std::getline(record, line);)
+            if (line.rfind("optional-skipped=", 0) == 0) skipped.insert(line.substr(17));
         for (const auto& f : assets::Outputs)
-            if (!assets::Matches(fs::path(game.bin) / f.name, f))
+            if (!skipped.count(f.name) && !assets::Matches(fs::path(game.bin) / f.name, f))
                 return false;
         return true;
     } catch (const std::exception&) {
@@ -317,15 +322,23 @@ bool InstallRuntimeAndAssets(const Game& game, const Blob& proxy, bool foreignPr
             fs::path path = bin / f.name;
             if (assets::Matches(path, f, false))
                 continue;
-            bool present = Present(path);
-            if (!owners.count(f.name))
-                owners.emplace(f.name, present ? std::optional<unsigned>{AvailableBackup(path)} : std::nullopt);
             missing.push_back(&f);
         }
-        // Decode and verify the entire set before changing any installed file.
-        auto files = missing.empty() ? assets::Files{} : assets::Generate(game.root);
-        Promote(bin, proxy, foreignProxy, owners, originalOwners, missing, files, report);
-        if (!missing.empty()) report.lines.push_back("+ VR poses, props and sounds are ready");
+        auto files = missing.empty() ? assets::Files{} : assets::Generate(game.root, report.lines);
+        std::vector<const assets::AssetFile*> ready;
+        for (const auto* file : missing) {
+            if (!files.count(file->name)) {
+                report.skippedAssets.push_back(file->name);
+                continue;
+            }
+            const fs::path path = bin / file->name;
+            if (!owners.count(file->name))
+                owners.emplace(file->name, Present(path) ? std::optional<unsigned>{AvailableBackup(path)} : std::nullopt);
+            ready.push_back(file);
+        }
+        Promote(bin, proxy, foreignProxy, owners, originalOwners, ready, files, report);
+        if (!ready.empty()) report.lines.push_back("+ Installed available VR poses, props and sounds");
+        if (!report.skippedAssets.empty()) report.lines.push_back("! Some optional VR assets were unavailable in this copy. Reinstall can retry them.");
         return true;
     } catch (const std::exception& e) {
         Fail(report, e);

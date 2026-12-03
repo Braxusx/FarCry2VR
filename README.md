@@ -2,11 +2,11 @@
 
 A native stereo OpenXR mod for **Far Cry 2**, developed by **Braxus** and **[thefreemike](https://github.com/thefreemike31)**.
 
-**[Download Far Cry 2 VR 1.1.3.3 for Steam and GOG](https://github.com/Braxusx/FarCry2VR/releases/download/v1.1.3.3/FarCry2VR-Launcher_1.1.3.3.exe)** | [Patch notes](docs/RELEASE_NOTES_1.1.3.3.md)
+**[Download Far Cry 2 VR 1.1.4 for Steam and GOG](https://github.com/Braxusx/FarCry2VR/releases/download/v1.1.4/FarCry2VR-Launcher_1.1.4.exe)** | [Patch notes and fixes since 1.1](docs/RELEASE_NOTES_1.1.4.md)
 
 The game renders each eye itself through its own engine, with the headset's per-eye projection, so the image has correct depth and scale. It is not a 3D re-projection. Output goes through **OpenXR**. Development and testing used a Meta Quest 3 through Virtual Desktop (VDXR), but any OpenXR runtime should work.
 
-**Version 1.1.3.3** fixes a regression that could leave both in-game hands frozen. [1.1.3.2 hotfix notes](docs/RELEASE_NOTES_1.1.3.2.md) · [1.1.3.1 hotfix notes](docs/RELEASE_NOTES_1.1.3.1.md) · [1.1.3 release notes](docs/RELEASE_NOTES_1.1.3.md) · [1.1.2 release notes](docs/RELEASE_NOTES_1.1.2.md) · [1.1.1 release notes](docs/RELEASE_NOTES_1.1.1.md)
+**Version 1.1.4** brings the game's aimed accuracy to a two-handed VR grip, fixes interrupted phone calls and the bent phone wrist, and improves compatibility with existing game installs and OpenXR tools. If your launcher is 1.1.3 or newer, close the game and click **Update to 1.1.4**.
 
 
 On first launch, including an upgrade from 1.0.4, choose **Immersive** for hands-on controls or **Classic** for button controls. Each opens a preview. Mix choices for weapons, reloads, jams, doors, driving, climbing and comfort before selecting **Save and finish**. Press **B** on the opening page to keep your current settings. Reopen setup under **Options > VR Settings > Play style setup**.
@@ -24,7 +24,7 @@ To play without weapon jams, open **Cheats** in the desktop launcher, enable **N
 - **Room-scale walking (optional):** walking around your room moves you in the game; walls stop you, and leaning stays leaning.
 - **Head-based movement (optional):** the left stick walks you where you look instead of where your body faces.
 - **Motion controls:** the Quest controllers drive the game's own gamepad input, so every menu, vehicle and button prompt works.
-  - **Weapons in your hands:** each weapon has its own grip pose, two-handed holds, and aiming down sights and scopes by raising the gun to your eye.
+  - **Weapons in your hands:** each weapon has its own grip pose. Supporting it with your other hand uses its in-game aimed spread while standing or crouching. Raise it to your eye to use the sights or scope.
   - **Body holsters.** Separate shoulders and hips, adjustable reach and hip depth, and chest-mounted gear for your selected throwable and ammo.
   - **Physical machete swings.** The blade follows the controller grip.
   - **Grenades and Molotovs.** Reach to your left chest, squeeze either free hand, then swing and release. Release at your chest to put the item back. An optional mode offers an arc preview.
@@ -87,15 +87,15 @@ For a support report, enable **Startup settings > Record diagnostic logs**, appl
 ## Install
 
 1. Close Far Cry 2. If you have launcher 1.1.3 or later, open it. For a first install, or if your old launcher says **Reinstall / update**, download the current launcher once. [GitHub release](https://github.com/Braxusx/FarCry2VR/releases/latest)
-2. Select your Steam or GOG game folder. Click the highlighted **Update to 1.1.3.3** for an older installation or **Install VR mod** for a fresh install. Settings and saved weapon holds carry over.
+2. Select your Far Cry 2 folder or its `bin` folder. The launcher can find Steam, GOG and Ubisoft Connect installations. Use **Browse** for another location. Click the highlighted **Update** for an older installation or **Install VR mod** for a fresh install. Settings and saved weapon holds carry over.
 3. Select **Create desktop shortcut** in the new launcher. It keeps its own copy and remembers the game folder. When a new release is available, open that shortcut and click the highlighted **Update to** button. It updates the selected game and reopens the new launcher, with the new version shown at the top. The same shortcut works for future updates. **Reinstall** repairs the version already installed in the selected folder.
 4. Make sure the game is set to **DirectX 10** (see above). Start your OpenXR runtime, then start the game from the launcher.
 
 Fresh installs use the immersive controls. Draw with the right grip at a shoulder or hip and release to stow. For a weapon that stays in hand, choose **VR Settings > Weapons > Weapon grip > Sticky**. For button cycling from empty hands, combine **Sticky** with **Holster layout > Classic cycling**. The first holster field note explains the active controls and where to change them. Room-scale walking, head-directed movement, arm-swing sprint, grip interaction, motion steering and supported manual rifle reloads are enabled by default.
 
-Install and Repair build the hand poses, reload props, repair ratchet and reload sounds from your installed game files. The same launcher does this automatically for GOG and Steam. The launcher supplies 51 calibrated grip, axis, offset and map entries plus five sights. Upgrades add missing entries and preserve your own adjustments.
+Install and Repair build the hand poses, reload props, repair ratchet and reload sounds from your installed game files. If a modified archive lacks a source asset, the launcher installs the available features and lists what it skipped. **Reinstall** retries them. The launcher supplies 51 calibrated grip, axis, offset and map entries plus five sights. Upgrades add missing entries and preserve your own adjustments.
 
-If you own both editions, select and install to each game folder. Open **Options > VR Settings** in the game to adjust movement, hands, HUD, buttons and vehicles. Resolution and DLSS quality are in the desktop launcher.
+If you own both editions, select and install to each game folder. Open **Options > VR Settings** in the game to adjust movement, hands, HUD, buttons and vehicles. Resolution and DLSS quality are in the desktop launcher. Turn on **Desktop mirror** there to show the headset view in the game window for recording. If your store client or another mod expects the original executable name, enable **Launch the original FarCry2.exe**.
 
 ## At the first safe house
 
@@ -181,7 +181,9 @@ The build uses [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) and runs on 
 # the mod (32-bit dinput8.dll proxy) and, with NGX set, the 64-bit DLSS helper
 NOTEBOOK_ASSETS=/path/to/generated-notebook TC=/path/to/llvm-mingw/bin NGX=/path/to/ngx sh mod/build.sh
 
-# the launcher: put the five payload files into launcher/payload, pack them, build
+# Build the bundled Win32 loader from KhronosGroup/OpenXR-SDK release-1.1.53 on Windows.
+python tools/build_openxr_loader.py /path/to/OpenXR-SDK launcher/payload/openxr_loader.dll
+# Add the other four payload files to launcher/payload, pack them, then build.
 python3 tools/pack_payload.py
 TC=/path/to/llvm-mingw/bin sh launcher/build.sh
 ```

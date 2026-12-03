@@ -7,7 +7,7 @@
 
 namespace fc2 {
 
-enum Store { StoreUnknown = 0, StoreSteam = 1, StoreGog = 2 };
+enum Store { StoreUnknown = 0, StoreSteam = 1, StoreGog = 2, StoreUbisoft = 3 };
 enum Build { BuildUnknown = 0, BuildSteam = 1, BuildGog = 2 };
 
 struct Game {
@@ -28,6 +28,7 @@ struct State {
     bool backupPresent = false;   // the original dinput8.dll we moved aside
     bool iniExists = false;
     bool vrExe = false;           // FarCry2VR.exe present
+    bool useOriginalExe = false;  // installer recorded that the copy could not be created
     bool needsElevation = false;  // the bin folder can't be written without admin rights
     bool outdated = false;        // installed mod files differ from the ones this launcher carries
     std::string installedVersion;
@@ -37,6 +38,7 @@ struct Report {
     bool ok = true, accessDenied = false;
     std::vector<std::string> lines;   // "+ text" done, "! text" warning, "x text" failed
     bool reopenLauncher = false;
+    std::vector<std::string> skippedAssets;
 };
 
 // Atomically replace a file, returning a Win32 error code on failure.
@@ -58,7 +60,7 @@ Report Uninstall(const Game& g, bool deleteIni);
 Report RunOperation(const Game& g, const char* op, bool deleteIni);
 Report RunPackageInstaller(const Game& game, const std::wstring& package, bool elevate);
 
-struct LaunchOptions { bool godMode = false, unlimitedAmmo = false, noJam = false, allWeapons = false, skipIntro = true; int coreLimit = 16; std::wstring xrRuntime; };   // xrRuntime: OpenXR manifest for the game (XR_RUNTIME_JSON), empty = Windows default
+struct LaunchOptions { bool godMode = false, unlimitedAmmo = false, noJam = false, allWeapons = false, skipIntro = true, originalExe = false; int coreLimit = 16; std::wstring xrRuntime; };   // xrRuntime: OpenXR manifest for the game (XR_RUNTIME_JSON), empty = Windows default
 bool Launch(const Game& g, const LaunchOptions& o, std::string& err);
 
 // launcher preferences (%LOCALAPPDATA%\FarCry2VR\launcher.ini)

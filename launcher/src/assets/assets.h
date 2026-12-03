@@ -20,5 +20,5 @@ extern const AssetFile Outputs[18];
 std::string Sha256(const void* data, size_t size);
 inline std::string Sha256(const Bytes& bytes) { return Sha256(bytes.data(), bytes.size()); }
 bool Matches(const std::filesystem::path& path, const AssetFile& file, bool includeLegacy = true);
-Files Generate(const std::filesystem::path& gameRoot);
+Files Generate(const std::filesystem::path& gameRoot, std::vector<std::string>& warnings);
 } // namespace fc2::assets

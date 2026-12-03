@@ -7,10 +7,10 @@
 #include <cstdint>
 namespace gameaddr {
 enum Build { Unknown = 0, Steam = 1, GOG = 2 };
-int Detect();                        // reads Dunia.dll's PE header once; returns Build
+int Detect();                        // identifies the mapped Dunia interfaces; returns Build
 const char* Name();
 uint32_t Xlate(uint32_t steamVa);    // Steam VA -> this build's VA (preferred base); unmapped on GOG -> 0 (logged)
-bool Verified();                    // Cached SHA-256 identity for local native adapters
+bool Verified();                    // Cached native layout match for local adapters
 uint32_t LocalRva(uint32_t gogRva); // Audited GOG-local seam -> selected image RVA; missing -> 0
 uintptr_t LocalAddress(uintptr_t base,uint32_t gogVa);
 bool LocalExpected(uintptr_t base,uint32_t gogRva,const uint8_t* original,unsigned size,uint8_t* out);

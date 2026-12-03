@@ -188,17 +188,17 @@ static DXGI_FORMAT SrgbOf(DXGI_FORMAT f) {
 
 static bool LoadLoader() {
     if (g_loader) return true;
-    char path[MAX_PATH]; HMODULE self = nullptr;
-    GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                       (LPCSTR)&LoadLoader, &self);
-    GetModuleFileNameA(self, path, MAX_PATH);
-    char* slash = strrchr(path, '\\'); if (slash) slash[1] = 0;
-    strcat(path, "openxr_loader.dll");
-    // A registered ReShade x86 OpenXR API layer fails to load on this machine and makes
-    // xrCreateInstance return XR_ERROR_FILE_ACCESS_ERROR (-32). Disable it for this process only.
-    SetEnvironmentVariableA("DISABLE_XR_APILAYER_reshade_1", "1");
-    g_loader = LoadLibraryA(path);
-    if (!g_loader) { snprintf(g_err, sizeof(g_err), "cannot load %s (%lu)", path, GetLastError()); LOG("XR: %s", g_err); return false; }
+    HMODULE self = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       reinterpret_cast<LPCWSTR>(&LoadLoader), &self);
+    wchar_t filename[32768];
+    const DWORD length = GetModuleFileNameW(self, filename, 32768);
+    if (!length || length >= 32768) { snprintf(g_err, sizeof(g_err), "could not locate the VR mod"); return false; }
+    std::wstring path(filename, length);
+    path.replace(path.find_last_of(L"\\/") + 1, std::wstring::npos, L"openxr_loader.dll");
+    g_loader = LoadLibraryW(path.c_str());
+    if (!g_loader) { DWORD error = GetLastError(); snprintf(g_err, sizeof(g_err), "cannot load OpenXR loader (%lu)", error); LOG("XR: %s: %s", g_err, xrprobe::N(path).c_str()); return false; }
+    for (const auto& layer : xrprobe::RegisteredLayers32()) LOG("XR: %s", layer.c_str());
     p_xrGetInstanceProcAddr = (PFN_xrGetInstanceProcAddr)GetProcAddress(g_loader, "xrGetInstanceProcAddr");
     if (!p_xrGetInstanceProcAddr) { snprintf(g_err, sizeof(g_err), "xrGetInstanceProcAddr missing"); return false; }
     p_xrGetInstanceProcAddr(XR_NULL_HANDLE, "xrCreateInstance", (PFN_xrVoidFunction*)&p_xrCreateInstance);
@@ -954,6 +954,13 @@ static bool InstanceImpl(ID3D10Device* dev10) {
             LOG("XR: instance rejected optional palm extension (%d); retrying without it",(int)cr);
             g_hasPalmPose=false;ici.enabledExtensionCount=--nExt;g_inst=XR_NULL_HANDLE;
             cr=p_xrCreateInstance(&ici,&g_inst);
+        }
+        if (XR_FAILED(cr) && g_hasRefreshExt) {
+            LOG("XR: retrying with the required D3D11 extension only (%d)", int(cr));
+            g_hasRefreshExt = false;
+            ici.enabledExtensionCount = 1;
+            g_inst = XR_NULL_HANDLE;
+            cr = p_xrCreateInstance(&ici, &g_inst);
         }
         if (XR_FAILED(cr)) {   // v231: say which runtime this 32-bit game was given and whether it can load here
             static bool told = false;

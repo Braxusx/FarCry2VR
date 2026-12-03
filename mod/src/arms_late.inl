@@ -360,8 +360,7 @@ static void __fastcall Publish(uint8_t* gfx,void* edx) {
     CompleteRepairHoodParts(gfx,hood);
     if(!installed || !writeGet || !gfx) return;
     const bool map=controls::MapPresentation() && controls::MapControls() && !controls::PhoneOut() && !controls::VehicleMode();
-    // Some calls keep normal controls and never assert PhoneOut. A directly
-    // attached local hand item is still provable without guessing its model.
+    // The local hand attachment follows the same handset state as the wrist.
     const bool phone=controls::PhoneOut() && !controls::MapOpen() && !g_curWeapon;
     const bool gadget=(!g_curWeapon || native_throw::OwnedGraphics(gfx)) && !controls::VehicleMode() && !controls::LoadingControls()
         && (controls::NormalControls() || phone);

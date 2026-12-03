@@ -5,7 +5,7 @@
 launcher/payload/ must contain:
   dinput8.dll            - the mod (mod/build.sh -> mod/build/dinput8.dll)
   fc2vr_dlss_host64.exe  - the DLSS helper (mod/build.sh with NGX set)
-  openxr_loader.dll      - Khronos OpenXR loader (x86, from the OpenXR SDK release)
+  openxr_loader.dll      - Win32 Khronos loader built with tools/build_openxr_loader.py
   nvngx_dlss.dll         - NVIDIA DLSS runtime (from https://github.com/NVIDIA/DLSS, lib/Windows_x86_64/rel)
   fc2vr.ini              - default settings (in this repository)
 """
