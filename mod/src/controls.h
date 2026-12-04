@@ -118,6 +118,8 @@ bool IedControls();               // confirmed on-foot IED held in a tracked rig
 bool MortarControls();
 bool HandPresentationControls();  // visual alignment, including peaceful on-foot areas; never input authority
 bool WalkingBriefing();          // peaceful on-foot interiors with native movement and Use
+bool OwnsPhysicalCrouch(uintptr_t pawnData);
+void ApplyPhysicalCrouch(void* pawn,uint8_t* playerData,bool tracked,float drop);
 void ApplyBriefingCrouch(void* pawn,uint8_t* playerData);
 bool WeaponSwapAiming();
 bool PointUseAt(uint64_t pickup);

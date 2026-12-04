@@ -3940,6 +3940,48 @@ bool FitRoomSpawnReady() {
     const auto placed=g_fitRoomSpawn.load();
     return placed>1 && GetTickCount64()-placed>=700 && !Swimming();
 }
+// Read the support under the operator on the local game thread. A native
+// handle follows a moving hull through physics ticks and expires on unload.
+static Handle* g_mountFloor=nullptr;
+static uintptr_t g_mountPawn=0;
+static ULONGLONG g_mountProbeAt=0;
+static fc2vr::tracking::MountSupport g_mountSample;
+fc2vr::tracking::MountSupport MountedSupport() {
+    if(!g_csInit)return {};
+    Lock();const auto sample=g_mountSample;Unlock();return sample;
+}
+static void ClearMountSupport() {
+    HandleRelease(g_mountFloor);g_mountFloor=nullptr;g_mountPawn=0;g_mountProbeAt=0;
+    Lock();g_mountSample={};Unlock();
+}
+static void SampleMountSupport(uint8_t* pd,uint8_t* player) {
+    if(!player || !controls::MountedWeapon()) {
+        if(g_mountPawn && !controls::MenuControls())ClearMountSupport();
+        return;
+    }
+    if(g_mountPawn!=uintptr_t(pd)) {ClearMountSupport();g_mountPawn=uintptr_t(pd);}
+    const auto now=GetTickCount64();
+    if(g_mountFloor && !g_mountFloor->ent){HandleRelease(g_mountFloor);g_mountFloor=nullptr;}
+    if(!g_mountFloor && now>=g_mountProbeAt) {
+        g_mountProbeAt=now+300;
+        float from[3]{},down[3]={0,0,-1},hit[3]{},normal[3]{};uint32_t key=0xffffffff;
+        EntPos(player,from);from[2]+=.35f;
+        if(GroundRayEx(from,down,1.8f,hit,normal,&key,0x5bf,player) && normal[2]>.45f && key!=0xffffffff)
+            g_mountFloor=HitEntity(key);
+    }
+    fc2vr::tracking::MountSupport sample{};
+    sample.pawn=uintptr_t(pd);
+    auto* base=g_mountFloor?g_mountFloor->ent:nullptr;
+    if(base && base!=player && !IsBadReadPtr(base+0x30,64) && !memcmp(base+8,&g_mountFloor->idLo,8)) {
+        const auto* m=reinterpret_cast<const float*>(base+0x30);
+        if(std::hypot(m[0],m[1])>.1f) {
+            sample.position={m[12],m[13],m[14]};sample.yaw=atan2f(m[1],m[0]);
+            sample.id=(uint64_t(g_mountFloor->idHi)<<32)|g_mountFloor->idLo;
+        }
+    }
+    if(!sample.id)sample.position=Read3(reinterpret_cast<const float*>(player+0x60));
+    Lock();g_mountSample=sample;Unlock();
+}
 static void PlaceFitRoomPlayer(uint8_t* entity) {
     if(g_fitRoomSpawn.load()!=1 || !entity || controls::LoadingControls())return;
     auto* character=PlayerCharComp(entity);
@@ -4218,7 +4260,7 @@ static bool ReconcileTransitionHolster(uint8_t* player,uint64_t shoreUntil) {
     controls::SetHandsAway(g_climbHolstered);
     return true;
 }
-static float g_climbGrace = 0, g_climbGraceT = 0;   // hang time after both grips are released (s), time left
+static ULONGLONG g_climbReleaseAt=0; // game ticks may pause while the sticks are neutral
 static bool ClimbOwnsHands() { return g_climbWas || g_climb[0].on || g_climb[1].on; }
 static void CharEnable(uint8_t* c, bool on) { typedef void (__fastcall *F)(void*, void*, int); ((F)(*(void***)c)[0xB4 / 4])(c, nullptr, on ? 1 : 0); }
 // The body follows the most recently grabbing hand: its movement in the room since the grab (tracking space, which
@@ -4226,7 +4268,7 @@ static void CharEnable(uint8_t* c, bool on) { typedef void (__fastcall *F)(void*
 static void ClimbUpdate(uint8_t* playerEnt, const Frame& f, float dt, bool onFoot) {
     if (g_climbMode < 0) g_climbMode = g_c.climbMode;
     if(onFoot) HolsterKeepAway();
-    g_climbGrace = onFoot && g_c.handGrab && (f.handValid || f.leftValid) ? g_c.climbGrace : 0;
+    const float grace = onFoot && g_c.handGrab && (f.handValid || f.leftValid) ? std::clamp(g_c.climbGrace,0.f,5.f) : 0;
     auto refDirToWorld = [&](const float* r, float* o) { Put3(o, f.game.Direction(Read3(r))); };
     int act = -1;
     for (int i = 0; i < 2; ++i) if (g_climb[i].on && (act < 0 || g_climb[i].gen > g_climb[act].gen)) act = i;
@@ -4264,29 +4306,34 @@ static void ClimbUpdate(uint8_t* playerEnt, const Frame& f, float dt, bool onFoo
     };
     if (act < 0) {
         // no hand on a hold: hang where we are for a moment (ClimbGrace) so the hand can reach for the next hold
-        if (int(g_c.climbing) && g_climbWas && c && g_climbGrace > 0) {
-            if (g_climbGraceT <= 0) { g_climbGraceT = g_climbGrace; LOG("climb: both hands free, hanging for %.1f s", g_climbGrace); }
-            g_climbGraceT -= fmaxf(dt, 0.0f);
-            if (g_climbGraceT > 0) {
+        if (int(g_c.climbing) && g_climbWas && c && grace > 0) {
+            const auto now=GetTickCount64();
+            if (!g_climbReleaseAt) g_climbReleaseAt=now+static_cast<ULONGLONG>(grace*1000);
+            if (now<g_climbReleaseAt) {
                 if (holdValid) { if (modeUsed == 2) moveBody(holdPos); else CharSetVel(c, 0, 0, 0); }
                 return;
             }
         }
         if (g_climbWas && c) {
+            float start[3], down[3]={0,0,-1}, floor[3],normal[3];
+            EntPos(playerEnt,start);
+            start[2]+=.06f;
+            const bool supported=GroundRayEx(start,down,.17f,floor,normal,nullptr,0x5BF,playerEnt) && normal[2]>=.65f;
             if (modeUsed == 2) CharEnable(c, true);
-            CharSetVel(c, 0, 0, 0);
+            // Wake a suspended airborne capsule even when both thumbsticks are idle.
+            CharSetVel(c,0,0,supported ? 0.f : -.45f);
             if (!g_userHolster && !g_holdHolster && g_lockEnt==playerEnt && !LoadingTransition())
                 HolsterLock(playerEnt, false, onFoot);
             LOG("climb: let go");
         }
-        g_climbWas = false; lastGen = 0; g_climbGraceT = 0; holdValid = false; return;
+        g_climbWas = false; lastGen = 0; g_climbReleaseAt = 0; holdValid = false; return;
     }
-    if (g_climbGraceT > 0) { LOG("climb: caught a new hold while hanging"); g_climbGraceT = 0; }
+    if (g_climbReleaseAt) { LOG("climb: caught a new hold while hanging"); g_climbReleaseAt = 0; }
     if (!c) { for (auto& h : g_climb) h.on = false; return; }
     float p[3]; if (!CharGetPos(c, p)) return;
     const float* refNow = act ? f.gripO : f.lgripO;
     if (!g_climbWas) {
-        g_climbWas = true; modeUsed = g_climbMode;
+        g_climbWas = true; g_climbReleaseAt=0; modeUsed = g_climbMode;
         float feet[3]; EntPos(playerEnt, feet); for (int k = 0; k < 3; ++k) footOfs[k] = feet[k] - p[k];
         if (modeUsed == 2) CharEnable(c, false);
         if(g_c.climbHolster) HolsterLock(playerEnt, true);
@@ -4323,10 +4370,10 @@ static void ClimbUpdate(uint8_t* playerEnt, const Frame& f, float dt, bool onFoo
             && normal[2]>=.65f && floor[2]>aw[2]-.4f
             && fc2vr::climb_surface::MantleClear(feet,{floor[0],floor[1],floor[2]+.05f},height,radius,castBody)) {
             Put3(p,fc2vr::tracking::Subtract({floor[0],floor[1],floor[2]+.05f},Read3(footOfs)));
+            moveBody(p);  // place both entity and capsule before the physics handoff
             if (modeUsed == 2) CharEnable(c, true);
-            CharSetPos(c, p); CharSetVel(c, 0, 0, 0);
             for (auto& h : g_climb) h.on = false;
-            g_climbWas = false; lastGen = 0; holdValid = false; g_climbGraceT = 0;
+            g_climbWas = false; lastGen = 0; holdValid = false; g_climbReleaseAt = 0;
             LOG("climb: pulled up over the edge onto %.2f %.2f %.2f", floor[0], floor[1], floor[2]);
             if (!g_userHolster && !g_holdHolster) HolsterLock(playerEnt, false);
             return;
@@ -5171,11 +5218,11 @@ static void HandInteract(uint8_t* pawn, uint8_t* pd) {
     no_jam::ResumeHeld();
     ied::Depth(g_iedStrategy);
     weapon_testing::Tick(pawn);
-    if(controls::WeaponTestMenuActive())return;
     ObserveJamCue();
     PumpFeedback();
     Handle* player = *(Handle**)(pawn + 8);
     uint8_t* playerEnt = player ? player->ent : nullptr;
+    SampleMountSupport(pd,playerEnt);
     PlaceFitRoomPlayer(playerEnt);
     TickFitHolster(playerEnt);
     if(g_phoneStrategyType) ObservePhone(controls::LoadingControls() ? nullptr : EquippedGadgetStrategy(pd),playerEnt);
@@ -5183,12 +5230,13 @@ static void HandInteract(uint8_t* pawn, uint8_t* pd) {
     const bool climbControls=controls::LocomotionControls() && !f.map && !f.phone
         && !controls::MapOpen() && !controls::PhoneOut() && !controls::VehicleMode() && !controls::MountedWeapon();
     const bool canClimb=g_c.climbing && g_c.handGrab && climbControls;
-    if(!canClimb && ClimbOwnsHands()) {
+    if((controls::WeaponTestMenuActive() || !canClimb || !f.valid || !g_camBoneSeq || !xr::InputCurrent()) && ClimbOwnsHands()) {
         for(auto& hold:g_climb) hold.on=false;
         for(auto& reach:g_climbReach) reach.pending=false;
-        ClimbUpdate(playerEnt,f,0,climbControls);
+        ClimbUpdate(playerEnt,f,0,false);
         InterlockedExchange(&g_climbActive,0);
     }
+    if(controls::WeaponTestMenuActive())return;
     if (!f.valid || g_camBoneSeq == 0) {for(auto& reach:g_climbReach) reach.pending=false;native_throw::Clear(true);return;}
     f.game=f.gameplay; // physics/interaction ownership never follows presentation cancellation
     if (!xr::InputCurrent()) {
@@ -5214,6 +5262,9 @@ static void HandInteract(uint8_t* pawn, uint8_t* pd) {
         }
     }
     previousInput = f.source;
+    const float drop=f.worldScale>0 ? f.inputReference.heightOffset-f.headO[1]/f.worldScale : 0;
+    controls::ApplyPhysicalCrouch(pawn,pd,f.headValid && g_c.roomScale && !Swimming()
+        && !ClimbOwnsHands() && !g_fitRoomSpawn.load() && !f.fittingHands,drop);
     f.twoHand = f.twoHand && f.handValid && f.leftValid;
     Lock(); g_frameUsage.haveInteraction = true; g_frameUsage.interactionSequence = f.frameSequence;
     ++g_frameUsage.interactionCalls; g_frameUsage.interactionThread = GetCurrentThreadId(); Unlock();
@@ -6064,6 +6115,7 @@ static void RetireInteractionOwner() {
     }
     for(auto& fall:g_fall){HandleRelease(fall.h);fall={};}
     for(auto& force:g_npcForce)force={};
+    ClearMountSupport();
     g_climbWas=false;g_climbActive=0;g_useRequest=false;
     g_emptyGripAt.store(0,std::memory_order_relaxed);
     Lock();g_gripTarget={};g_fixtureHands={};Unlock();

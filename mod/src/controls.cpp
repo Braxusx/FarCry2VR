@@ -26,6 +26,7 @@
 #include "common/manual_pistol.h"
 #include "common/weapon_holsters.h"
 #include "common/shoulder_frame.h"
+#include "common/physical_crouch.h"
 #include "common/headset_body_yaw.h"
 #include "common/ammo_pouch.h"
 #include <atomic>
@@ -1597,7 +1598,7 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
         using fc2vr::turret::Wrap;
         if (mask && camOk) {
             float cy,cp;ang(mask&2?R:L,cy,cp);
-            V center{};
+            V center=mask&2 ? V{R.grip.position.x,0,R.grip.position.z}:V{L.grip.position.x,0,L.grip.position.z};
             if(mask==3) {
                 center={(L.grip.position.x+R.grip.position.x)*.5f,0,(L.grip.position.z+R.grip.position.z)*.5f};
                 float ly,lp;ang(L,ly,lp);cy+=Wrap(ly-cy)*.5f;cp=(cp+lp)*.5f;
@@ -1619,7 +1620,7 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
             const float lateral=(center.x-origin.x)*right.x+(center.z-origin.z)*right.z;
             const auto mountForward=g_turretAim.forward;
             const float forwardTravel=(center.x-origin.x)*mountForward.x+(center.z-origin.z)*mountForward.z;
-            const float yawMotion=fc2vr::turret::YawMotion(cy-g_turretAim.c0y,lateral,forwardTravel,mask==3);
+            const float yawMotion=fc2vr::turret::RearHandleYaw(cy-g_turretAim.c0y,lateral,forwardTravel,mask==3);
             const float pitchMotion=(g_c.turretMotionInvY?-1.f:1.f)*(cp-g_turretAim.c0p);
             const float wp=std::clamp(g_turretAim.g0p+pitchMotion,-1.4f,1.4f);
             g.sThumbRX=Axis(g_turretAim.yaw.Axis(ax,yawMotion,cameraYaw,sampleSeconds,g_turretAim.g0y));
@@ -2102,6 +2103,24 @@ void ApplyBriefingCrouch(void* pawn,uint8_t* pd) {
     if(IsBadReadPtr(move,0x24) || *(uintptr_t*)move!=g_moveVtable || *(void**)(move+0x20)!=pawn) return;
     g_briefingCrouch(move,nullptr);
     LOG("safe house: native crouch requested (stance %u, requested %u)",*(unsigned*)(pd+0x2d0+0xa4),*(unsigned*)(pd+0x140+0xa4));
+}
+static fc2vr::tracking::PhysicalCrouch g_physicalCrouch;
+static std::atomic<uintptr_t> g_physicalCrouchOwner{0};
+bool OwnsPhysicalCrouch(uintptr_t pawnData) {
+    return pawnData && g_physicalCrouchOwner.load()==pawnData;
+}
+void ApplyPhysicalCrouch(void* pawn,uint8_t* pd,bool tracked,float drop) {
+    auto* move=pd+0x4c0;
+    const bool eligible=tracked && g_briefingCrouch && arms::IsLocalPawn(pawn)
+        && !g_menuMode && !MenuControls() && !LoadingControls() && !MapOpen() && !PhoneOut() && !PassiveRide()
+        && !VehicleMode() && !MountedWeapon() && (NormalControls() || WalkingBriefing())
+        && !IsBadReadPtr(move,0x24) && *(uintptr_t*)move==g_moveVtable && *(void**)(move+0x20)==pawn;
+    const auto requested=*(unsigned*)(pd+0x1e4), effective=*(unsigned*)(pd+0x374);
+    if(g_physicalCrouch.Step(uintptr_t(pd),eligible,drop,requested,effective)) {
+        g_briefingCrouch(move,nullptr);
+        LOG("room-scale crouch: drop=%.3f stance=%u requested=%u",drop,effective,*(unsigned*)(pd+0x1e4));
+    }
+    g_physicalCrouchOwner.store(g_physicalCrouch.Owned()?uintptr_t(pd):0);
 }
 static bool BindBriefingCrouch() {
     constexpr uint8_t prologue[]={0x51,0x56,0x8b,0xf1,0x8b,0x4e,0x20,0x57};

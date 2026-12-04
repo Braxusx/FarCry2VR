@@ -75,48 +75,86 @@ public:
         return false;
     }
 };
+// A collision support supplies the boat or platform transform independently
+// of the operator and the rotating gun. The HMD pose is added after this frame.
+struct MountSupport {
+    Vec3 position{};
+    float yaw=0;
+    uint64_t id=0;
+    uintptr_t pawn=0;
+};
+class MountedSeatView {
+    MountSupport first{};
+    GameBasis entry{},last{};
+    bool active=false;
+    static Vec3 Rotate(Vec3 v,float angle) {
+        const float c=std::cos(angle),s=std::sin(angle);
+        return {c*v.x-s*v.y,s*v.x+c*v.y,v.z};
+    }
+public:
+    bool Update(GameBasis& view,const MountSupport& support,bool mounted,bool paused) {
+        if(!mounted) {
+            if(paused && active) {view=last;return true;}
+            *this={};return false;
+        }
+        if(!support.pawn || !std::isfinite(support.position.x) || !std::isfinite(support.position.y)
+            || !std::isfinite(support.position.z) || !std::isfinite(support.yaw))return false;
+        if(!active || first.pawn!=support.pawn || first.id!=support.id) {
+            entry=active && first.pawn==support.pawn ? last : view;
+            first=support;active=true;
+        }
+        const float angle=support.yaw-first.yaw;
+        const Vec3 p=Add(support.position,Rotate(Subtract(entry.P,first.position),angle));
+        view.P.x=p.x;view.P.y=p.y;
+        if(support.id)view.P.z=p.z;
+        view.F=Rotate(entry.F,angle);view.R=Rotate(entry.R,angle);
+        last=view;return true;
+    }
+};
 // A mounted gun's native camera rises/falls with its barrel. Keep the VR eye
 // height chosen on entry relative to the native character root instead.
 // The render camera is not an identity key: recoil changes it independently.
 // Only presentation Z changes: yaw/traverse, vehicle translation, tracked head
 // movement, the native camera and ballistic origin retain their own authority.
 class MountedViewHeight {
-    std::uintptr_t skeleton=0,graphics=0,weapon=0;
+    std::uintptr_t skeleton=0,graphics=0,pawn=0;
     float height=0,rootZ=0;
     double last=0;
-    bool have=false;
+    bool have=false,usingPawnRoot=false;
 public:
     bool Update(GameBasis& view,const BodyPose& body,double now,bool mounted,
-                bool paused,std::uintptr_t heldWeapon) {
+                bool paused,std::uintptr_t owner,const float* pawnZ=nullptr) {
         if(!mounted && !paused) { *this={};return false; }
         if(!std::isfinite(now) || (have && (now<last || now-last>1000))) *this={};
         // Pausing may stop native hierarchy publication entirely. Retain the
         // established mount without sampling a stale or unrelated body.
-        if(paused && !mounted && have && heldWeapon==weapon && std::isfinite(view.P.z)) {
+        if(paused && !mounted && have && (!owner || owner==pawn) && std::isfinite(view.P.z)) {
             last=now;view.P.z=rootZ+height;return true;
         }
-        if(!body.valid || !body.skeleton || !body.graphics || !heldWeapon
+        const bool hasPawnRoot=pawnZ && std::isfinite(*pawnZ);
+        const float z=hasPawnRoot ? *pawnZ : body.root[14];
+        if((have && usingPawnRoot && !hasPawnRoot) || !body.valid || !body.skeleton || !body.graphics
             || !std::isfinite(now) || !std::isfinite(body.timeMs)
             || now<body.timeMs || now-body.timeMs>250
-            || !std::isfinite(body.root[14]) || !std::isfinite(view.P.z)) {
+            || !std::isfinite(z) || !std::isfinite(view.P.z)) {
             // A short publication gap must not flicker to the recoiling native
             // camera. Do not refresh last here: truly stale data still expires.
-            if(have && heldWeapon==weapon && std::isfinite(now) && now>=last
+            if(have && (!owner || owner==pawn) && std::isfinite(now) && now>=last
                 && now-last<=250 && std::isfinite(view.P.z)) {
                 view.P.z=rootZ+height;return true;
             }
             return false;
         }
-        const bool same=have && skeleton==body.skeleton && graphics==body.graphics && weapon==heldWeapon
-            && std::fabs(body.root[14]-rootZ)<2;
+        const bool same=have && skeleton==body.skeleton && graphics==body.graphics && (!owner || !pawn || pawn==owner)
+            && usingPawnRoot==hasPawnRoot && std::fabs(z-rootZ)<2;
         if(!same) {
             *this={};
             if(!mounted) return false;
-            const float offset=view.P.z-body.root[14];
+            const float offset=view.P.z-z;
             if(!std::isfinite(offset) || std::fabs(offset)>3) return false;
-            skeleton=body.skeleton;graphics=body.graphics;weapon=heldWeapon;height=offset;have=true;
+            skeleton=body.skeleton;graphics=body.graphics;pawn=owner;usingPawnRoot=hasPawnRoot;height=offset;have=true;
         }
-        last=now;rootZ=body.root[14];view.P.z=rootZ+height;return true;
+        last=now;rootZ=z;view.P.z=rootZ+height;return true;
     }
 };
 }

@@ -8,6 +8,7 @@
 #include "common/live_value.h"
 #include "common/notebook_model.h"
 #include "common/pose_frame.h"
+#include "common/mounted_view.h"
 #include "common/body_gear.h"
 #include "common/pose_authority.h"
 #include "common/weapon_identity.h"
@@ -154,6 +155,7 @@ struct Config {
 // scaled to game units; game is the exact effective frame also used by the eyes.
 struct Frame {
     bool otherControllerPalms=true;
+    bool fittingHands=false;
     bool questAlignmentEnabled=true;
     fc2vr::body_yaw::Sample bodyYaw{};
 #if defined(FC2VR_BODY_YAW_TESTING)
@@ -322,6 +324,7 @@ uint64_t ResetRoomScale(); // recenter invalidates old requests and compensation
 uint64_t CurrentRoomScaleEpoch(); // observe game-owner retirement; zero before initialization
 bool MonoEquipped();   // v218: the game has the monocular out (in the hand)   // v217: something taggable is in the monocular's ring (the game's binoculars target)
 void MonoRenderFix(const float game[16], const float posed[16]);   // v216: move the drawn monocular with the scope camera (same frame)   // v215: the game's render camera world and the head-aimed scope camera world
+fc2vr::tracking::MountSupport MountedSupport();
 bool PlayerState(float pos[3], float* heading);   // player entity position and the game's heading (radians)
 void ResetBodyYaw();
 bool BodyYawBasis(float cameraYaw, bool onFoot, float& corrected, float& transferred, uint64_t& reference, bool* bodyHeadingValid=nullptr);

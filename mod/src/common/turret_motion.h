@@ -15,6 +15,12 @@ inline float YawMotion(float wristDelta,float lateral,float forwardTravel,bool t
     const float wristWeight=.65f-.45f*std::min(std::fabs(lateral)/.18f,1.f);
     return arc+wristWeight*Wrap(wristDelta);
 }
+// Sliding a rear grip to the right points the muzzle to the left. Wrist
+// pointing and stick aiming keep their conventional direction.
+inline float RearHandleYaw(float wrist,float lateral,float forward,bool twoHands) {
+    if(twoHands)return YawMotion(wrist,-lateral,forward,true);
+    return Wrap(wrist)-std::atan2(lateral,std::max(.10f,.46f-forward));
+}
 // Use the same native look-axis dead-zone compensation as normal turn speed.
 // The old 0.28 base remained inside Dunia's ~0.4 dead zone until the hand was
 // over a degree ahead of the barrel. Preserve the native traverse speed/limits

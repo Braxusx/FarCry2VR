@@ -39,6 +39,7 @@ namespace sounddiag { void Tick(); }
 #include "common/body_transport.h"
 #include "common/room_scale.h"
 #include "common/mounted_view.h"
+#include "common/physical_crouch.h"
 #include "common/view_comfort.h"
 #include "common/ride_detector.h"
 #include "common/diagnostic_gate.h"
@@ -106,6 +107,7 @@ struct Config {
     float monoForward = 0.30f;
     float flashForward = 0.10f;   // FlashlightForward (v220)  // MonocularForward: the monocular view starts this far in front of the eye (past the hand)
     int   dpiAware = 1;           // see DllMain
+    bool controllerDiagnostics=false;
     float heightAdapt = 15.0f;    // seconds for the height reference to follow sustained posture (0 = fixed at recenter)
     float heightOffset = 0.0f;
     int   fixNearPass = 1;
@@ -347,6 +349,7 @@ static void LoadConfig() {
     g_cfg.vehicleViewMatchNative = (int)IniF("VehicleViewMatchNative", 1);
     g_cfg.hudSnap = (int)IniF("HudSnap", 0);
     g_cfg.dpiAware = (int)IniF("DpiAware", 1);
+    g_cfg.controllerDiagnostics=IniF("ControllerDiagnostics",0)!=0;
     g_cfg.heightAdapt = IniF("HeightAdapt", 15.0f);
     g_cfg.heightOffset = IniF("HeightOffset", 0.0f);
     g_cfg.menuDistance = IniF("MenuDistance", 2.5f);
@@ -656,6 +659,9 @@ static void UpdateHeightRef(float headY, double nowMs) {
     double dt = last > 0 ? (nowMs - last) * 0.001 : 0; last = nowMs;
     if (nowMs - startMs < 1000.0 || nowMs - g_refYTime < 1000.0) { g_ref.pos.y = headY; return; }
     if(controls::MortarControls() && arms::MortarPhysicalMode())return;
+    // A sustained physical crouch must keep the height captured while standing.
+    // Only follow small changes or a higher standing posture in room scale.
+    if(g_rsOn && headY < g_ref.pos.y - .10f)return;
     if (g_cfg.heightAdapt > 0 && dt > 0 && dt < 0.5) {
         float k = (float)(1.0 - exp(-dt / g_cfg.heightAdapt));
         g_ref.pos.y += (headY - g_ref.pos.y) * k;
@@ -795,6 +801,7 @@ static PoseFrame PreparePoseFrame(uint32_t sequence, uint8_t* rc, bool stabilize
             havePlayer && body.latest.valid,stick,controls::VehicleMode()!=0,
             controls::MenuControls() || controls::LoadingControls() || (controls::VehicleMode()==0
                 && (arms::SwimmingOrShoreTransition() || arms::PhysicalLocomotion() || arms::TurretExitTransition() || arms::VehicleRepairOwnsHands()
+                    || controls::OwnsPhysicalCrouch(body.latest.nativeView.pawnData)
                     || arms::CurrentWeapon()!=nullptr || !controls::NormalControls())),
             body.latest.camera.z-body.latest.root[14]);
         if (riding!=g_riding) LOG("steady camera: %s (ride continuity)",riding ? "riding (off)" : "on foot");
@@ -925,19 +932,22 @@ static PoseFrame PreparePoseFrame(uint32_t sequence, uint8_t* rc, bool stabilize
         // Apply after comfort carry, to presentation only. The native gun camera
         // still supplies SetMountedCamera, CameraRay and all mounted shots.
         static fc2vr::tracking::MountedViewHeight mountedHeight;
-        const bool mounted=g_cfg.steadyCam && controls::MountedWeapon();
-        const bool paused=g_cfg.steadyCam && controls::MenuControls();
+        const bool mounted=controls::MountedWeapon();
+        const bool paused=controls::MenuControls() && !controls::LoadingControls() && !arms::LoadingTransition();
         const auto matched=mounted || paused ? body.MatchCamera(nativeOrigin,input.nowMs) : fc2vr::tracking::BodyPose{};
         // Firing adds recoil to the render camera, so it no longer identifies
         // a Camera bone within 1 mm. Root translation is still authoritative:
         // continue with the fresh native root instead of dropping the height
         // correction and relearning the gun's current elevation.
         const auto& rootSample=matched.valid ? matched : body.latest;
-        const bool active=mountedHeight.Update(frame.game,rootSample,input.nowMs,mounted,paused,(uintptr_t)arms::CurrentWeapon());
+        const bool active=mountedHeight.Update(frame.game,rootSample,NowMs(),mounted,paused,rootSample.nativeView.pawnData,havePlayer ? pos+2 : nullptr);
+        static fc2vr::tracking::MountedSeatView seatView;
+        const auto support=(mounted || paused)?arms::MountedSupport():fc2vr::tracking::MountSupport{};
+        seatView.Update(frame.game,support,mounted,paused);
         if(active && matched.valid) frame.bodyAnchor=fc2vr::tracking::AnchorFor(matched,true);
         static bool wasActive=false;static double lastLog=0;
         if(active!=wasActive || (active && input.nowMs-lastLog>2000)) {
-            LOG("motion-112 mounted height: active=%d matched=%d nativeZ=%.3f viewZ=%.3f rootZ=%.3f",active,matched.valid,nativeOrigin.z,frame.game.P.z,rootSample.root[14]);
+            LOG("motion-112 mounted height: active=%d matched=%d nativeZ=%.3f viewZ=%.3f rootZ=%.3f support=%016llx",active,matched.valid,nativeOrigin.z,frame.game.P.z,rootSample.root[14],(unsigned long long)support.id);
             wasActive=active;lastLog=input.nowMs;
         }
     }
@@ -971,6 +981,33 @@ static PoseFrame PreparePoseFrame(uint32_t sequence, uint8_t* rc, bool stabilize
     if (sequence % 900 == 0) DLOG("pose frame shared-camera-1 seq=%llu steadyEligible=%d rawP=%.3f,%.3f,%.3f effectiveP=%.3f,%.3f,%.3f rawF=%.4f,%.4f effectiveF=%.4f,%.4f",
         (unsigned long long)frame.sequence, input.eligible, frame.raw.P.x, frame.raw.P.y, frame.raw.P.z,
         frame.game.P.x, frame.game.P.y, frame.game.P.z, frame.raw.F.x, frame.raw.F.y, frame.game.F.x, frame.game.F.y);
+    // The HMD already supplies the entire physical drop. Remove the native
+    // stance animation once from the shared eyes/hands/interaction basis.
+    static fc2vr::tracking::CrouchEyeHeight crouchEye;
+    const auto& stance=body.latest.nativeView;
+    // RideDetector can classify an empty-handed, stationary pawn as riding
+    // while its capsule settles on a wall or deck. Actual native stance
+    // ownership determines physical crouch. Record the upright reference
+    // before the gesture even when the ride heuristic is active.
+    const bool stanceContext=havePlayer && g_rsOn && !controls::MountedWeapon() && !controls::VehicleMode();
+    float correction=0;
+    if(!stanceContext) crouchEye={};
+    else if(stance.valid && stance.pawnData && bodyOwner.skeleton) {
+        correction=crouchEye.Correction(stance.pawnData,nativeOrigin.z-pos[2],
+            controls::OwnsPhysicalCrouch(stance.pawnData),stance.desiredStance,stance.effectiveStance,input.nowMs);
+    }
+    frame.game.P.z+=correction;
+    frame.gameplay.P.z+=correction;
+    if(g_cfg.controllerDiagnostics && havePlayer) {
+        static double lastTrace=0;
+        if(input.nowMs-lastTrace>=250) {
+            lastTrace=input.nowMs;
+            LOG("controller trace: feet=%.3f,%.3f,%.3f heading=%.4f forward=%.4f,%.4f nativeZ=%.3f viewZ=%.3f headDrop=%.3f stance=%u/%u eyeCorrection=%.3f mounted=%d climbing=%d stick=%.3f pitch=%.3f nativeYaw=%.4f viewXY=%.3f,%.3f",
+                pos[0],pos[1],pos[2],heading,frame.game.F.x,frame.game.F.y,nativeOrigin.z,frame.game.P.z,
+                g_ref.pos.y-headY,stance.desiredStance,stance.effectiveStance,correction,controls::MountedWeapon(),arms::ClimbingActive(),
+                std::hypot(xr::Hand(0).stick.x,xr::Hand(0).stick.y),F<float>(rc,cam::World+24),atan2f(F<float>(rc,cam::World+20),F<float>(rc,cam::World+16)),frame.game.P.x,frame.game.P.y);
+        }
+    }
     return frame;
 }
 static void GripsGame(const PoseFrame& frame, float out[2][6]) {   // the controllers' grips and a point 0.4 m ahead of each, game space (AFW hands)
@@ -3220,6 +3257,36 @@ static void ObserveLoadingReference(bool loading) {
 static float g_fovBase = 0.0f;
 static XrPosef g_scopePose{};
 static xr::FrameViews g_scopeFv;
+static bool TrackedLookOwnsMouse() {
+    return controls::Active() && !controls::MenuControls() && !controls::LoadingControls()
+        && (controls::LocomotionControls() || controls::MountedWeapon() || controls::VehicleMode());
+}
+// Some window paths deliver mouse movement as a message even when the game
+// has a DirectInput device. Filter only the VR game window's look movement.
+static std::atomic<HWND> g_mouseWindow{nullptr};
+static LRESULT CALLBACK FilterGameplayMouse(int code,WPARAM removed,LPARAM param) {
+    if(code==HC_ACTION && removed==PM_REMOVE) {
+        auto* msg=reinterpret_cast<MSG*>(param);
+        if(msg->message==WM_MOUSEMOVE && msg->hwnd==g_mouseWindow.load() && TrackedLookOwnsMouse()) {
+            msg->message=WM_NULL;
+            if(g_cfg.controllerDiagnostics) {
+                static ULONGLONG last=0;
+                if(GetTickCount64()-last>=500) {last=GetTickCount64();LOG("VR mouse: discarded desktop look in gameplay");}
+            }
+        }
+    }
+    return CallNextHookEx(nullptr,code,removed,param);
+}
+static void WatchGameMouse(HWND window) {
+    static HHOOK hook=nullptr;
+    if(!window || window==g_mouseWindow.load())return;
+    DWORD process=0;
+    const DWORD thread=GetWindowThreadProcessId(window,&process);
+    if(!thread || process!=GetCurrentProcessId())return;
+    if(hook)UnhookWindowsHookEx(hook);
+    hook=SetWindowsHookExW(WH_GETMESSAGE,FilterGameplayMouse,nullptr,thread);
+    g_mouseWindow=hook?window:nullptr;
+}
 static IDXGISwapChain* g_swap = nullptr;
 static UINT g_xrW = 0, g_xrH = 0;      // backbuffer size the XR swapchains were created for
 static bool g_haveDevice = false;
@@ -4592,6 +4659,7 @@ static void SubmitArmsFrame(const xr::FrameViews& fv, uint8_t* rc, const PoseFra
         auto put = [](float* d, V3 v) { d[0] = v.x; d[1] = v.y; d[2] = v.z; };
         af.game = frame.game; af.frameSequence = frame.sequence;
         af.worldScale=frame.worldScale;
+        af.fittingHands=g_handFitActive;
         af.gameplay=frame.gameplay;
         af.repairReach=frame.repairReach;
         af.inputReference=frame.reference;
@@ -5924,7 +5992,9 @@ static void __fastcall Hook_Present(void* self, void* edx, int a1) {
         static int bad = 0, fixes = 0; static ULONGLONG nextChk = 0; ULONGLONG nowT = GetTickCount64();
         if (a1 && nowT >= nextChk) {
             nextChk = nowT + 1000;
-            HWND hw = (HWND)(uintptr_t)a1; RECT rc{}; GetClientRect(hw, &rc);
+            HWND hw = (HWND)(uintptr_t)a1;
+            if(xr::Ready())WatchGameMouse(hw);
+            RECT rc{}; GetClientRect(hw, &rc);
             int bw = *(int*)(drv + 0x4C), bh = *(int*)(drv + 0x50);
             bool sane = bw >= 320 && bh >= 200 && bw <= 16384 && bh <= 16384;
             if (sane && (rc.right != bw || rc.bottom != bh) && !IsIconic(hw)) {
@@ -6543,6 +6613,8 @@ static void Install() {
     LOG("hooks: RenderViewport=%d Present=%d RenderFrame=%d DrvReset=%d", ok1, ok2, ok3, ok4);
 }
 
+extern "C" __declspec(dllexport) HRESULT WINAPI DirectInput8Create(HINSTANCE,DWORD,REFIID,LPVOID*,LPUNKNOWN);
+#include "motion_mouse.h"
 typedef HRESULT (WINAPI *DirectInput8Create_t)(HINSTANCE, DWORD, REFIID, LPVOID*, LPUNKNOWN);
 static DirectInput8Create_t o_DI8Create = nullptr;
 
@@ -6554,7 +6626,10 @@ extern "C" __declspec(dllexport) HRESULT WINAPI DirectInput8Create(HINSTANCE h, 
         LOG("real dinput8: %s %p", path, (void*)o_DI8Create);
         Install();
     }
-    return o_DI8Create ? o_DI8Create(h, v, r, o, u) : E_FAIL;
+    const HRESULT result=o_DI8Create ? o_DI8Create(h,v,r,o,u) : E_FAIL;
+    LOG("VR mouse: create version=%lu iid=%08lx hr=%08lx",v,r.Data1,result);
+    if(SUCCEEDED(result) && o && !u)motion_mouse::Attach(r,*o,&TrackedLookOwnsMouse);
+    return result;
 }
 
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved) {

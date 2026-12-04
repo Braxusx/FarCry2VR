@@ -2,11 +2,11 @@
 
 A native stereo OpenXR mod for **Far Cry 2**, developed by **Braxus** and **[thefreemike](https://github.com/thefreemike31)**.
 
-**[Download Far Cry 2 VR 1.1.5.1 for Steam and GOG](https://github.com/Braxusx/FarCry2VR/releases/download/v1.1.5.1/FarCry2VR-Launcher_1.1.5.1.exe)** | [What’s new in 1.1.5.1](docs/RELEASE_NOTES_1.1.5.1.md)
+**[Download Far Cry 2 VR 1.1.5.2 for Steam and GOG](https://github.com/Braxusx/FarCry2VR/releases/download/v1.1.5.2/FarCry2VR-Launcher_1.1.5.2.exe)** | [What’s new in 1.1.5.2](docs/RELEASE_NOTES_1.1.5.2.md)
 
 The game renders each eye itself through its own engine, with the headset's per-eye projection, so the image has correct depth and scale. It is not a 3D re-projection. Output goes through **OpenXR**. Development and testing used a Meta Quest 3 through Virtual Desktop (VDXR), but any OpenXR runtime should work.
 
-**Already installed?** Close Far Cry 2, open your usual launcher and click **Update to 1.1.5.1**. The button is available in launcher 1.1.3 and newer. For a first install or an older launcher, use the download above.
+**Already installed?** Close Far Cry 2, open your usual launcher and click **Update to 1.1.5.2**. The button is available in launcher 1.1.3 and newer. For a first install or an older launcher, use the download above.
 
 **Valve Index controllers** are detected automatically when SteamVR reports the Index profile. The mod uses Valve's handle position for the default fit. A saved manual fit takes priority.
 
@@ -177,6 +177,8 @@ The notebook's **Button mapping** and **Button guide** pages show the available 
 The supplied grips, sights and manual-reload poses are ready to play. To fine-tune one gun, draw it and open **Options > VR Settings > Weapons > Weapon alignment**. Use the four sliders for the gun and dot, then select **Save for this gun**. For a live view, select **Adjust while aiming** and resume play. Use the left stick to choose the gun or dot, **A** to edit, the right stick to adjust and **A** again to save. **B** cancels the current edit and closes the panel. The **Aiming dot** switch is under **HUD and notebook**.
 
 ## Building from source
+
+To verify a controller change before release, run the packaged launcher through the Index and Quest 3 gameplay checks. [Controller compatibility replays](mod/tests/CONTROLLER_REPLAYS.md)
 
 The build uses [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) and runs on Linux or Windows (with MSYS2 or Git Bash).
 
