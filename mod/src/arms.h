@@ -153,6 +153,7 @@ struct Config {
 // Per-frame data from the render thread. "ref" = the recentred tracking frame (x right, y up, -z forward),
 // scaled to game units; game is the exact effective frame also used by the eyes.
 struct Frame {
+    bool otherControllerPalms=true;
     bool questAlignmentEnabled=true;
     fc2vr::body_yaw::Sample bodyYaw{};
 #if defined(FC2VR_BODY_YAW_TESTING)
@@ -393,6 +394,9 @@ bool MapClock(float p[3], float w[3], float h[3]);
 bool MapClockHand(float rel[9]);
 bool MapClockModel(uint8_t*& gfx, float pts[4][3]);
 uint8_t* GpsGfx();   // v234: the GPS graphic while the map is out (world matrix at +0x170)   // v234: the held map's graphic + bottom-mid / top-mid / bottom-left / bottom-right (model space)   // v234: the same, in the left controller's aim frame (right, up, back; ref units)   // v234: held map's bottom-middle point, width and height vectors (ref frame)
+void SetFitRoomSpawn(bool requested);
+void SetFitHolster(bool requested);
+bool FitRoomSpawnReady();
 bool GameTimeOfDay(int& hh, int& mm);   // v234: sight line + up, fixed to the held weapon (ref frame)
 float AimDistance();
 bool ProjectileReloadActive();     // within the 3.5 s after a projectile weapon shot (its reload)

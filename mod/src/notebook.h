@@ -21,6 +21,9 @@ struct Callbacks {
     bool (*alignInPlay)();
     unsigned (*setupVersion)();
     bool (*saveSetup)(const setup::Choices*); // null keeps the player's current settings
+    const wchar_t* (*requestHandFit)(bool title)=nullptr;
+    const wchar_t* (*handFitNotice)()=nullptr;
+    bool (*titleFitContext)()=nullptr;
 };
 
 using PatchFn = bool (*)(uintptr_t, const uint8_t*, size_t, void*, void**);
@@ -32,6 +35,8 @@ bool Install(uintptr_t duniaBase, PatchFn patch, Callbacks callbacks);
 // The title notebook shares an action map with loading screens. Its active
 // native page must be attached to the menu input owner.
 bool MenuOwnsInput();
+bool FitPageVisible();
+void StartFitWorld(bool returnToTitle);
 // A native two-choice campaign message currently owns the loading/title action map.
 bool MissionPromptOwnsInput();
 // The retail dealer uses the pause action map and has two distinct button layouts.

@@ -19,6 +19,8 @@ namespace fs = std::filesystem;
 constexpr auto Ledger = L"fc2vr_assets.txt";
 constexpr auto Original = L".fc2vr-original";
 constexpr auto OpenXrName = "openxr_loader.dll";
+constexpr assets::AssetFile RetiredFitAvatar{"fc2vr_fit_avatar.bin",293230,
+    "959e2fc0797cd7e1299c5d4a5983c5eafcc8fc5704f6db94107f7a2e9d897213",""};
 // No number means the launcher created the file. Zero names the original
 // unnumbered backup used by existing installations.
 using Owners = std::map<std::string, std::optional<unsigned>>;
@@ -64,7 +66,7 @@ Owners ReadOwners(const fs::path& bin, bool shared = false) {
         if (at == std::string::npos)
             throw std::runtime_error("Invalid asset ownership record.");
         auto verb = line.substr(0, at), name = line.substr(at + 1);
-        bool known = shared ? name == OpenXrName : std::any_of(std::begin(assets::Outputs), std::end(assets::Outputs),
+        bool known = shared ? name == OpenXrName : name == RetiredFitAvatar.name || std::any_of(std::begin(assets::Outputs), std::end(assets::Outputs),
                                  [&](const auto& f) { return name == f.name; });
         std::optional<unsigned> backup;
         if (verb == "restore") {
@@ -104,6 +106,24 @@ std::string OwnershipRecord(const Owners& owners) {
 void SaveOwners(const fs::path& bin, const Owners& owners) {
     const auto text = OwnershipRecord(owners);
     Write(bin / Ledger, text.data(), text.size());
+}
+// Private fitting-room previews recorded this generated mesh in the normal asset ledger.
+// Consume that record only after any original file has been restored or left in place.
+void RetireFitAvatar(const fs::path& bin,Owners& owners,Report& report) {
+    const auto record=owners.find(RetiredFitAvatar.name);
+    if(record==owners.end())return;
+    const auto target=bin/RetiredFitAvatar.name;
+    const auto backup=record->second ? Backup(target,*record->second) : fs::path{};
+    if(Present(target) && !assets::Matches(target,RetiredFitAvatar,false)) {
+        report.lines.push_back("+ Kept your replacement calibration mesh and any saved original.");
+    } else if(!backup.empty() && Present(backup)) {
+        if(!MoveFileExW(backup.c_str(),target.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))
+            LastError("Restore original calibration mesh");
+    } else if(backup.empty() && Present(target) && !DeleteFileW(target.c_str())) {
+        LastError("Remove retired calibration mesh");
+    }
+    owners.erase(record);
+    SaveOwners(bin,owners);
 }
 class TemporaryFiles {
     std::vector<fs::path> paths;
@@ -337,6 +357,7 @@ bool InstallRuntimeAndAssets(const Game& game, const Blob& proxy, bool foreignPr
             ready.push_back(file);
         }
         Promote(bin, proxy, foreignProxy, owners, originalOwners, ready, files, report);
+        RetireFitAvatar(bin,owners,report);
         if (!ready.empty()) report.lines.push_back("+ Installed available VR poses, props and sounds");
         if (!report.skippedAssets.empty()) report.lines.push_back("! Some optional VR assets were unavailable in this copy. Reinstall can retry them.");
         return true;
@@ -348,7 +369,8 @@ bool InstallRuntimeAndAssets(const Game& game, const Blob& proxy, bool foreignPr
 bool RemoveRuntimeAndAssets(const Game& game, bool removeProxy, Report& report) {
     try {
         const fs::path bin = game.bin;
-        const auto owners = ReadOwners(bin);
+        auto owners = ReadOwners(bin);
+        RetireFitAvatar(bin,owners,report);
         struct Removal { fs::path target, backup; };
         std::vector<Removal> plan;
         auto queue = [&](fs::path target, fs::path backup = {}) {

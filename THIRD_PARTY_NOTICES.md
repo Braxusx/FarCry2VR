@@ -6,6 +6,7 @@
 | OpenXR loader `openxr_loader.dll` (The Khronos Group) | shipped in the release / launcher payload | Apache-2.0 |
 | Dear ImGui (Omar Cornut) | `launcher/third_party/imgui` | MIT (see `LICENSE.txt` there) |
 | jsmn JSON parser (Serge Zaitsev) | `launcher/third_party/jsmn/jsmn.h` | MIT (included in the header and the standalone launcher's resources) |
+| WebXR Input Profiles controller models (Immersive Web Community Group) | Stereo calibration outlines in the mod | MIT, copyright 2019 Amazon. [License](mod/assets/controllers/LICENSE.md) and [source revision and hashes](mod/assets/controllers/provenance.json) |
 | LZMA SDK decoder (Igor Pavlov) | `launcher/src/lzma` | Public domain |
 | FCSE native menu ABI/layout reference (jbebe/farcry-sdk, BÃ¡lint JuhÃ¡sz) | adapted in `mod/src/notebook*.cpp` and `mod/assets/notebook` | Unlicense; see `mod/assets/notebook/UNLICENSE.txt` |
 | NVIDIA DLSS (NGX) runtime `nvngx_dlss.dll` | shipped in the release / launcher payload, not in this repository | Proprietary - NVIDIA RTX SDKs License (copy: `docs/NVIDIA-RTX-SDKs-License.txt`); not covered by the GPL |

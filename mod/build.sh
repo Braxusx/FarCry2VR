@@ -14,7 +14,7 @@ $CXX $TEST_FLAGS -std=c++17 -O2 -Wall -Wno-unused-function -Wno-missing-braces \
   -shared -o build/dinput8.dll src/main.cpp src/xr.cpp src/perf.cpp src/hang.cpp src/controls.cpp src/arms.cpp src/dlss_fc2.cpp src/dlss_client.cpp src/dlss_publication.cpp src/afw_fc2.cpp src/gameaddr.cpp src/diag.cpp src/notebook.cpp src/notebook_package.cpp \
   -static -static-libgcc -static-libstdc++ \
   -s -Wl,--kill-at -Wl,--enable-stdcall-fixup \
-  -ld3d11 -ldxgi -lwinmm -luuid -lgdi32 -lole32
+  -ld3d11 -ldxgi -lwinmm -luuid -lgdi32 -lole32 -lshell32
 $TC/llvm-objdump -p build/dinput8.dll | grep -E "DLL Name|DirectInput8Create" 
 ls -la build/dinput8.dll
 # The optional 64-bit helper links the official NVIDIA DLSS SDK with llvm-mingw.

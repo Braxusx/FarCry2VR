@@ -1,0 +1,88 @@
+{
+  "revision": "f4992299601614adbfefd398dc8e281556bb7444",
+  "source": "https://raw.githubusercontent.com/immersive-web/webxr-input-profiles/f4992299601614adbfefd398dc8e281556bb7444/packages/assets/",
+  "license": "MIT",
+  "models": [
+    {
+      "profile": "meta-quest-touch-plus",
+      "hand": "left",
+      "sha256": "41a35b80221398d37029cbfaa9e39084ccd43e0206be72a5e8460f52e7882cb4"
+    },
+    {
+      "profile": "meta-quest-touch-plus",
+      "hand": "right",
+      "sha256": "5126d638fb1d03e05d16d8eec3b31b9588df88eaa8b42cc21b857fac3bd44916"
+    },
+    {
+      "profile": "oculus-touch-v3",
+      "hand": "left",
+      "sha256": "5a3015792dac074b31607e63eeb75743eac479540a36739e5f94b65335a7f88a"
+    },
+    {
+      "profile": "oculus-touch-v3",
+      "hand": "right",
+      "sha256": "18a2e651328b684d3aeeef9f16c083af1eea9c1f98f78f9da94960432c8a021b"
+    },
+    {
+      "profile": "oculus-touch-v2",
+      "hand": "left",
+      "sha256": "1385bc8df4258cf67fbcab5665e502c0faa5b2d2374d5747125224ab850f6a7f"
+    },
+    {
+      "profile": "oculus-touch-v2",
+      "hand": "right",
+      "sha256": "73c3945e6b001db5503747514c9cc31d0804fefca2e0d9dcff37adb409e55a61"
+    },
+    {
+      "profile": "meta-quest-touch-pro",
+      "hand": "left",
+      "sha256": "5f64ff585815292bd7e35ac0db67e269cd10dd9f215f8a5f14b29de4c83819f9"
+    },
+    {
+      "profile": "meta-quest-touch-pro",
+      "hand": "right",
+      "sha256": "de508862ac1460814b9236441982dfe2611ac5b1002d48503186e35a09d38272"
+    },
+    {
+      "profile": "valve-index",
+      "hand": "left",
+      "sha256": "845de49bdd4511ddf72e10846c7290dc2d48d0c30218e700017f486a5dcfece2"
+    },
+    {
+      "profile": "valve-index",
+      "hand": "right",
+      "sha256": "9b0d2606ea6856958fcef98d8d119a550cb061fc31cde4c17fb1fa2251b6db81"
+    },
+    {
+      "profile": "htc-vive",
+      "hand": "left",
+      "sha256": "bd201855c8114b9b0e9cdd465d6f08413d18604894c839fb78d54d890c2adc94"
+    },
+    {
+      "profile": "htc-vive",
+      "hand": "right",
+      "sha256": "bd201855c8114b9b0e9cdd465d6f08413d18604894c839fb78d54d890c2adc94"
+    },
+    {
+      "profile": "microsoft-mixed-reality",
+      "hand": "left",
+      "sha256": "57a587a1d6dc3f91368f141ebf2f60d334875aaa04d899357bfcb4f55e08217c"
+    },
+    {
+      "profile": "microsoft-mixed-reality",
+      "hand": "right",
+      "sha256": "e001df0d261dfe103d41d7d29e27bfd55f2d07ec4309add00a2f85c857a09b05"
+    },
+    {
+      "profile": "pico-4",
+      "hand": "left",
+      "sha256": "0a0cc5101dcc192e30007db6fdcf7bd1a04b2c08bd7c05add8608138f30adb53"
+    },
+    {
+      "profile": "pico-4",
+      "hand": "right",
+      "sha256": "5b5e334bd9b4ea764e88ddf9ed37183e7d56d01d8493bd50273d9dfae8cc5460"
+    }
+  ],
+  "geometry": "Quantized OpenXR right-handed grip-space positions in 0.1 millimetres, -Z forward."
+}

@@ -18,6 +18,8 @@
 #include "common/keyed_texture.h"
 #include "common/controller_alignment.h"
 #include "common/controller_anchor.h"
+#include "common/hand_stabilizer.h"
+#include "../assets/controllers/outlines.h"
 #include "common/haptic_feedback.h"
 
 namespace xr {
@@ -485,7 +487,7 @@ static bool CreateChain(Chain& c, int32_t w, int32_t h, int64_t fmt) {
 }
 
 // ---------------------------------------------------------------- controller input
-// One action set; per-hand subaction paths for the shared actions (Touch controller profile).
+// One action set; per-hand subaction paths for the shared actions (Touch and Valve Index interaction profiles).
 static XrActionSet g_set = XR_NULL_HANDLE;
 static XrAction g_aGrip = XR_NULL_HANDLE, g_aAim = XR_NULL_HANDLE, g_aTrig = XR_NULL_HANDLE, g_aSqueeze = XR_NULL_HANDLE,
                 g_aStick = XR_NULL_HANDLE, g_aStickClick = XR_NULL_HANDLE, g_aBtn1 = XR_NULL_HANDLE, g_aBtn2 = XR_NULL_HANDLE,
@@ -500,6 +502,38 @@ static fc2vr::controllers::Detection g_controllerDetection;
 static bool g_forceQuestTouch=false;
 void SetForceQuestTouch(bool force) {g_forceQuestTouch=force;}
 static XrPath g_controllerProfile[2]{};
+static char g_fitSystem[XR_MAX_SYSTEM_NAME_SIZE]{},g_fitRuntime[XR_MAX_RUNTIME_NAME_SIZE]{};
+static uint64_t g_fitIdentity[2]{};
+static int g_detectedModel[2]={-1,-1},g_outlineModel[2]={-2,-2};
+static bool g_captureFit=false;
+uint64_t ControllerFitIdentity(int side) {return g_fitIdentity[side];}
+int SuggestedControllerModel(int side) {return g_detectedModel[side];}
+const char* ControllerModelLabel(int model) {
+    return model>=0 && model<8 ? fc2vr::reference::models[model].label : "GRIP AXES";
+}
+void SetControllerOutline(int side,int model) {g_outlineModel[side]=model;}
+static int IdentifyModel(const char* profile) {
+    if (strstr(profile,"/valve/index_")) return 4;
+    if (strstr(profile,"/htc/vive_controller")) return 5;
+    if (strstr(profile,"/microsoft/motion_")) return 6;
+    if (strstr(profile,"pico4") || strstr(g_fitSystem,"PICO 4") || strstr(g_fitSystem,"Pico 4")) return 7;
+    if (strstr(profile,"touch_controller_plus") || strstr(profile,"touch_plus")) return 0;
+    if (strstr(profile,"touch_controller_pro") || strstr(profile,"touch_pro")) return 3;
+    if (!strstr(profile,"/oculus/touch_controller")) return -1;
+    if (strstr(g_fitSystem,"Quest 3")) return 0;
+    if (strstr(g_fitSystem,"Quest 2") || strstr(g_fitSystem,"Quest2")) return 1;
+    if (strstr(g_fitSystem,"Quest Pro")) return 3;
+    if (g_controllerDetection.QuestHeadset() || strstr(g_fitSystem,"Rift S")) return 2;
+    return -1;
+}
+static uint64_t FitIdentity(const char* profile) {
+    uint64_t hash=14695981039346656037ULL;
+    for (const char* s : {static_cast<const char*>(g_fitRuntime),static_cast<const char*>(g_fitSystem),profile}) {
+        while (*s) {hash^=static_cast<unsigned char>(*s++); hash*=1099511628211ULL;}
+        hash^=255; hash*=1099511628211ULL;
+    }
+    return hash;
+}
 static bool g_profilesDirty=true;
 static ULONGLONG g_profileRetryAt=0;
 static HandState g_hs[2];
@@ -551,24 +585,39 @@ static bool InputImpl() {
         snprintf(buf, sizeof buf, "%s/input/thumbstick/click", hs[h]); add(g_aStickClick, buf);
         snprintf(buf, sizeof buf, "%s/output/haptic", hs[h]); add(g_aHaptic, buf);
     }
-    add(g_aBtn1, "/user/hand/left/input/x/click"); add(g_aBtn2, "/user/hand/left/input/y/click");
-    add(g_aBtn1, "/user/hand/right/input/a/click"); add(g_aBtn2, "/user/hand/right/input/b/click");
-    add(g_aMenu, "/user/hand/left/input/menu/click");
-    const auto baseBindingCount=b.size();
-    if(g_aPalm) for(int h=0;h<2;++h) {
-        snprintf(buf,sizeof buf,"%s/input/palm_ext/pose",hs[h]);add(g_aPalm,buf);
-    }
-    XrInteractionProfileSuggestedBinding sb{ XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING };
-    sb.interactionProfile = P("/interaction_profiles/oculus/touch_controller");
-    sb.suggestedBindings = b.data(); sb.countSuggestedBindings = (uint32_t)b.size();
-    XrResult bindingResult=p_xrSuggestInteractionProfileBindings(g_inst,&sb);
-    g_palmBindings=g_aPalm && XR_SUCCEEDED(bindingResult);
-    if(XR_FAILED(bindingResult) && g_aPalm) {
-        LOG("XR: palm bindings rejected (%d); retrying original Touch bindings",(int)bindingResult);
-        b.resize(baseBindingCount);sb.suggestedBindings=b.data();sb.countSuggestedBindings=(uint32_t)b.size();
-        bindingResult=p_xrSuggestInteractionProfileBindings(g_inst,&sb);
-    }
-    if (!Check(bindingResult,"xrSuggestInteractionProfileBindings (touch)")) return false;
+    // Both profiles share grip, aim, sticks, analog inputs and haptics.
+    // Index has A/B on both hands. Its system button belongs to SteamVR;
+    // the existing two-lower-button pause chord remains available.
+    const size_t commonCount=b.size();
+    auto suggest=[&](const char* profile,bool index) {
+        b.resize(commonCount);
+        add(g_aBtn1,index ? "/user/hand/left/input/a/click" : "/user/hand/left/input/x/click");
+        add(g_aBtn2,index ? "/user/hand/left/input/b/click" : "/user/hand/left/input/y/click");
+        add(g_aBtn1,"/user/hand/right/input/a/click");
+        add(g_aBtn2,"/user/hand/right/input/b/click");
+        if (!index) add(g_aMenu,"/user/hand/left/input/menu/click");
+        const auto required=b.size();
+        if (g_aPalm) {
+            add(g_aPalm,"/user/hand/left/input/palm_ext/pose");
+            add(g_aPalm,"/user/hand/right/input/palm_ext/pose");
+        }
+        XrInteractionProfileSuggestedBinding sb{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
+        sb.interactionProfile=P(profile);
+        sb.suggestedBindings=b.data();
+        sb.countSuggestedBindings=static_cast<uint32_t>(b.size());
+        auto result=p_xrSuggestInteractionProfileBindings(g_inst,&sb);
+        if (g_aPalm && XR_SUCCEEDED(result)) g_palmBindings=true;
+        if (g_aPalm && XR_FAILED(result)) {
+            sb.countSuggestedBindings=static_cast<uint32_t>(required);
+            result=p_xrSuggestInteractionProfileBindings(g_inst,&sb);
+        }
+        LOG("XR: suggested %s bindings: %d (%u paths)",profile,int(result),sb.countSuggestedBindings);
+        return XR_SUCCEEDED(result);
+    };
+    g_palmBindings=false;
+    const bool touch=suggest("/interaction_profiles/oculus/touch_controller",false);
+    const bool index=suggest("/interaction_profiles/valve/index_controller",true);
+    if (!touch && !index) return false;
     for (int h = 0; h < 2; ++h) {
         XrActionSpaceCreateInfo ac{ XR_TYPE_ACTION_SPACE_CREATE_INFO };
         ac.subactionPath = g_hand[h]; ac.poseInActionSpace.orientation.w = 1.0f;
@@ -579,7 +628,7 @@ static bool InputImpl() {
     XrSessionActionSetsAttachInfo ai{ XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO };
     ai.countActionSets = 1; ai.actionSets = &g_set;
     if (!Check(p_xrAttachSessionActionSets(g_sess, &ai), "xrAttachSessionActionSets")) return false;
-    LOG("XR: controller input ready (%u bindings)", (unsigned)b.size());
+    LOG("XR: controller input ready (Touch=%d Index=%d)",touch,index);
     return true;
 }
 
@@ -638,7 +687,8 @@ static void PublishInput(bool synced, const XrPosef& head, bool headValid, XrTim
     g_stamp.publicationGaps = g_publicationGaps;
     g_stamp.focused = g_state == XR_SESSION_STATE_FOCUSED;
     g_stamp.synced = synced;
-    g_stamp.supportSqueeze = synced ? g_supportSqueeze.Held() : 0;
+    if (g_captureFit) g_stamp.supportSqueeze=0;
+    else g_stamp.supportSqueeze = synced ? g_supportSqueeze.Held() : 0;
     g_stamp.predictedTime = predictedTime;
     for (int h = 0; h < 2; ++h) {
         const bool tracked = headValid && g_hs[h].gripEvidence.Tracked() && g_hs[h].aimEvidence.Tracked();
@@ -646,6 +696,7 @@ static void PublishInput(bool synced, const XrPosef& head, bool headValid, XrTim
         g_wasTracked[h] = tracked;
         g_stamp.handGeneration[h] = g_handGeneration[h];
         g_snap[h] = g_hs[h];
+        if (g_captureFit) ClearButtons(g_snap[h]);
     }
     g_snapHeadValid = headValid && synced && g_stamp.focused;
     g_snapHead = g_snapHeadValid ? head : XrPosef{{0,0,0,1},{0,0,0}};
@@ -697,6 +748,11 @@ static void InvalidateInput(const char* reason, bool clearPoses = false,bool pub
     ReleaseSRWLockExclusive(&g_hapticLock);
     if (wasCurrent) LOG("XR: input authority invalidated (%s)", reason);
 }
+void CaptureHandFitInput(bool capture) {
+    if (g_captureFit==capture) return;
+    g_captureFit=capture;
+    InvalidateInput("live controller calibration");
+}
 void InvalidateForRecenter() { InvalidateInput("recenter"); }
 InputStamp CurrentInputStamp() {
     EnterCriticalSection(&g_inCs); const InputStamp stamp = g_stamp; LeaveCriticalSection(&g_inCs); return stamp;
@@ -727,6 +783,8 @@ static void ClearControllerProfiles() {
     g_controllerDetection.ClearProfiles();
     for(auto& calibration:g_palmCalibration) calibration.Reset();
     g_controllerProfile[0]=g_controllerProfile[1]=XR_NULL_PATH;
+    g_fitIdentity[0]=g_fitIdentity[1]=0;
+    g_detectedModel[0]=g_detectedModel[1]=-1;
     g_profilesDirty=true; g_profileRetryAt=0;
 }
 static void RefreshControllerProfiles() {
@@ -745,11 +803,13 @@ static void RefreshControllerProfiles() {
         g_controllerDetection.Profile(h,known ? name : "",known);
         if (g_controllerProfile[h]!=path || oldQuest!=g_controllerDetection.QuestTouch(h,g_forceQuestTouch)) {
             changed=true;
-            LOG("XR: controller alignment %s profile=%s family=%s (preset enabled by QuestControllerAlignment)",
+            LOG("XR: controller alignment %s profile=%s family=%s (per-hand profile)",
                 h ? "right" : "left",known ? name : "unknown",
-                g_controllerDetection.QuestTouch(h,g_forceQuestTouch) ? "Quest/Touch" : "base");
+                g_controllerDetection.QuestTouch(h,g_forceQuestTouch) ? "Quest/Touch" : "OpenXR");
         }
         g_controllerProfile[h]=path;
+        g_fitIdentity[h]=known?FitIdentity(name):0;
+        g_detectedModel[h]=known?IdentifyModel(name):-1;
         if (!known) g_profilesDirty=true; // bounded retry while controllers are absent/query failed
     }
     // Drop old controller poses and action leases before publishing new hardware.
@@ -802,7 +862,7 @@ static void SyncInput(XrTime t,FrameViews& views) {
             s.active |= active;
         }
         if(g_palmBindings && g_palmSpace[h] && !g_palmCalibration[h].Valid()
-            && s.questTouch && s.gripEvidence.Tracked() && s.aimEvidence.Tracked()) {
+            && s.gripEvidence.Tracked() && s.aimEvidence.Tracked()) {
             XrActionStateGetInfo gi{XR_TYPE_ACTION_STATE_GET_INFO};gi.action=g_aPalm;gi.subactionPath=g_hand[h];
             XrActionStatePose ps{XR_TYPE_ACTION_STATE_POSE};XrSpaceLocation palm{XR_TYPE_SPACE_LOCATION};
             const bool active=p_xrGetActionStatePose(g_sess,&gi,&ps)==XR_SUCCESS && ps.isActive;
@@ -818,10 +878,14 @@ static void SyncInput(XrTime t,FrameViews& views) {
                 LOG("alignment-16: %s runtime palm relative to grip: %.1f %.1f %.1f mm (grip-local axes)",h?"right":"left",offset.x*1000,offset.y*1000,offset.z*1000);
             }
         }
-        s.palmOffsetValid=s.questTouch && g_palmCalibration[h].Valid();s.palmOffset=g_palmCalibration[h].Offset();
+        s.palmOffsetValid=g_palmCalibration[h].Valid();s.palmOffset=g_palmCalibration[h].Offset();
         // Buttons are independent of positional tracking and even pose-action activity.
         bool buttonsActive = false;
-        s.trigger = GetF(g_aTrig,h,&buttonsActive); s.squeeze = GetF(g_aSqueeze,h,&buttonsActive); s.stick = GetV(g_aStick,h,&buttonsActive);
+        bool triggerActive=false,gripActive=false;
+        s.trigger=GetF(g_aTrig,h,&triggerActive); s.squeeze=GetF(g_aSqueeze,h,&gripActive);
+        s.fitInputsActive=triggerActive && gripActive;
+        buttonsActive=triggerActive || gripActive;
+        s.stick = GetV(g_aStick,h,&buttonsActive);
         s.stickClick = GetB(g_aStickClick,h,&buttonsActive); s.btn1 = GetB(g_aBtn1,h,&buttonsActive); s.btn2 = GetB(g_aBtn2,h,&buttonsActive);
         s.menu = h == 0 && GetB(g_aMenu,-1,&buttonsActive);
         s.active |= buttonsActive;
@@ -838,6 +902,7 @@ static void SyncInput(XrTime t,FrameViews& views) {
             g_wasTracked[0],s.trigger,now,arms::ContinueMortarSupportGrip);
         s.poseAuthority|=mortarGrip;
         if (!g_buttonGate[h].Update(s.active,neutral)) {
+            s.fitInputsActive=false;
             const float grip=s.squeeze;
             ClearButtons(s);
             if((continuingGrip||mortarGrip)&&s.poseAuthority)s.squeeze=grip;
@@ -885,7 +950,9 @@ void Haptic(int side, float amplitude, float seconds, float frequency) {
 }
 
 // ---------------------------------------------------------------- init
+static void ReleaseFeedbackGraphics();
 static void Teardown() {
+    ReleaseFeedbackGraphics();
     g_ready = false;
     g_frameBegun = false;
     SafeRelease(g_plainQuery); g_plainRead = g_plainPending = false; g_kmOk = true;
@@ -1000,6 +1067,8 @@ static bool InstanceImpl(ID3D10Device* dev10) {
     XrSystemProperties sp{ XR_TYPE_SYSTEM_PROPERTIES };
     const bool systemKnown=p_xrGetSystemProperties(g_inst,g_sys,&sp)==XR_SUCCESS;
     sp.systemName[XR_MAX_SYSTEM_NAME_SIZE-1]='\0';
+    snprintf(g_fitSystem,sizeof g_fitSystem,"%s",systemKnown?sp.systemName:"");
+    snprintf(g_fitRuntime,sizeof g_fitRuntime,"%s",ip.runtimeName);
     g_controllerDetection.System(sp.systemName,systemKnown); ClearControllerProfiles();
     LOG("XR: system '%s'; Quest alignment headset match=%d",systemKnown ? sp.systemName : "unknown",g_controllerDetection.QuestHeadset());
     uint32_t nv = 0; XrViewConfigurationView vcv[2]{ { XR_TYPE_VIEW_CONFIGURATION_VIEW }, { XR_TYPE_VIEW_CONFIGURATION_VIEW } };
@@ -1313,7 +1382,28 @@ static ID3D11Buffer* g_arcVB = nullptr; static ID3D11BlendState* g_arcBS = nullp
 static ID3D11DepthStencilState* g_arcDS = nullptr; static bool g_arcInitTried = false, g_arcReady = false;
 struct ArcRtv { ID3D11Texture2D* tex; ID3D11RenderTargetView* rtv; };
 static std::vector<ArcRtv> g_arcRtvs;
-static const int ArcMaxV = 6144;
+[[gnu::used]] static const char g_controllerAssetLicense[]=R"license(MIT License
+
+Copyright (c) 2019 Amazon
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is furnished
+to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice (including the next
+paragraph) shall be included in all copies or substantial portions of the
+Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS
+OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF
+OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.)license";
+static const int ArcMaxV = 24576;
 struct ArcVtx { float x, y, z, w, r, g, b, a; };
 static bool ArcInit() {
     if (g_arcInitTried) return g_arcReady;
@@ -1368,7 +1458,8 @@ static XrVector3f QRotX(const XrQuaternionf& q, const XrVector3f& v) {   // rota
 // Draw into the visible eye rectangle. The scope uses a transparent eye layer.
 static void DrawEyeFeedback(ID3D11Texture2D* tex, int e, const XrRect2Di& rect,bool transparent) {
     const int arcPoints=!transparent && g_arcFrame?g_arcN:0;
-    if ((arcPoints<2 && !g_damageFrame.confirmation) || !ArcInit()) return;
+    const bool outlines=!transparent && g_captureFit && (g_outlineModel[0]>=-1 || g_outlineModel[1]>=-1);
+    if ((arcPoints<2 && !g_damageFrame.confirmation && !outlines) || !ArcInit()) return;
     ID3D11RenderTargetView* rtv = ArcRtvFor(tex);
     if (!rtv) return;
     const XrView& v = g_arcViews[e];
@@ -1378,7 +1469,7 @@ static void DrawEyeFeedback(ID3D11Texture2D* tex, int e, const XrRect2Di& rect,b
     auto toView = [&](const XrVector3f& p) { XrVector3f d{ p.x - v.pose.position.x, p.y - v.pose.position.y, p.z - v.pose.position.z }; return QRotX(qi, d); };
     auto ndc = [&](const XrVector3f& q, float& x, float& y) { float iz = 1.0f / -q.z; x = (2 * q.x * iz - (tr + tl)) / (tr - tl); y = (2 * q.y * iz - (tu + td)) / (tu - td); };
     static ArcVtx vb[ArcMaxV]; int nv = 0;
-    const float cr = 1.0f, cg = 1.0f, cb = 1.0f;   // white (dimmer without a grenade / molotov)
+    float cr = 1.0f, cg = 1.0f, cb = 1.0f;   // white (dimmer without a grenade / molotov)
     const float okA = g_arcOk ? 1.0f : 0.45f;
     auto quad = [&](float x0, float y0, float x1, float y1, float hw0, float hw1, float a0, float a1) {   // thick segment in NDC
         if (nv + 6 > ArcMaxV) return;
@@ -1432,6 +1523,59 @@ static void DrawEyeFeedback(ID3D11Texture2D* tex, int e, const XrRect2Di& rect,b
         fc2vr::damage::Triangles(g_damageFrame,[&](const auto& a,const auto& b,const auto& c) {
             if(nv+3<=ArcMaxV) {vb[nv++]=vertex(a);vb[nv++]=vertex(b);vb[nv++]=vertex(c);}
         });
+    }
+    if (outlines) for (int side=0;side<2;++side) {
+        const int model=g_outlineModel[side];
+        const auto& hand=g_hs[side];
+        if (model < -1 || !hand.gripEvidence.Tracked()) continue;
+        auto pose=hand.grip;
+        float scale=1.f;
+        if (model==0 && (SteamVrRuntime() || !strcmp(g_fitRuntime,"VirtualDesktopXR"))) {
+            // Measured PC OpenXR Touch Plus grip mount, converted from LH centimetres.
+            const XrPosef mount[2]={
+                {{-.156717715f,-.000538771f,-.015167977f,.987526810f},{-.003049409f,-.010952857f,-.026290432f}},
+                {{-.158246104f,-.001219562f,.014932092f,.987286035f},{.002928231f,-.010796468f,-.026351068f}}};
+            const auto offset=QRotX(pose.orientation,mount[side].position);
+            pose.position={pose.position.x+offset.x,pose.position.y+offset.y,pose.position.z+offset.z};
+            pose.orientation=fc2vr::controllers::Compose(pose.orientation,mount[side].orientation);
+            scale=1.075f;
+        }
+        const auto center=toView(pose.position);
+        const auto rotation=fc2vr::controllers::Compose(qi,pose.orientation);
+        const auto eye=QRotX(fc2vr::controllers::Conjugate(rotation),{-center.x,-center.y,-center.z});
+        cr=side?1.f:.15f; cg=side?.72f:.93f; cb=side?.23f:1.f;
+        auto line=[&](XrVector3f a,XrVector3f b,float alpha) {
+            auto transform=[&](XrVector3f point) {
+                point=QRotX(rotation,point);
+                return XrVector3f{center.x+point.x,center.y+point.y,center.z+point.z};
+            };
+            a=transform(a); b=transform(b);
+            if (a.z>-.035f || b.z>-.035f) return;
+            float x0,y0,x1,y1;ndc(a,x0,y0);ndc(b,x1,y1);
+            const float width=std::clamp(pxH*.00065f,.7f,1.8f);
+            quad(x0,y0,x1,y1,width,width,alpha,alpha);
+        };
+        if (model<0) {
+            line({-.025f,0,0},{.025f,0,0},.85f);
+            line({0,-.025f,0},{0,.025f,0},.85f);
+            line({0,0,.01f},{0,0,-.07f},.9f);
+            continue;
+        }
+        const auto& mesh=fc2vr::reference::models[model].hand[side];
+        const int start=nv;
+        auto point=[&](unsigned index) {
+            const auto& p=mesh.points[index];
+            const float unit=scale*.0001f;
+            return XrVector3f{p.x*unit,p.y*unit,p.z*unit};
+        };
+        for (unsigned i=0;i<mesh.count && nv-start<11520;++i) {
+            const auto& edge=mesh.edges[i];const auto a=point(edge.a),b=point(edge.b);
+            const XrVector3f toEye{eye.x-(a.x+b.x)*.5f,eye.y-(a.y+b.y)*.5f,eye.z-(a.z+b.z)*.5f};
+            const float front=edge.nx*toEye.x+edge.ny*toEye.y+edge.nz*toEye.z;
+            const float other=edge.mx*toEye.x+edge.my*toEye.y+edge.mz*toEye.z;
+            if ((front>=0)!=(other>=0)) line(a,b,.81f);
+            else if (front>0 && edge.nx*edge.mx+edge.ny*edge.my+edge.nz*edge.mz<10500) line(a,b,.32f);
+        }
     }
     if (!nv) return;
     D3D11_MAPPED_SUBRESOURCE m;
@@ -1554,6 +1698,14 @@ static void LoadingPanelState(bool active,const char* source,bool image,const Xr
     }
     previous=active;previousSource=source;
 }
+static void ReleaseFeedbackGraphics() {
+    for(auto& r:g_arcRtvs)SafeRelease(r.rtv);
+    g_arcRtvs.clear();
+    SafeRelease(g_arcVS);SafeRelease(g_arcPS);SafeRelease(g_arcIL);SafeRelease(g_arcVB);
+    SafeRelease(g_arcRS);SafeRelease(g_arcBS);SafeRelease(g_arcDS);SafeRelease(g_damageLayerBS);
+    g_arcInitTried=g_arcReady=false;
+}
+
 void EndFrame(const FrameViews& fv, bool submittedEyes, bool loadingPanel) {
     bool rectSet[2] = { g_eyeRectSet[0], g_eyeRectSet[1] }; g_eyeRectSet[0] = g_eyeRectSet[1] = false;
     if (!g_frameBegun) return;
@@ -1674,6 +1826,7 @@ void EndFrame(const FrameViews& fv, bool submittedEyes, bool loadingPanel) {
         }
     }
     g_hudOn = false; g_retOn = false; g_dotOn = false; g_menuOn = false; g_menuFooterRows=0; g_clkOn = false; g_hpOn = false; g_arcFrame = false;
+    g_outlineModel[0]=g_outlineModel[1]=-2;
     g_ctx11->Flush();
     XrFrameEndInfo ei{ XR_TYPE_FRAME_END_INFO };
     ei.displayTime = fv.displayTime; ei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;

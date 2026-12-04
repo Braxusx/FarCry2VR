@@ -2363,8 +2363,8 @@ static void Apply(uint8_t* skel) {
     }
     const bool boatLeft = !g_curWeapon && BoatFreeLeft(f);
     const fc2vr::controllers::Alignment baseAlignment{g_c.freeHandPalmAnchor!=0,g_c.weaponPalmAnchor!=0,g_c.macheteRoll};
-    const auto rightAlignment=fc2vr::controllers::Resolve(baseAlignment,([&]{auto preset=g_c.questAlignment;preset.automatic=f.questAlignmentEnabled;return preset;}()),f.questTouch[1]);
-    const auto leftAlignment=fc2vr::controllers::Resolve(baseAlignment,([&]{auto preset=g_c.questAlignment;preset.automatic=f.questAlignmentEnabled;return preset;}()),f.questTouch[0]);
+    const auto rightAlignment=fc2vr::controllers::Resolve(baseAlignment,([&]{auto preset=g_c.questAlignment;preset.automatic=f.questAlignmentEnabled;return preset;}()),f.questTouch[1],f.otherControllerPalms);
+    const auto leftAlignment=fc2vr::controllers::Resolve(baseAlignment,([&]{auto preset=g_c.questAlignment;preset.automatic=f.questAlignmentEnabled;return preset;}()),f.questTouch[0],f.otherControllerPalms);
     fc2vr::tracking::Vec3 rightPalm{};
     const bool rightPalmUsed=((rightAlignment.freePalm && !g_curWeapon) || (rightAlignment.weaponPalm && g_curWeapon)) && !f.map
         && HandPalmOffset(bones,n,rh,rightPalm);
@@ -3922,6 +3922,26 @@ static void BodyYawTick(uint8_t* pawn,uint8_t* pd) {
     ReleaseSRWLockExclusive(&g_bodyYawLock);
 }
 static void CharSetPos(uint8_t* c, const float* p) { typedef void (__fastcall *F)(void*, void*, const float*); alignas(16) float t[4] = { p[0], p[1], p[2], 0 }; ((F)(*(void***)c)[0x80 / 4])(c, nullptr, t); }
+// The stock empty template's Single spawn is underwater. Seat the native character
+// on its streamed terrain before allowing the player to fit either hand.
+static std::atomic<ULONGLONG> g_fitRoomSpawn{0};
+void SetFitRoomSpawn(bool requested) { g_fitRoomSpawn.store(requested ? 1 : 0); }
+bool FitRoomSpawnReady() {
+    const auto placed=g_fitRoomSpawn.load();
+    return placed>1 && GetTickCount64()-placed>=700 && !Swimming();
+}
+static void PlaceFitRoomPlayer(uint8_t* entity) {
+    if(g_fitRoomSpawn.load()!=1 || !entity || controls::LoadingControls())return;
+    auto* character=PlayerCharComp(entity);
+    const float origin[3]={256,256,100},down[3]={0,0,-1};
+    float floor[3]{};
+    if(!character || !GroundRayEx(origin,down,120,floor,nullptr,nullptr,0x5bf,entity))return;
+    floor[2]+=.025f;
+    CharSetPos(character,floor);
+    CharSetVel(character,0,0,0);
+    g_fitRoomSpawn.store(GetTickCount64());
+    LOG("controller calibration: native template floor at %.2f %.2f %.2f",floor[0],floor[1],floor[2]);
+}
 // Copy the local use offer while its monitor is live. Its entity handle and
 // native action string stay with the game.
 struct GripUseTarget : fc2vr::interaction::GripOffer {
@@ -4093,6 +4113,30 @@ static void HolsterLock(uint8_t* ent, bool lock, bool draw = true) {
     if (lock) HolsterKeepAway();
 }
 #include "arms_holsters.inl"
+static std::atomic<bool> g_fitHolsterRequested{false};
+void SetFitHolster(bool requested) {g_fitHolsterRequested=requested;}
+
+// Only unwind a lock acquired for this specific campaign player. Other
+// holster modes keep their own ownership when calibration finishes.
+static void TickFitHolster(uint8_t* player) {
+    static uint8_t* owner=nullptr;
+    if(owner!=player) owner=nullptr;
+    const bool onFoot=controls::NormalControls() && !controls::VehicleMode()
+        && !controls::MountedWeapon() && !controls::MapOpen() && !controls::PhoneOut();
+    if(player && g_fitHolsterRequested.load() && onFoot && !g_climbWas) {
+        if(!g_climbHolstered && EquippedWeapon().owner) {
+            HolsterLock(player,true);
+            owner=player;
+        }
+        if(owner) HolsterKeepAway();
+    } else if(owner) {
+        if(!g_userHolster && !g_holdHolster && !g_climbWas && g_lockEnt==owner) {
+            const bool redraw=onFoot && controls::WeaponHoldIntent()==int(fc2vr::holsters::Intent::Disabled);
+            HolsterLock(owner,false,redraw);
+        }
+        owner=nullptr;
+    }
+}
 static fc2vr::holsters::DrawGuard g_transitionDrawGuard;
 static bool g_wasMounted=false,g_wasInSeat=false,g_turretExitHolster=false;
 static std::atomic<uint64_t> g_turretExitUntil{0};
@@ -5120,6 +5164,8 @@ static void HandInteract(uint8_t* pawn, uint8_t* pd) {
     PumpFeedback();
     Handle* player = *(Handle**)(pawn + 8);
     uint8_t* playerEnt = player ? player->ent : nullptr;
+    PlaceFitRoomPlayer(playerEnt);
+    TickFitHolster(playerEnt);
     if(g_phoneStrategyType) ObservePhone(controls::LoadingControls() ? nullptr : EquippedGadgetStrategy(pd),playerEnt);
     Frame f; Lock(); f = g_frame; Unlock();
     const bool climbControls=controls::LocomotionControls() && !f.map && !f.phone

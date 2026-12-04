@@ -3,6 +3,8 @@
 // implementation for Far Cry 2 with its own theme (theme.cpp).
 #include "game.h"
 #include "updates.h"
+#include "../../version.h"
+#include "update_summary.h"
 #include "launch_target.h"
 #include "../../mod/src/common/xr_runtime_probe.h"
 #include "theme.h"
@@ -355,6 +357,23 @@ static void StatusLine(char kind, const char* text) { theme::Mark(kind); ImGui::
 
 static void PageOverviewDraw(HWND hwnd) {
     theme::PageHeader("Overview", "Install the VR mod into Far Cry 2 with one click, and remove it just as easily.");
+    const auto available=g_app.game.valid
+        ? updates::Available(g_app.state.installedVersion,kModVersion,g_app.github.release) : std::string{};
+    if (!available.empty()) {
+        const auto& latest=g_app.github.release;
+        const std::string summary=available==latest.version && !latest.summary.empty() ? latest.summary
+            : available==kModVersion ? FC2VR_UPDATE_SUMMARY : "";
+        if (!summary.empty()) DrawUpdateSummary(summary,g_scale);
+        else if (ImGui::SmallButton("Read update notes")) {
+            const auto url=L"https://github.com/Braxusx/FarCry2VR/releases/tag/v"+Widen(available);
+            ShellExecuteW(hwnd,L"open",url.c_str(),nullptr,nullptr,SW_SHOWNORMAL);
+        }
+        const bool can=!g_app.busy && !g_app.running && !g_app.state.unreadableDinput;
+        if (theme::Button(("Update to "+available).c_str(),true,can)) {
+            g_app.confirmUninstall=false;
+            StartOp("install",false,available);
+        }
+    }
     theme::Section("Game");
     if (!g_app.game.valid) {
         StatusLine('x', "Far Cry 2 wasn't found automatically. Use Browse to pick the game folder (the one that contains the bin folder).");
@@ -400,15 +419,13 @@ static void PageOverviewDraw(HWND hwnd) {
         if (g_app.running) StatusLine('!', "Far Cry 2 is running. Close it to install or remove the mod.");
         ImGui::Dummy(ImVec2(1, 4));
         bool can = !g_app.busy && !g_app.running && !s.unreadableDinput;
-        const auto available = updates::Available(s.installedVersion, kModVersion, g_app.github.release);
         const std::string current = s.installedVersion.empty() ? kModVersion : s.installedVersion;
         if (theme::Button(hasInstall ? "Reinstall" : "Install VR mod", !hasInstall && available.empty(), can)) {
             g_app.confirmUninstall = false; StartOp("install", false, current);
         }
-        ImGui::SameLine();
-        const std::string updateLabel = available.empty() ? "Update" : "Update to " + available;
-        if (theme::Button(updateLabel.c_str(), !available.empty(), can && !available.empty())) {
-            g_app.confirmUninstall = false; StartOp("install", false, available);
+        if (available.empty()) {
+            ImGui::SameLine();
+            theme::Button("Update",false,false);
         }
         if (hasInstall) {
             ImGui::SameLine();

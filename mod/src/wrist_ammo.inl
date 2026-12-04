@@ -114,17 +114,22 @@ static bool Init(ID3D10Device* dev) {
     LOG("wrist ammo: depth-tested panel %s",g.ready?"ready":"unavailable");
     return g.ready;
 }
-static void Draw(const Panel& weapon,const Panel& throwable,const float* vp,V3 eye,V3 forward,float farPlane) {
-    if(!g_eyeTex || !g_eyeLinTex || !Init(g_dev10)) return;
+static bool PrepareEye() {
+    if(!g_eyeTex || !g_eyeLinTex || !Init(g_dev10)) return false;
     auto& g=gpu;
     if(g.colorOwner!=g_eyeTex) {
-        if(FAILED(g_dev10->CreateRenderTargetView(g_eyeTex,nullptr,g.target.ReleaseAndGetAddressOf()))) {g.colorOwner=nullptr;return;}
+        if(FAILED(g_dev10->CreateRenderTargetView(g_eyeTex,nullptr,g.target.ReleaseAndGetAddressOf()))) {g.colorOwner=nullptr;return false;}
         g.colorOwner=g_eyeTex;
     }
     if(g.depthOwner!=g_eyeLinTex) {
-        if(FAILED(g_dev10->CreateShaderResourceView(g_eyeLinTex,nullptr,g.scene.ReleaseAndGetAddressOf()))) {g.depthOwner=nullptr;return;}
+        if(FAILED(g_dev10->CreateShaderResourceView(g_eyeLinTex,nullptr,g.scene.ReleaseAndGetAddressOf()))) {g.depthOwner=nullptr;return false;}
         g.depthOwner=g_eyeLinTex;
     }
+    return true;
+}
+static void Draw(const Panel& weapon,const Panel& throwable,const float* vp,V3 eye,V3 forward,float farPlane) {
+    if(!PrepareEye())return;
+    auto& g=gpu;
     D3D10_TEXTURE2D_DESC color,depth;
     g_eyeTex->GetDesc(&color);g_eyeLinTex->GetDesc(&depth);
     if(FAILED(g.saved->Capture()))return;

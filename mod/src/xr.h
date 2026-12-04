@@ -139,6 +139,7 @@ struct HandState {
     fc2vr::authority::PoseEvidence gripEvidence{}, aimEvidence{};
     bool gripHeld = false, aimHeld = false, poseAuthority = false;
     XrPosef grip{ { 0, 0, 0, 1 }, { 0, 0, 0 } }, aim{ { 0, 0, 0, 1 }, { 0, 0, 0 } };
+    bool fitInputsActive=false;
     float trigger = 0, squeeze = 0;
     XrVector2f stick{ 0, 0 };
     bool stickClick = false, btn1 = false /* A or X */, btn2 = false /* B or Y */, menu = false /* left only */;
@@ -166,6 +167,12 @@ bool GpuHandoverAvailable();
 bool HandoverStats(double& avgMs, double& maxMs, int& frames, bool& gpu);   // since the last call (render thread)
 void SetHoldLostPose(bool on);   // HoldLostTracking: keep the last pose of a controller that loses tracking   // 0..1 per hand, applied every frame
 void SetRuntimePalmPose(bool enabled); // optional runtime calibration; configure before Init
+// These are render-thread interfaces. The outline always uses the raw grip.
+uint64_t ControllerFitIdentity(int side);
+int SuggestedControllerModel(int side);
+const char* ControllerModelLabel(int model);
+void SetControllerOutline(int side,int model);
+void CaptureHandFitInput(bool capture);
 void SetForceQuestTouch(bool force);  // render thread, including notebook Apply
 
 void Shutdown();

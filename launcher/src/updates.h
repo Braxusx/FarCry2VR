@@ -10,7 +10,7 @@ std::string AssetPath(const std::string& version);
 struct Release {
     std::string version, digest;
     std::uint32_t size = 0;
-    std::string metadata;
+    std::string metadata, summary;
 };
 bool ValidVersion(const std::string& version);
 bool Newer(const std::string& candidate, const std::string& current);

@@ -10,6 +10,8 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <shlobj.h>
+#include <string>
 
 #include "notebook.h"
 #include "gameaddr.h"
@@ -53,6 +55,8 @@ struct Guard {
     uint8_t bytes[80];
 };
 constexpr Guard kGuards[] = {
+    {0x00ca2870,9, {0x8b,0x44,0x24,0x04,0x85,0xc0,0x57,0x8b,0xf9}},
+    {0x0007ccc0,8, {0x53,0x55,0x56,0x8b,0xf1,0x8b,0x4e,0x18}},
     {kOptionsRva, 7, {0x83,0xec,0x40,0x53,0x55,0x56,0x57}},
     {0x00811c00, 7, {0x83,0xec,0x78,0x53,0x55,0x56,0x57}}, // concrete ctor
     {0x001086b0, 9, {0x51,0x56,0x8b,0xf1,0x83,0x7e,0x3c,0x00,0x57}}, // Init
@@ -119,7 +123,7 @@ static_assert(sizeof(NarrowString) == 28, "Unexpected engine string ABI");
 
 using PageFn = void (__thiscall*)(void*);
 using UpdateFn = void (__thiscall*)(void*, float);
-using AddButtonFn = void* (__thiscall*)(void*, const wchar_t*, char, void*);
+using AddButtonFn = int (__thiscall*)(void*, const wchar_t*, char, void*);
 using SetTextFn = void (__thiscall*)(void*, const wchar_t*);
 using BoolFn = void* (__thiscall*)(void*, const wchar_t*, const char*, const char*,
                                   const wchar_t*, const wchar_t*, int, void*);
@@ -135,7 +139,7 @@ constexpr size_t kMaxControls = 14; // Plus Apply, Discard and hint: 17 visible 
 constexpr unsigned kChoiceValues[] = {0,1,2,3,4,5,6,7,8};
 
 struct PageState;
-enum class Action { Open, Apply, Discard, Alignment, SaveAlignment, ReloadAlignment, LiveAlignment, OpenSetup, Immersive, Classic, NextSetup, FinishSetup, Back };
+enum class Action { Open, Apply, Discard, HandFit, FitActor, Alignment, SaveAlignment, ReloadAlignment, LiveAlignment, OpenSetup, Immersive, Classic, NextSetup, FinishSetup, Back };
 struct Handler {
     void** table = nullptr;
     PageState* owner = nullptr;
@@ -154,7 +158,7 @@ struct PageState {
     Values staged{};
     notebook::Mask visibleMask = 0;
     Handler children[kPageCount - 1]{};
-    Handler apply{}, discard{}, alignment{}, saveAlignment{}, reloadAlignment{}, liveAlignment{};
+    Handler actorButton{}, apply{}, discard{}, alignment{}, saveAlignment{}, reloadAlignment{}, liveAlignment{};
     bool showingAlignment=false, rebuild=false;
     Values returnEdits{};
     Mask returnMask{};
@@ -163,6 +167,8 @@ struct PageState {
     fc2vr::alignment::Sliders seededAngles{};
     wchar_t titleText[128]{};
     void* pendingPage = nullptr;
+    void* resumeFitPage = nullptr;
+    int actorRow = -1;
     bool ready = false;
     bool building = false;
     bool syncing = false;
@@ -173,12 +179,57 @@ uintptr_t g_base = 0;
 std::atomic<std::uint32_t> g_magmaEngineSlot{0};
 std::atomic<std::uint32_t> g_messageManagerSlot{0}, g_confirmationVtable{0};
 Callbacks g_callbacks{};
+std::atomic<uintptr_t> g_fitMenu{},g_fitPage{};
+const wchar_t* g_fitNotice=nullptr;
 PageFn g_originalOptions = nullptr;
 PageFn g_originalMenuClear = nullptr, g_originalMenuDestroy = nullptr;
 SRWLOCK g_captureLock = SRWLOCK_INIT;
 capture::Menus g_captureMenus{};
 bool g_captureReady = false;
 void* g_vtable[kVtableSlots]{};
+static const char* const fitActors[]={"Warren_Clyde","Andre_Hyppolite","Frank_Bilders","Hakim_Echebbi",
+    "Josip_Idromeno","Marty_Alencar","Paul_Ferenc","Quarbani_Singh","Xianyong_Bai"};
+static unsigned fitActor=0;
+static bool fitActorChosen=false;
+
+static void FitActorLabel(wchar_t (&label)[64]) {
+    swprintf(label,64,L"Room character: %hs",fitActors[fitActor]);
+    if(auto* split=wcschr(label,L'_'))*split=L' ';
+}
+
+static unsigned LatestCampaignActor() {
+    PWSTR documents=nullptr;
+    if(FAILED(SHGetKnownFolderPath(FOLDERID_Documents,0,nullptr,&documents)))return 0;
+    std::wstring folder=documents;
+    CoTaskMemFree(documents);
+    folder+=L"\\My Games\\Far Cry 2\\Saved Games\\";
+    WIN32_FIND_DATAW entry{};
+    HANDLE search=FindFirstFileW((folder+L"*.sav").c_str(),&entry);
+    if(search==INVALID_HANDLE_VALUE)return 0;
+    FILETIME newest{};
+    unsigned selected=0;
+    do {
+        if((entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || CompareFileTime(&entry.ftLastWriteTime,&newest)<=0)continue;
+        HANDLE save=CreateFileW((folder+entry.cFileName).c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
+            nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+        if(save==INVALID_HANDLE_VALUE)continue;
+        // Stock campaign save header: world and avatar are adjacent length-prefixed names.
+        uint8_t header[64]{};
+        DWORD bytes=0;
+        const bool read=ReadFile(save,header,sizeof header,&bytes,nullptr)!=0;
+        CloseHandle(save);
+        if(!read || bytes<34 || memcmp(header+20,"\x06\0\0\0world",9) || (header[29]!='1' && header[29]!='2'))continue;
+        uint32_t length=0;memcpy(&length,header+30,4);
+        if(length>15 || bytes<34+length)continue;
+        for(unsigned i=0;i<sizeof(fitActors)/sizeof(*fitActors);++i) {
+            if(strlen(fitActors[i])==length && !memcmp(header+34,fitActors[i],length)) {
+                selected=i;newest=entry.ftLastWriteTime;break;
+            }
+        }
+    } while(FindNextFileW(search,&entry));
+    FindClose(search);
+    return selected;
+}
 PageState g_pages[kPageCount]{};
 bool g_installed = false;
 bool g_attemptedPages = false;
@@ -440,9 +491,9 @@ bool AddControl(PageState& state, const Definition& def) {
     state.visibleMask |= Bit(def.id);
     return true;
 }
-void ActionButton(PageState& state, Handler& handler, Action action, const wchar_t* label) {
+int ActionButton(PageState& state, Handler& handler, Action action, const wchar_t* label) {
     handler={g_handlerTable,&state,nullptr,action};
-    Native<AddButtonFn>(0x00ca2920)(state.object,label,1,&handler);
+    return Native<AddButtonFn>(0x00ca2920)(state.object,label,1,&handler);
 }
 #include "notebook_setup.inl"
 bool BuildAlignment(PageState& state) {
@@ -484,9 +535,12 @@ void BuildRows(PageState& state) {
     state.building = true;
     state.rowsValid = false;
     state.pendingPage = nullptr;
+    state.resumeFitPage=nullptr;
+    state.actorRow=-1;
     state.count = 0;
     state.visibleMask = 0;
     HideCells(state);
+    if(state.kind==Page::Controls)g_fitNotice=nullptr;
     if(state.kind==Page::Root && state.note)
         Native<VisibleFn>(0x00aa0a90)(state.note,g_setup.step==setup::Step::Style);
     Virtual<PageFn>(state.object, 16)(state.object);
@@ -521,6 +575,14 @@ void BuildRows(PageState& state) {
             for (size_t i = 0; i < state.count; ++i) {
                 const size_t bank = Def(state.controls[i].id).kind == Kind::Slider ? 1 : 0;
                 Native<VisibleFn>(0x00aa0a90)(state.cells[bank][i], 1);
+            }
+            if(state.kind==Page::Controls && g_callbacks.requestHandFit) {
+                ActionButton(state,state.alignment,Action::HandFit,L"Calibrate controllers");
+                if(g_callbacks.titleFitContext && g_callbacks.titleFitContext()) {
+                    if(!fitActorChosen)fitActor=LatestCampaignActor();
+                    wchar_t label[64];FitActorLabel(label);
+                    state.actorRow=ActionButton(state,state.actorButton,Action::FitActor,label);
+                }
             }
             if(state.kind==Page::Weapons && g_callbacks.alignInPlay)
                 ActionButton(state,state.alignment,Action::Alignment,L"Weapon alignment");
@@ -578,8 +640,29 @@ void __thiscall Back(void* page) {
 }
 void __thiscall Update(void* page, float deltaTime) {
     PageState* state = State(page);
+    if(state && state->kind==Page::Controls && g_callbacks.handFitNotice) {
+        if(const auto notice=g_callbacks.handFitNotice()) {g_fitNotice=notice;SetTitle(*state,notice);}
+    }
     At<uint8_t>(page, 0x1b8) = 0;
     Native<UpdateFn>(0x00107eb0)(page, deltaTime);
+    if(state && state->resumeFitPage) {
+        // The stock single-player pause page builds PAUSE_RESUME as its first
+        // row. Dispatch that action after the notebook's A handler has returned.
+        void* pause=state->resumeFitPage;
+        state->resumeFitPage=nullptr;
+        auto* menu=At<void*>(page,0x140);
+        if(menu && At<void*>(menu,0x40)==page && At<void*>(pause,0x140)==menu && !state->pendingPage) {
+            At<void*>(menu,0x3c)=pause;
+            Native<PageFn>(0x001cf2b0)(menu);
+            if(At<void*>(menu,0x40)==pause && At<unsigned>(pause,0x16c)>0
+                && At<void**>(pause,0x168) && At<void**>(pause,0x168)[0]) {
+                g_callbacks.requestHandFit(false);
+                Native<void(__thiscall*)(void*,int)>(0x00ca2870)(pause,0);
+                LOG("controller calibration: requested native pause Resume");
+            }
+        }
+        return;
+    }
     if(state && state->rebuild) {state->rebuild=false;BuildRows(*state);Native<PageFn>(0x00871ec0)(page);return;}
     if (state && state->ready && state->rowsValid && !state->building &&
         !state->syncing && !state->pendingPage) ReconcileBindingControls(*state);
@@ -610,7 +693,7 @@ void __thiscall OnChanged(void* page, void*) {
                 std::swprintf(title,96,L"Gun H %+.1f  V %+.1f    Dot H %+.1f  V %+.1f",v[0]*.1,v[1]*.1,v[2]*.1,v[3]*.1);
                 SetTitle(*state,title);
             }
-        } else SetTitle(*state);
+        } else SetTitle(*state,state->kind==Page::Controls?g_fitNotice:nullptr);
     }
     At<uint8_t>(page, 0x1b8) = 0;
 }
@@ -679,6 +762,39 @@ unsigned __thiscall ActivateHandler(Handler* handler, unsigned) {
         SelectSetupAction(state,handler->action);
     } else if(handler->action==Action::Back) {
         Back(state.object);
+    } else if(handler->action==Action::FitActor) {
+        auto* list=At<void*>(state.object,0x0c);
+        if(!list || state.actorRow<0) return 0;
+        auto** rows=At<void**>(list,0x94);
+        if(!rows || state.actorRow>=At<void**>(list,0x98)-rows || !rows[state.actorRow])return 0;
+        fitActorChosen=true;
+        fitActor=(fitActor+1)%(sizeof(fitActors)/sizeof(*fitActors));
+        wchar_t label[64];FitActorLabel(label);
+        // ListBox items own their engine wstring at offset zero. Invalidate
+        // its measured extents in place, as Magma does when replacing cell text.
+        auto* row=rows[state.actorRow];
+        Native<void(__thiscall*)(void*,const wchar_t*,size_t)>(0x0007ccc0)(row,label,wcslen(label));
+        At<short>(row,0x1c)=At<short>(row,0x1e)=At<short>(row,0x20)=-1;
+        LOG("controller calibration: room character %s",fitActors[fitActor]);
+    } else if(handler->action==Action::HandFit) {
+        auto* menu=At<void*>(state.object,0x140);
+        void* page=state.object;
+        for(unsigned depth=0;depth<6 && page && menu && At<void*>(page,0x140)==menu;++depth,page=At<void*>(page,0xec)) {
+            const auto* name=static_cast<const char*>(page)+0x2c;
+            if(At<uint32_t>(page,0x40)!=15)continue;
+            if(!memcmp(name,"PAUSE_MENU_PAGE",sizeof("PAUSE_MENU_PAGE"))) {
+                state.resumeFitPage=page;
+                SetTitle(state,L"Resuming for calibration");
+                return 0;
+            }
+            if(!memcmp(name,"MAINMENU_PAGE",sizeof("MAINMENU_PAGE"))) {
+                g_fitMenu=reinterpret_cast<uintptr_t>(menu);g_fitPage=reinterpret_cast<uintptr_t>(state.object);
+                g_fitNotice=g_callbacks.requestHandFit(true);
+                SetTitle(state,g_fitNotice);
+                return 0;
+            }
+        }
+        SetTitle(state,L"Open calibration from Story or the pause menu");
     } else if(handler->action==Action::Alignment) {
         if(!state.showingAlignment) {
             state.returnEdits=state.accepted;
@@ -832,6 +948,42 @@ static uint32_t VisibleMenuOwner() {
     });
     ReleaseSRWLockShared(&g_captureLock);
     return owner;
+}
+
+void StartFitWorld(bool returnToTitle) {
+    // The stock New Story page constructs CFCXGOSingleMatchNode. Its world and avatar strings are
+    // copied by the engine. The title transition uses CFCXGOMainMenuNode on the same game thread.
+    alignas(16) uint8_t node[0x120]{};
+    using Init=void (__thiscall*)(void*,int);
+    using Get=void* (__thiscall*)(void*);
+    using Set=void (__thiscall*)(void*,const void*);
+    using Create=void* (__thiscall*)(void*,void**);
+    Native<Init>(returnToTitle?0x7063f0:0x706aa0)(node,0);
+    if(!returnToTitle) {
+        struct ShortString {uint32_t allocator;char text[16];uint32_t size,capacity;};
+        const char* name=fitActors[fitActor];
+        ShortString avatar{0,{},uint32_t(strlen(name)),15},world{0,"tmpla",5,15};
+        memcpy(avatar.text,name,avatar.size);
+        void* settings=Native<Get>(0x2e5bd0)(node);
+        Native<Set>(0x721860)(settings,&avatar);
+        Native<Set>(0xf2ad0)(settings,&world);
+    }
+    void* operation=nullptr;
+    void* handle=Native<Create>(0xf1010)(node,&operation);
+    if(operation) {
+        auto* manager=Native<void*(*)()>(0x40620)();
+        Native<Set>(0x41870)(manager,handle);
+        Virtual<void(__thiscall*)(void*)>(operation,2)(operation);
+    }
+    Native<void(__thiscall*)(void*)>(returnToTitle?0xd4dd0:0x653f70)(node);
+    LOG("controller calibration: native scene %s (%s)",returnToTitle?"return to title":"start Single/tmpla",fitActors[fitActor]);
+}
+bool FitPageVisible() {
+    uintptr_t current=0;
+    const auto menu=g_fitMenu.load();
+    capture::Menus selected{};
+    return selected.Add(menu) && selected.VisibleOwner(Read)==menu
+        && Read(menu+0x40,&current,sizeof current) && current && current==g_fitPage.load();
 }
 
 bool MenuOwnsInput() {

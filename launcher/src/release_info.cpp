@@ -66,6 +66,73 @@ struct Json {
     }
 };
 
+// GitHub returns UTF-8 JSON. Decode only the display text, independently of
+// the validated asset fields used for downloading and installing.
+std::string DecodeText(std::string_view raw) {
+    std::string result;
+    for (size_t i=0;i<raw.size();++i) {
+        char c=raw[i];
+        if (c!='\\') { result+=c; continue; }
+        if (++i==raw.size()) return {};
+        switch (raw[i]) {
+        case '"': case '/': case '\\': result+=raw[i]; break;
+        case 'r': case 'n': result+='\n'; break;
+        case 'b': case 'f': case 't': result+=' '; break;
+        case 'u': {
+            auto unit=[&](unsigned& v) {
+                if (raw.size()-i<=4) return false;
+                const char* digits=raw.data()+i+1;
+                auto parsed=std::from_chars(digits,digits+4,v,16);
+                i+=4;
+                return parsed.ec==std::errc{} && parsed.ptr==digits+4;
+            };
+            unsigned code=0;
+            if (!unit(code)) return {};
+            if (code>=0xd800 && code<=0xdbff) {
+                if (raw.substr(i+1,2)!="\\u") return {};
+                i+=2; unsigned low=0;
+                if (!unit(low) || low<0xdc00 || low>0xdfff) return {};
+                code=0x10000+((code-0xd800)<<10)+(low-0xdc00);
+            } else if (code>=0xdc00 && code<=0xdfff) return {};
+            if (code<0x80) result+=code<32?' ':char(code);
+            else {
+                if (code>0xffff) { result+=char(0xf0|(code>>18)); result+=char(0x80|((code>>12)&63)); }
+                else if (code>0x7ff) result+=char(0xe0|(code>>12));
+                else result+=char(0xc0|(code>>6));
+                if (code>0x7ff) result+=char(0x80|((code>>6)&63));
+                result+=char(0x80|(code&63));
+            }
+            break;
+        }
+        default: return {};
+        }
+    }
+    return result;
+}
+
+std::string FirstReleaseNote(const std::string& body) {
+    std::string_view lines=body;
+    while (!lines.empty()) {
+        const auto end=lines.find('\n');
+        auto line=lines.substr(0,end);
+        lines=end==lines.npos ? std::string_view{} : lines.substr(end+1);
+        const auto start=line.find_first_not_of(" \t\r");
+        if (start==line.npos) continue;
+        line.remove_prefix(start);
+        if (line.front()=='#' || line.front()=='<' || line.front()=='|' || line.front()=='[') continue;
+        if (line.substr(0,2)=="- " || line.substr(0,2)=="* ") line.remove_prefix(2);
+        if (line.substr(0,3)=="---" || line.find("://")!=line.npos) continue;
+        std::string text;
+        for (char c:line) {
+            if (c=='*' || c=='\x60' || c=='\r') continue;
+            text+=c;
+            if (text.size()>=384 && c==' ') break;
+        }
+        const auto last=text.find_last_not_of(" \t");
+        if (last!=text.npos) { text.resize(last+1); return text; }
+    }
+    return {};
+}
 }
 
 std::string AssetPath(const std::string& v) {
@@ -109,6 +176,7 @@ bool ParseRelease(const std::string& json, Release& release) {
         match.version = version; match.digest = digest;
     }
     if (match.version.empty()) return false;
+    match.summary=FirstReleaseNote(DecodeText(doc.Value(doc.Field(0,"body"),JSMN_STRING)));
     match.metadata = json;
     release = std::move(match);
     return true;

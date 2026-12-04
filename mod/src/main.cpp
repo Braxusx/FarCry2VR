@@ -35,7 +35,7 @@
 namespace sounddiag { void Tick(); }
 #include "afw_fc2.h"
 #include "common/pose_frame.h"
-#include "common/hand_stabilizer.h"
+#include "common/controller_fit.h"
 #include "common/body_transport.h"
 #include "common/room_scale.h"
 #include "common/mounted_view.h"
@@ -699,6 +699,66 @@ static inline double NowMs();
 static bool g_riding = false;
 static bool g_handSmooth = true;
 static bool g_runtimePalmAnchor=true;
+static bool g_otherControllerPalms=true;
+static fc2vr::controllers::ControllerFit g_controllerFit[2];
+static bool g_handFitActive=false;
+static std::atomic<ULONGLONG> g_handFitDeadline{0};
+enum class FitWorld { Idle, Requested, Loading, Ready, LeaveRequested, Leaving };
+static std::atomic<FitWorld> g_fitWorld{FitWorld::Idle};
+static bool g_fitWorldAvailable=false;
+using QuickSaveFn=void (__fastcall*)(void*,void*,int);
+static QuickSaveFn o_QuickSave=nullptr;
+static void __fastcall Hook_QuickSave(void* self,void* edx,int kind) {
+    const auto scene=g_fitWorld.load();
+    if(scene==FitWorld::Loading || scene==FitWorld::Ready || scene==FitWorld::LeaveRequested || scene==FitWorld::Leaving) {
+        LOG("controller calibration: skipped quicksave in the fitting room");
+        return;
+    }
+    o_QuickSave(self,edx,kind);
+}
+static XrVector3f g_fitRoomCenter{};
+static uint64_t g_fitRoomSpace=0;
+static std::atomic<const wchar_t*> g_fitNotice{nullptr};
+static const wchar_t* QueueHandFit(bool title) {
+    g_fitNotice=nullptr;
+    if(title) {
+        if(!g_fitWorldAvailable)return L"Load a save and calibrate with empty hands";
+        g_handFitDeadline=0;
+        FitWorld idle=FitWorld::Idle;
+        g_fitWorld.compare_exchange_strong(idle,FitWorld::Requested);
+        return L"Loading the campaign player";
+    }
+    g_handFitDeadline=GetTickCount64()+7000;
+    return L"Resuming for calibration";
+}
+static const wchar_t* TakeFitNotice(){return g_fitNotice.exchange(nullptr);}
+static void TickFitWorld() {
+    static ULONGLONG since=0;
+    switch(g_fitWorld.load()) {
+    case FitWorld::Requested:
+        if(!notebook::FitPageVisible()){g_fitWorld=FitWorld::Idle;return;}
+        since=GetTickCount64();
+        arms::SetFitRoomSpawn(true);
+        g_fitWorld=FitWorld::Loading;
+        notebook::StartFitWorld(false);
+        break;
+    case FitWorld::Loading:
+        if(GetTickCount64()-since>45000) {
+            g_fitNotice=L"Player unavailable - load a save to calibrate";
+            g_fitWorld=FitWorld::LeaveRequested;
+        }
+        break;
+    case FitWorld::LeaveRequested:
+        arms::SetFitRoomSpawn(false);
+        g_fitWorld=FitWorld::Leaving;
+        notebook::StartFitWorld(true);
+        break;
+    case FitWorld::Leaving:
+        if(controls::LoadingControls() && notebook::MenuOwnsInput())g_fitWorld=FitWorld::Idle;
+        break;
+    default:break;
+    }
+}
 static fc2vr::controllers::QuestPreset g_handAlignment;
 static PoseFrame PreparePoseFrame(uint32_t sequence, uint8_t* rc, bool stabilize,float headY) {
     static fc2vr::tracking::PoseFrameBuilder builder;
@@ -1892,6 +1952,7 @@ static void __fastcall Hook_TimerUpdate(uint8_t* t, void* edx) {
     o_TimerUpdate(t, edx);
     uintptr_t gp = A(0x11606360);
     if (!gp || t != *(uint8_t**)gp) return;
+    TickFitWorld();
     if (!g_framePacing || t[0x60]) { g_paceClock={}; return; }
     double P = xr::DisplayPeriod();
     double& dtRaw = *(double*)(t + 0x40); double& dtScaled = *(double*)(t + 0x38);
@@ -3180,6 +3241,7 @@ static ID3D10Texture2D* g_eyeDepthTex = nullptr;   // its D3D10 texture (DLSS re
 static ID3D10Texture2D* g_eyeLinTex = nullptr;     // the engine's linear depth target (metres), found by the census
 #include "reload_round_draw.inl"
 #include "wrist_ammo.inl"
+#include "fit_room_walls.inl"
 static int g_eyePos[2] = { 0, 0 };
 
 static bool Readable(const void* p, size_t n) {
@@ -4256,8 +4318,10 @@ static void EuroUpdate(EuroPose& e, XrPosef& pose, float dt, bool valid) {
     e.q = r;
     pose.position = { e.p.x, e.p.y, e.p.z }; pose.orientation = e.q;
 }
+#include "live_hand_fit.inl"
+
 static xr::HandState SmoothHand(int side, XrTime t,bool palmAnchor,const xr::InputStamp& stamp,
-                                const XrPosef* trackedHead) {
+                                const XrPosef* trackedHead,fc2vr::controllers::FitUse fitUse) {
     static EuroPose eg[2], ea[2]; static XrTime last[2] = { 0, 0 };
     static uint64_t generation[2]{},handGeneration[2]{};
     static XrPosef oldHead[2]{};
@@ -4285,13 +4349,21 @@ static xr::HandState SmoothHand(int side, XrTime t,bool palmAnchor,const xr::Inp
         V3 p = ToV3(h.grip.position) + QRot(h.grip.orientation, po); h.aim.position = { p.x, p.y, p.z };
         ea[side].have = false;
     } else EuroUpdate(ea[side], h.aim, dt, h.aimValid);
+    if (g_handFitActive) {
+        h=xr::Hand(side);
+        eg[side].have=ea[side].have=false;
+    }
+    const auto rawGrip=h.grip,rawAim=h.aim;
+    RefreshHandFit(side);
     // Raw action poses and their authority stay in xr. Apply the runtime's
     // static calibration to the filtered hand contact point, in metres, before
     // reference/world scaling. Saved weapon rotations and aim axes are intact.
     fc2vr::tracking::Vec3 palm{};
-    h.usingRuntimePalm=palmAnchor && h.questTouch && h.palmOffsetValid && h.gripValid
+    h.usingRuntimePalm=!g_controllerFit[side].adjusted && palmAnchor && h.palmOffsetValid && h.gripValid
         && fc2vr::controllers::PalmPosition(h.grip,h.palmOffset,palm);
     if(h.usingRuntimePalm) h.grip.position={palm.x,palm.y,palm.z};
+    if (h.gripValid && h.aimValid) g_controllerFit[side].Apply(h.grip,h.aim,fitUse);
+    if (g_handFitActive) UpdateHandFit(side,stamp,h,rawGrip,rawAim,trackedHead!=nullptr);
     static int lastAnchor[2]={-1,-1};static uint64_t anchorGeneration[2]{};
     if(h.gripValid && (lastAnchor[side]!=(int)h.usingRuntimePalm || anchorGeneration[side]!=current)) {
         lastAnchor[side]=(int)h.usingRuntimePalm;anchorGeneration[side]=current;
@@ -4457,8 +4529,8 @@ static void VehicleTrace(const PoseFrame& frame, int phase) {
 #include "dealer_legend.inl"
 static void SubmitArmsFrame(const xr::FrameViews& fv, uint8_t* rc, const PoseFrame& frame) {
     const float s = frame.worldScale;
-    TurnMenu();
-    if (!DrawWeaponTestMenu(fv) && !AlignMenu(fv)) {
+    if (!g_handFitActive) TurnMenu();
+    if (!g_handFitActive && !DrawWeaponTestMenu(fv) && !AlignMenu(fv)) {
         ToastTick(fv);
         TutorialTick(fv);
     } else SuspendTutorials();
@@ -4466,9 +4538,14 @@ static void SubmitArmsFrame(const xr::FrameViews& fv, uint8_t* rc, const PoseFra
     {   // controller pose for the arms/weapon and shots (game thread reads it)
         arms::Frame af;
         af.questAlignmentEnabled=g_handAlignment.automatic;
+        af.otherControllerPalms=g_otherControllerPalms;
         const auto equipped=arms::EquippedWeapon();
-        const bool palmEligible=g_runtimePalmAnchor && g_handAlignment.automatic && controls::HandPresentationControls()
+        const bool palmEligible=controls::HandPresentationControls()
             && controls::VehicleMode()==0 && !controls::MapOpen() && !controls::PhoneOut();
+        const auto usePalm=[&](int side,bool questPalm) {
+            return palmEligible && (xr::Hand(side).questTouch
+                ? g_runtimePalmAnchor && g_handAlignment.automatic && questPalm : g_otherControllerPalms);
+        };
         xr::HandState physical[2]; XrPosef inputHead; bool inputHeadValid = false;
         const bool inputCurrent = xr::InputSnapshot(physical,inputHead,inputHeadValid,&af.source);
         af.handAuthority = inputCurrent && physical[1].gripValid && physical[1].aimValid;
@@ -4478,8 +4555,11 @@ static void SubmitArmsFrame(const xr::FrameViews& fv, uint8_t* rc, const PoseFra
             && !controls::VehicleMode() && !controls::MountedWeapon() && !g_riding
             && !controls::LoadingControls() && !controls::MenuControls();
         const XrPosef* trackedHead=onFootHands && af.headAuthority ? &inputHead : nullptr;
-        xr::HandState rh=SmoothHand(1,fv.displayTime,palmEligible && (equipped.owner?g_handAlignment.weaponPalm:g_handAlignment.freePalm),
-                                    af.source,af.handAuthority?trackedHead:nullptr);
+        using fc2vr::controllers::FitUse;
+        const bool aimingGun=equipped.kind==fc2vr::weapons::Kind::Other && onFootHands && palmEligible
+            && !g_handFitActive && !controls::ItemControls() && !controls::MortarControls();
+        xr::HandState rh=SmoothHand(1,fv.displayTime,usePalm(1,equipped.owner?g_handAlignment.weaponPalm:g_handAlignment.freePalm),
+                                    af.source,af.handAuthority?trackedHead:nullptr,aimingGun?FitUse::Firearm:FitUse::Hand);
         af.weapon = (void*)equipped.owner;
         af.boatDriver = controls::BoatDriver();
         af.machete = equipped.MeleeFor(equipped.owner);
@@ -4548,8 +4628,8 @@ static void SubmitArmsFrame(const xr::FrameViews& fv, uint8_t* rc, const PoseFra
             lastSeq = seq; lastRaw = raw; lastBone = bone; lastPl = pp;
             if (--g_motionTrace == 0) { LOG("motion trace: done"); }
         }
-        xr::HandState lh=SmoothHand(0,fv.displayTime,palmEligible && g_handAlignment.freePalm,
-                                    af.source,af.leftAuthority?trackedHead:nullptr);
+        xr::HandState lh=SmoothHand(0,fv.displayTime,usePalm(0,g_handAlignment.freePalm),
+                                    af.source,af.leftAuthority?trackedHead:nullptr,FitUse::Hand);
         {   // v234 two-handed grip through tracking dropouts. Holding the rifle puts the controllers right next to each
             // other, where the headset's cameras often lose one or both (tracked bit off, the pose only estimated) -
             // most of all while the hands are still. That revoked the hand's authority and the grip let go. While both
@@ -4735,6 +4815,11 @@ static void SubmitArmsFrame(const xr::FrameViews& fv, uint8_t* rc, const PoseFra
             const V3 distance{af.gripO[0]-af.headO[0],af.gripO[1]-af.headO[1],af.gripO[2]-af.headO[2]};
             af.scopeReleased=g_scopeRelease.PresentFor(af.weapon,std::sqrt(Dot(distance,distance))/s);
         }
+        if (g_handFitActive) {
+            af.handAuthority=af.leftAuthority=false; // visual IK still has both hand poses
+            af.bodyYaw.onFoot=false;
+            DrawHandFitCard();
+        }
         arms::SubmitFrame(af);
     }
 
@@ -4747,6 +4832,9 @@ static void ApplyNotebookRenderSettings() {
     const auto value=g_notebookValues;const notebook::Mask changed=g_notebookRenderChanged;
     g_notebookRenderChanged=0;
     ReleaseSRWLockExclusive(&g_notebookLock);
+    if (g_handFitActive && (controls::MenuControls() || controls::LoadingControls())) EndHandFit("native menu");
+    if (controls::LoadingControls() && !controls::MenuControls() && g_handFitDeadline.exchange(0))
+        arms::SetFitHolster(false);
     if(!changed) return;
     auto has=[&](Id id){return (changed&notebook::Bit(id))!=0;};
     auto native=[&](Id id){return notebook::NativeValue(id,value[id]);};
@@ -5092,6 +5180,39 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
     PoseFrame frame = poseReady
         ? PreparePoseFrame(g_frame, renderCamera,
             renderScope || renderStereo,playerHead.position.y) : PoseFrame{};
+    const bool fitScene=poseReady && renderStereo && controls::HandPresentationControls()
+        && !controls::VehicleMode() && !controls::MountedWeapon() && !g_riding && !controls::MapOpen()
+        && !controls::PhoneOut() && !controls::CinematicControls() && !controls::ItemControls()
+        && !controls::WeaponTestMenuActive() && frame.bodyOwner.skeleton && frame.bodyOwner.graphics;
+    if(g_fitWorld.load()==FitWorld::Loading && arms::FitRoomSpawnReady() && fitScene && !controls::MenuControls() && !arms::EquippedWeapon().owner) {
+        FitWorld expected=FitWorld::Loading;
+        if(g_fitWorld.compare_exchange_strong(expected,FitWorld::Ready)) {
+            g_fitRoomCenter=fv.HeadPose().position;g_fitRoomSpace=fv.spaceGeneration;
+            BeginHandFit(frame.bodyOwner,fv);
+            LOG("controller calibration: native player ready skeleton=%p gfx=%p",frame.bodyOwner.skeleton,frame.bodyOwner.graphics);
+        }
+    }
+    if (g_handFitActive) {
+        const bool back=xr::Hand(1).btn2 || xr::Hand(0).menu || (GetAsyncKeyState(VK_ESCAPE)&0x8000);
+        if(!back) g_fitBackArmed=true;
+        else if(g_fitBackArmed) EndHandFit("back");
+    }
+    if (g_handFitActive && (!fitScene || !g_fitBody.Matches(frame.bodyOwner.skeleton,frame.bodyOwner.graphics)
+        || arms::EquippedWeapon().owner)) EndHandFit("player or control context changed");
+    if(const auto deadline=g_handFitDeadline.load()) {
+        if(GetTickCount64()>=deadline) {
+            g_handFitDeadline=0;
+            arms::SetFitHolster(false);
+            ShowToast("Calibrate on foot with both hands available");
+        } else if(fitScene && !controls::MenuControls() && !controls::LoadingControls()) {
+            if(arms::EquippedWeapon().owner) arms::SetFitHolster(true);
+            else {
+                g_handFitDeadline=0;
+                BeginHandFit(frame.bodyOwner,fv);
+                LOG("controller calibration: resumed on foot");
+            }
+        }
+    }
     bool visualHands=false;
     if(renderStereo && !poseReady) {
         frame=PrepareViewOnlyFrame(g_frame,renderCamera,fv);
@@ -5350,7 +5471,8 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
             reloadPropCount+=reload_round_draw::ReadRepairProps(reloadProps+reloadPropCount);
         }
         const bool wristVisible=wristPanel.width>0 || grenadePanel.width>0;
-        const bool needsGearDepth=reloadPropCount>0 || wristVisible;
+        const bool fitRoom=g_fitWorld.load()==FitWorld::Ready;
+        const bool needsGearDepth=reloadPropCount>0 || wristVisible || fitRoom;
         if(needsGearDepth && afw::Wanted())afw::Invalidate();
         bool afwOn = afw::Wanted() && g_eyeTex && g_eyeLinTex && !g_scopeFrame && !g_upscale && !needsGearDepth;
         bool afwSkip[2] = { false, false }; double afwTarget[2][16];
@@ -5469,6 +5591,12 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
                     if (findPipelineDepth && best && best != g_eyeDepthTex) { LOG("dlss: using the depth buffer the eye render binds most (%p) instead of %p", (void*)best, (void*)g_eyeDepthTex); best->AddRef(); if (g_eyeDepthTex) g_eyeDepthTex->Release(); g_eyeDepthTex = best; }
                     for (int i = 0; i < g_nEyeBinds; ++i) g_eyeBinds[i].t->Release();
                     g_nEyeBinds = 0;
+                }
+                if(fitRoom) {
+                    if(g_fitRoomSpace!=fv.spaceGeneration && fv.HasTrackedHead()) {
+                        g_fitRoomCenter=fv.HeadPose().position;g_fitRoomSpace=fv.spaceGeneration;
+                    }
+                    fit_room_walls::Draw(v,rtan[e],g_fitRoomCenter,frame.worldScale,F<float>(rc,cam::Far));
                 }
                 if(wristVisible) wrist_ammo::Draw(wristPanel,grenadePanel,&F<float>(rc,cam::ViewProj),pos,dir,F<float>(rc,cam::Far));
                 if(reloadPropCount)reload_round_draw::Draw(reloadProps,reloadPropCount,&F<float>(rc,cam::ViewProj),
@@ -6212,6 +6340,11 @@ static void Install() {
     InitNativeLoading();
     if(g_diagLog) fc2vr::audio_diag::Install(dunia);
     InstallFramePacing();
+    const auto quickSave=gameaddr::LocalAddress(g_base,0x10728a50);
+    const uint8_t quickSaveEntry[]={0x81,0xec,0xcc,0x00,0x00,0x00};
+    g_fitWorldAvailable=o_TimerUpdate && quickSave && PatchJmpN(quickSave,quickSaveEntry,sizeof quickSaveEntry,
+        (void*)&Hook_QuickSave,(void**)&o_QuickSave);
+    LOG("controller calibration: title scene available=%d",g_fitWorldAvailable);
     InstallGeometryClassify();
     InstallGeometryJobs();
     g_geometryJobsInstalled=g_geometryJobNative.classifier!=nullptr;
@@ -6327,7 +6460,8 @@ static void Install() {
         ac.questAlignment.weaponPalm = IniF("QuestWeaponPalmAnchor", 1)!=0;
         ac.questAlignment.macheteRollOffset = IniF("QuestMacheteRollOffset", 30);
         g_handAlignment=ac.questAlignment;g_runtimePalmAnchor=IniF("QuestRuntimePalmAnchor",1)!=0;
-        xr::SetRuntimePalmPose(g_runtimePalmAnchor);
+        // Negotiate once so enabling palm alignment in the notebook works live.
+        xr::SetRuntimePalmPose(true);
         ac.walkingLegs = (int)IniF("WalkingLegs", 1);
         ac.bodyFollowHead = (int)IniF("BodyFollowHead", 1);
         LOG("panel-trace-7: VehicleHandsFollowSeat=%d FreeHandPalmAnchor=%d BodyFollowHead=%d WorldPanels=%d SceneViewMatchNative=%d RoomScale=%d",ac.vehicleHandsFollowSeat,ac.freeHandPalmAnchor,int(ac.bodyFollowHead),g_cfg.worldPanels,g_cfg.sceneViewMatchNative,int(ac.roomScale));
@@ -6350,9 +6484,10 @@ static void Install() {
         ac.manualVehicleRepair = IniF("ManualVehicleRepair", 1) == 1;
         if (cc.enable) { arms::Install(g_base, ac, &PatchJmpN); arms::SetUseCallback(&controls::PulseUse); }
     }
+    g_otherControllerPalms=IniF("ControllerPalmAlignment",1)!=0;
     InstallNotebookSettings();
     LOG("notebook: native settings hook %d",notebook::Install(g_base,&PatchJmpN,{&ReadNotebookSettings,&ApplyNotebookSettings,&NotebookSettingAvailable,
-        &arms::ReadNotebookAlignment,&arms::SaveNotebookAlignment,&QueueNotebookAlignment,&PlaySetupVersion,&SavePlaySetup}));
+        &arms::ReadNotebookAlignment,&arms::SaveNotebookAlignment,&QueueNotebookAlignment,&PlaySetupVersion,&SavePlaySetup,&QueueHandFit,&TakeFitNotice,&controls::LoadingControls}));
     InstallDevConsole();
     InstallGameFixes();
     static const uint8_t rsPrologue[8] = { 0x51, 0x56, 0x8B, 0xF1, 0x83, 0x7E, 0x40, 0x00 };  // push ecx; push esi; mov esi,ecx; cmp [esi+40],0

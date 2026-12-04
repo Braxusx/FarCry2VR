@@ -2,12 +2,15 @@
 
 A native stereo OpenXR mod for **Far Cry 2**, developed by **Braxus** and **[thefreemike](https://github.com/thefreemike31)**.
 
-**[Download Far Cry 2 VR 1.1.4 for Steam and GOG](https://github.com/Braxusx/FarCry2VR/releases/download/v1.1.4/FarCry2VR-Launcher_1.1.4.exe)** | [Patch notes and fixes since 1.1](docs/RELEASE_NOTES_1.1.4.md)
+**[Download Far Cry 2 VR 1.1.5 for Steam and GOG](https://github.com/Braxusx/FarCry2VR/releases/download/v1.1.5/FarCry2VR-Launcher_1.1.5.exe)** | [What’s new in 1.1.5](docs/RELEASE_NOTES_1.1.5.md)
 
 The game renders each eye itself through its own engine, with the headset's per-eye projection, so the image has correct depth and scale. It is not a 3D re-projection. Output goes through **OpenXR**. Development and testing used a Meta Quest 3 through Virtual Desktop (VDXR), but any OpenXR runtime should work.
 
-**Version 1.1.4** brings the game's aimed accuracy to a two-handed VR grip, fixes interrupted phone calls and the bent phone wrist, and improves compatibility with existing game installs and OpenXR tools. If your launcher is 1.1.3 or newer, close the game and click **Update to 1.1.4**.
+**Already installed?** Close Far Cry 2, open your usual launcher and click **Update to 1.1.5**. The button is available in launcher 1.1.3 and newer. For a first install or an older launcher, use the download above.
 
+**Valve Index controllers** are detected automatically when SteamVR reports the Index profile. Native bindings and palm placement work out of the box.
+
+**Fit your controllers in VR.** Open **Options > VR Settings > Hands and interaction > Calibrate controllers**. From the main menu, the fitting room loads your campaign character. From the pause menu on foot, the game resumes and frees your hands. Hold **grip + trigger** to pin a hand, move the holographic controller until it sits comfortably in the palm, then release either input to save. Repeat for the other hand. Release both hands, then hold **both grips alone for one second** to finish.
 
 On first launch, including an upgrade from 1.0.4, choose **Immersive** for hands-on controls or **Classic** for button controls. Each opens a preview. Mix choices for weapons, reloads, jams, doors, driving, climbing and comfort before selecting **Save and finish**. Press **B** on the opening page to keep your current settings. Reopen setup under **Options > VR Settings > Play style setup**.
 
@@ -23,7 +26,7 @@ To play without weapon jams, open **Cheats** in the desktop launcher, enable **N
 - **Head tracking** with recentering. Use the system recenter on Meta headsets, or hold both upper face buttons for two seconds on other controllers. F8 also recenters.
 - **Room-scale walking (optional):** walking around your room moves you in the game; walls stop you, and leaning stays leaning.
 - **Head-based movement (optional):** the left stick walks you where you look instead of where your body faces.
-- **Motion controls:** the Quest controllers drive the game's own gamepad input, so every menu, vehicle and button prompt works.
+- **Motion controls:** tracked VR controllers drive the game's own gamepad input, so every menu, vehicle and button prompt works.
   - **Weapons in your hands:** each weapon has its own grip pose. Supporting it with your other hand uses its in-game aimed spread while standing or crouching. Raise it to your eye to use the sights or scope.
   - **Body holsters.** Separate shoulders and hips, adjustable reach and hip depth, and chest-mounted gear for your selected throwable and ammo.
   - **Physical machete swings.** The blade follows the controller grip.
@@ -93,7 +96,7 @@ For a support report, enable **Startup settings > Record diagnostic logs**, appl
 
 Fresh installs use the immersive controls. Draw with the right grip at a shoulder or hip and release to stow. For a weapon that stays in hand, choose **VR Settings > Weapons > Weapon grip > Sticky**. For button cycling from empty hands, combine **Sticky** with **Holster layout > Classic cycling**. The first holster field note explains the active controls and where to change them. Room-scale walking, head-directed movement, arm-swing sprint, grip interaction, motion steering and supported manual rifle reloads are enabled by default.
 
-Install and Repair build the hand poses, reload props, repair ratchet and reload sounds from your installed game files. If a modified archive lacks a source asset, the launcher installs the available features and lists what it skipped. **Reinstall** retries them. The launcher supplies 51 calibrated grip, axis, offset and map entries plus five sights. Upgrades add missing entries and preserve your own adjustments.
+Install and Repair build hand poses, reload props, repair ratchet and reload sounds from your installed game files. If a modified archive lacks a source asset, the launcher installs the available features and lists what it skipped. **Reinstall** retries them. The launcher supplies 51 calibrated grip, axis, offset and map entries plus five sights. Upgrades add missing entries and preserve your own adjustments.
 
 If you own both editions, select and install to each game folder. Open **Options > VR Settings** in the game to adjust movement, hands, HUD, buttons and vehicles. Resolution and DLSS quality are in the desktop launcher. Turn on **Desktop mirror** there to show the headset view in the game window for recording. If your store client or another mod expects the original executable name, enable **Launch the original FarCry2.exe**.
 

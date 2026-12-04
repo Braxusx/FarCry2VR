@@ -51,8 +51,10 @@ struct QuestPreset {
     bool automatic=true, freePalm=true, weaponPalm=true;
     float macheteRollOffset=30;
 };
-inline Alignment Resolve(const Alignment& base, const QuestPreset& quest, bool questTouch) {
-    if (!quest.automatic || !questTouch) return base;
+inline Alignment Resolve(const Alignment& base, const QuestPreset& quest, bool questTouch,
+                         bool otherControllerPalms=false) {
+    if (!questTouch) return otherControllerPalms ? Alignment{true,true,base.macheteRoll} : base;
+    if (!quest.automatic) return base;
     return {quest.freePalm,quest.weaponPalm,base.macheteRoll+quest.macheteRollOffset};
 }
 } // namespace fc2vr::controllers

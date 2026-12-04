@@ -3,6 +3,8 @@
 // Interior sites and folded functions verified against BOTH pinned images. No runtime scanning.
 static constexpr uint32_t kLocalMap[][2] = {
     {0x00003300,0x000032e0}, // VC8 string constructor from const char*
+    {0x00040620,0x00657290}, // native calibration scene
+    {0x00041870,0x00041820}, // native calibration scene
     {0x0004fa10,0x0004fb70},
     {0x00050180,0x000502e0},
     {0x00050700,0x00050800},
@@ -11,6 +13,7 @@ static constexpr uint32_t kLocalMap[][2] = {
     {0x00066a20,0x000671f0},
     {0x00066a33,0x00067203},
     {0x00068d10,0x000695c0},
+    {0x0007ccc0,0x0007d5f0},
     {0x0007ce40,0x0007d770},
     {0x0007d8b0,0x0007e1b0},
     {0x0007d8c0,0x0007e1c0},
@@ -19,6 +22,7 @@ static constexpr uint32_t kLocalMap[][2] = {
     {0x0009c630,0x0009d3c0},
     {0x0009d640,0x0009e460},
     {0x000c15d0,0x000c23a0},
+    {0x000d4dd0,0x000d5d80}, // native calibration scene
     {0x000d70b0,0x000d80a0},
     {0x000d7910,0x000d88e0},
     {0x000da5f0,0x000db530},
@@ -26,6 +30,8 @@ static constexpr uint32_t kLocalMap[][2] = {
     {0x000db970,0x000dc8b0},
     {0x000e6160,0x000e7330},
     {0x000e621f,0x000e73ef},
+    {0x000f1010,0x000f20f0}, // native calibration scene
+    {0x000f2ad0,0x000f3bb0}, // native calibration scene
     {0x00107eb0,0x00108c10},
     {0x001083f0,0x00109150},
     {0x001086b0,0x00109410},
@@ -74,6 +80,7 @@ static constexpr uint32_t kLocalMap[][2] = {
     {0x001cf450,0x001d1bc0},
     {0x001cf570,0x001d1ce0},
     {0x002c786d,0x002c97ed},
+    {0x002e5bd0,0x00d5e0a0}, // native calibration scene
     {0x0031fb50,0x0032d910},
     {0x00365e40,0x00373f80},
     {0x0036606d,0x003741ad},
@@ -129,6 +136,7 @@ static constexpr uint32_t kLocalMap[][2] = {
     {0x0060f890,0x0061d480},
     {0x00611660,0x0061f200},
     {0x006159e0,0x006235a0},
+    {0x00653f70,0x00661c90}, // native calibration scene
     {0x00669070,0x00a21200},
     {0x006860d0,0x00693a00},
     {0x0068610f,0x00693a3f},
@@ -141,6 +149,10 @@ static constexpr uint32_t kLocalMap[][2] = {
     {0x006d3768,0x006e0ff8},
     {0x006dd310,0x006eaca0}, // CGadgetUsePhoneStrategy::Update
     {0x006e76d0,0x006f4d30},
+    {0x007063f0,0x007137c0}, // native calibration scene
+    {0x00706aa0,0x00713e90}, // native calibration scene
+    {0x00721860,0x0072ed00}, // native calibration scene
+    {0x00728a50,0x00735f20}, // single-player quicksave
     {0x00767980,0x008b9460},
     {0x007912a2,0x0079da82},
     {0x007ca9d0,0x007d7290},
@@ -170,6 +182,7 @@ static constexpr uint32_t kLocalMap[][2] = {
     {0x00ca1f70,0x00cdb1d0},
     {0x00ca2680,0x00cdb8e0},
     {0x00ca26a0,0x00cdb900},
+    {0x00ca2870,0x00cdbad0},
     {0x00ca2900,0x00cdbb60},
     {0x00ca2920,0x00cdbb80},
     {0x00ca29a0,0x00cdbc00},
@@ -221,6 +234,8 @@ static constexpr uint32_t kLocalMap[][2] = {
 };
 struct LocalGuard { uint32_t rva; unsigned size; const char* gog; const char* steam; const char* relocations; };
 static constexpr LocalGuard kLocalGuards[] = {
+    {0x00ca2870,9,"\x8b\x44\x24\x04\x85\xc0\x57\x8b\xf9","\x8b\x44\x24\x04\x85\xc0\x57\x8b\xf9",""},
+    {0x0007ccc0,8,"\x53\x55\x56\x8b\xf1\x8b\x4e\x18","\x53\x55\x56\x8b\xf1\x8b\x4e\x18",""},
     {0x00142c60,8,"\x51\x56\x8b\xf1\x8b\x4e\x20\x57","\x51\x56\x8b\xf1\x8b\x4e\x20\x57",""},
     {0x00545663,7,"\x80\xbb\xc5\x00\x00\x00\x00","\x80\xbb\xc5\x00\x00\x00\x00",""},
     {0x00545871,14,"\xe8\xaa\xf9\xff\xff\x0f\x28\x46\x40\x0f\x29\x44\x24\x60","\xe8\xaa\xf9\xff\xff\x0f\x28\x46\x40\x0f\x29\x44\x24\x60",""},
