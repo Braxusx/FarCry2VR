@@ -166,9 +166,13 @@ bool GpuHandover();
 bool GpuHandoverAvailable();
 bool HandoverStats(double& avgMs, double& maxMs, int& frames, bool& gpu);   // since the last call (render thread)
 void SetHoldLostPose(bool on);   // HoldLostTracking: keep the last pose of a controller that loses tracking   // 0..1 per hand, applied every frame
-void SetRuntimePalmPose(bool enabled); // optional runtime calibration; configure before Init
+void SetRuntimePalmPose(bool enabled);
+void CoverFitRoom(bool enabled);
+bool FitRoomPresentationStalled();
+void FitRoomEyeReady(XrTime displayTime,int eye); // optional runtime calibration; configure before Init
 // These are render-thread interfaces. The outline always uses the raw grip.
 uint64_t ControllerFitIdentity(int side);
+bool IsIndexController(int side);
 int SuggestedControllerModel(int side);
 const char* ControllerModelLabel(int model);
 void SetControllerOutline(int side,int model);

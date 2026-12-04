@@ -24,7 +24,7 @@ struct ID3D11DeviceContext;
 struct ID3D11Texture2D;
 
 namespace dlssfc2 {
-float LinearDepthScale(float farPlane); // native linear depth units, also used by held-item presentation
+float LinearDepthScale(float farPlane,bool requireKnown=false); // native linear depth units, also used by held-item presentation
 struct Config {
     int enable = 0;          // Dlss
     int preset = 11;         // DlssPreset: NVSDK_NGX_DLSS_Hint_Render_Preset (10 J, 11 K, 12 L, 13 M; 16 = NVIDIA's pick per mode)

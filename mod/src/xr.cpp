@@ -92,6 +92,23 @@ static bool g_retOn = false; static XrPosef g_retPose{}; static float g_retWidth
 static Chain g_dot; static ID3D11Texture2D* g_dotTex = nullptr;
 static bool g_dotOn = false; static XrPosef g_dotPose{}; static float g_dotSize = 0.06f;
 static Chain g_menu; static ID3D11Texture2D* g_menuTex = nullptr; static bool g_menuOn = false, g_menuDirty = false, g_menuReleased = false; static XrPosef g_menuPose{}; static float g_menuWidth = 0.6f;
+// A native scene may advance for many frames before both eyes contain the room.
+static Chain g_fitLoading;
+static std::atomic<bool> g_coverFitRoom{false};
+static std::atomic<ULONGLONG> g_fitLastShown{0};
+static XrTime g_fitEyeTime=0;
+static unsigned g_fitEyeMask=0;
+static bool g_fitCardUploaded=false;
+static bool FillFitLoadingQuad(XrCompositionLayerQuad& quad);
+void CoverFitRoom(bool enabled) {
+    g_fitLastShown.store(GetTickCount64());
+    g_coverFitRoom.store(enabled);
+}
+bool FitRoomPresentationStalled() {return GetTickCount64()-g_fitLastShown.load()>10000;}
+void FitRoomEyeReady(XrTime displayTime,int eye) {
+    if(displayTime!=g_fitEyeTime){g_fitEyeTime=displayTime;g_fitEyeMask=0;}
+    g_fitEyeMask|=1u<<eye;
+}
 static uint32_t g_menuPx[MenuW * MenuH];
 static uint64_t g_menuPixelsRevision=1;
 uint64_t MenuPixelsRevision() {return g_menuPixelsRevision;}
@@ -235,6 +252,28 @@ static XrResult XRAPI_CALL W_xrWaitFrame(XrSession s, const XrFrameWaitInfo* wi,
     return r;
 }
 static XrResult XRAPI_CALL W_xrEndFrame(XrSession s, const XrFrameEndInfo* ei) {
+    XrFrameEndInfo guarded{};
+    XrCompositionLayerQuad loading{XR_TYPE_COMPOSITION_LAYER_QUAD};
+    const XrCompositionLayerBaseHeader* cover=reinterpret_cast<const XrCompositionLayerBaseHeader*>(&loading);
+    static int lastMode=-1;
+    int mode=0;
+    if(ei && g_coverFitRoom.load()) {
+        bool projection=false;
+        for(uint32_t i=0;i<ei->layerCount;++i)
+            projection|=ei->layers[i]->type==XR_TYPE_COMPOSITION_LAYER_PROJECTION;
+        if(projection && g_fitEyeTime==ei->displayTime && g_fitEyeMask==3) {
+            mode=2;g_fitLastShown.store(GetTickCount64());
+        } else {
+            mode=1;guarded=*ei;
+            guarded.layerCount=ei->layerCount && FillFitLoadingQuad(loading) ? 1u : 0u;
+            guarded.layers=guarded.layerCount?&cover:nullptr;
+            ei=&guarded;
+        }
+    }
+    if(mode!=lastMode) {
+        if(mode || lastMode>0)LOG("controller calibration: XR presentation %s",mode==1?"loading cover":mode==2?"complete room stereo":"normal");
+        lastMode=mode;
+    }
     if (!g_diagLog) return o_xrEndFrame(s, ei);
     diag::GpuFrameEnd();
     const double t0=QpcMs();
@@ -507,13 +546,15 @@ static uint64_t g_fitIdentity[2]{};
 static int g_detectedModel[2]={-1,-1},g_outlineModel[2]={-2,-2};
 static bool g_captureFit=false;
 uint64_t ControllerFitIdentity(int side) {return g_fitIdentity[side];}
+// The detected profile belongs to the device; cycling the hologram is visual only.
+bool IsIndexController(int side) { return g_detectedModel[side]==4; }
 int SuggestedControllerModel(int side) {return g_detectedModel[side];}
 const char* ControllerModelLabel(int model) {
     return model>=0 && model<8 ? fc2vr::reference::models[model].label : "GRIP AXES";
 }
 void SetControllerOutline(int side,int model) {g_outlineModel[side]=model;}
 static int IdentifyModel(const char* profile) {
-    if (strstr(profile,"/valve/index_")) return 4;
+    if (!strcmp(profile,"/interaction_profiles/valve/index_controller")) return 4;
     if (strstr(profile,"/htc/vive_controller")) return 5;
     if (strstr(profile,"/microsoft/motion_")) return 6;
     if (strstr(profile,"pico4") || strstr(g_fitSystem,"PICO 4") || strstr(g_fitSystem,"Pico 4")) return 7;
@@ -964,6 +1005,7 @@ static void Teardown() {
     g_hud = Chain{}; g_ret = Chain{}; g_dot = Chain{}; SafeRelease(g_dotTex); g_menu = Chain{}; SafeRelease(g_menuTex); g_ammo = Chain{}; SafeRelease(g_ammoTex); g_clk = Chain{}; SafeRelease(g_clkTex); g_hp = Chain{}; SafeRelease(g_hpTex); g_vig = Chain{}; SafeRelease(g_vigTex); SafeRelease(g_vigPlainTex); SafeRelease(g_vigMonoTex[0]); SafeRelease(g_vigMonoTex[1]);
     g_menuFooterRows=0;g_menuFooterRevision=0;g_menuOn=false;g_menuReleased=false;g_menuDirty=true;
     ++g_menuPixelsRevision;
+    g_fitLoading=Chain{};g_fitCardUploaded=false;g_fitEyeTime=0;g_fitEyeMask=0;
     g_eye[0] = Chain{}; g_eye[1] = Chain{}; g_screen = Chain{};
     if (g_inst && p_xrDestroyInstance) p_xrDestroyInstance(g_inst);   // also destroys session/space/swapchains
     g_inst = XR_NULL_HANDLE; g_sess = XR_NULL_HANDLE; g_local = XR_NULL_HANDLE; g_view = XR_NULL_HANDLE; g_sys = XR_NULL_SYSTEM_ID;
@@ -1352,6 +1394,45 @@ template<class Draw> static bool WriteChainImage(Chain& chain, Draw draw) {
         return index < chain.images.size() && chain.images[index].texture && draw(chain.images[index].texture);
     }, Check);
 }
+// Only allocate this view-locked card when entering calibration from the title.
+static bool FillFitLoadingQuad(XrCompositionLayerQuad& quad) {
+    if(!g_view || !g_ready || !g_ctx11)return false;
+    constexpr int width=384,height=64;
+    if(!g_fitLoading.sc) {
+        const auto format=ChooseFormat(DXGI_FORMAT_R8G8B8A8_UNORM);
+        if(!format || !CreateChain(g_fitLoading,width,height,format))return false;
+    }
+    if(!g_fitCardUploaded) {
+        BITMAPINFO info{};info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
+        info.bmiHeader.biWidth=width;info.bmiHeader.biHeight=-height;
+        info.bmiHeader.biPlanes=1;info.bmiHeader.biBitCount=32;info.bmiHeader.biCompression=BI_RGB;
+        HDC dc=CreateCompatibleDC(nullptr);
+        void* pixels=nullptr;
+        HBITMAP bitmap=dc?CreateDIBSection(dc,&info,DIB_RGB_COLORS,&pixels,nullptr,0):nullptr;
+        if(!bitmap || !pixels){if(bitmap)DeleteObject(bitmap);if(dc)DeleteDC(dc);return false;}
+        const auto old=SelectObject(dc,bitmap);
+        auto* rgba=static_cast<uint32_t*>(pixels);
+        std::fill(rgba,rgba+width*height,0xff202020u);
+        RECT rect{0,0,width,height};
+        auto font=CreateFontW(-27,0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,
+            CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,DEFAULT_PITCH,L"Segoe UI");
+        auto oldFont=SelectObject(dc,font?static_cast<HGDIOBJ>(font):GetStockObject(DEFAULT_GUI_FONT));
+        SetBkMode(dc,TRANSPARENT);SetTextColor(dc,RGB(230,230,230));
+        DrawTextW(dc,L"Controller calibration", -1,&rect,DT_CENTER|DT_VCENTER|DT_SINGLELINE);
+        GdiFlush();
+        for(int i=0;i<width*height;++i)rgba[i]|=0xff000000u;
+        g_fitCardUploaded=WriteChainImage(g_fitLoading,[&](ID3D11Texture2D* dest) {
+            g_ctx11->UpdateSubresource(dest,0,nullptr,pixels,width*4,0);
+            return true;
+        });
+        SelectObject(dc,oldFont);SelectObject(dc,old);if(font)DeleteObject(font);DeleteObject(bitmap);DeleteDC(dc);
+    }
+    if(!g_fitCardUploaded)return false;
+    quad.space=g_view;quad.eyeVisibility=XR_EYE_VISIBILITY_BOTH;
+    quad.subImage.swapchain=g_fitLoading.sc;quad.subImage.imageRect.extent={width,height};
+    quad.pose.orientation.w=1;quad.pose.position.z=-1.3f;quad.size={.68f,.68f*height/width};
+    return true;
+}
 static bool BlitStatic(Chain& c, ID3D11Texture2D* src, int arcEye = -1, const XrRect2Di* arcRect = nullptr) {
     return WriteChainImage(c, [&](ID3D11Texture2D* dest) {
         g_ctx11->CopyResource(dest, src);
@@ -1530,16 +1611,25 @@ static void DrawEyeFeedback(ID3D11Texture2D* tex, int e, const XrRect2Di& rect,b
         if (model < -1 || !hand.gripEvidence.Tracked()) continue;
         auto pose=hand.grip;
         float scale=1.f;
-        if (model==0 && (SteamVrRuntime() || !strcmp(g_fitRuntime,"VirtualDesktopXR"))) {
+        XrPosef mount{{0,0,0,1},{0,0,0}};
+        if (model==4) {
+            // WebXR outlines registered against Valve's retail left/right
+            // button, trigger and touchpad meshes in OpenXR grip space.
+            static const XrPosef indexMount[2]={
+                {{-.01557955f,.01683408f,-.00708479f,.99971181f},{-.00098727f,-.00172873f,-.02874658f}},
+                {{-.01545177f,-.01683303f,.00708706f,.99971379f},{.00112752f,-.00313611f,-.03231958f}}};
+            mount=indexMount[side];
+        } else if (model==0 && (SteamVrRuntime() || !strcmp(g_fitRuntime,"VirtualDesktopXR"))) {
             // Measured PC OpenXR Touch Plus grip mount, converted from LH centimetres.
-            const XrPosef mount[2]={
+            static const XrPosef touchMount[2]={
                 {{-.156717715f,-.000538771f,-.015167977f,.987526810f},{-.003049409f,-.010952857f,-.026290432f}},
                 {{-.158246104f,-.001219562f,.014932092f,.987286035f},{.002928231f,-.010796468f,-.026351068f}}};
-            const auto offset=QRotX(pose.orientation,mount[side].position);
-            pose.position={pose.position.x+offset.x,pose.position.y+offset.y,pose.position.z+offset.z};
-            pose.orientation=fc2vr::controllers::Compose(pose.orientation,mount[side].orientation);
+            mount=touchMount[side];
             scale=1.075f;
         }
+        const auto offset=QRotX(pose.orientation,mount.position);
+        pose.position={pose.position.x+offset.x,pose.position.y+offset.y,pose.position.z+offset.z};
+        pose.orientation=fc2vr::controllers::Compose(pose.orientation,mount.orientation);
         const auto center=toView(pose.position);
         const auto rotation=fc2vr::controllers::Compose(qi,pose.orientation);
         const auto eye=QRotX(fc2vr::controllers::Conjugate(rotation),{-center.x,-center.y,-center.z});

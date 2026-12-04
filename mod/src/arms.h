@@ -397,6 +397,8 @@ uint8_t* GpsGfx();   // v234: the GPS graphic while the map is out (world matrix
 void SetFitRoomSpawn(bool requested);
 void SetFitHolster(bool requested);
 bool FitRoomSpawnReady();
+void FitFloorPlane(float* point,float* normal);
+bool FitBodyHasWorldDepth(uintptr_t graphics);
 bool GameTimeOfDay(int& hh, int& mm);   // v234: sight line + up, fixed to the held weapon (ref frame)
 float AimDistance();
 bool ProjectileReloadActive();     // within the 3.5 s after a projectile weapon shot (its reload)

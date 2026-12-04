@@ -36,6 +36,7 @@ bool Install(uintptr_t duniaBase, PatchFn patch, Callbacks callbacks);
 // native page must be attached to the menu input owner.
 bool MenuOwnsInput();
 bool FitPageVisible();
+bool TitlePageVisible();
 void StartFitWorld(bool returnToTitle);
 // A native two-choice campaign message currently owns the loading/title action map.
 bool MissionPromptOwnsInput();

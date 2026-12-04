@@ -4,6 +4,13 @@
 
 namespace fc2vr::controllers {
 using fc2vr::tracking::Vec3;
+// SteamVR retail Index render model: inverse(pose/grip) * handgrip.
+// The squeeze handle and OpenXR grip have identical axes. The separate
+// palm_ext mount is lateral and does not resolve the handle's lengthwise offset.
+inline Vec3 IndexHandleOffset(int side) {
+    return {side ? .005702850f : -.005702850f, .003761918f, -.056921223f};
+}
+
 // XR_EXT_palm_pose defines a static grip-to-palm transform for rigid controllers.
 // Retain only this calibration through temporary tracking loss, never a pose or
 // an input-authority lease. The adapter resets it on profile/context changes.

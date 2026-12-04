@@ -357,8 +357,9 @@ static bool InstallCameraKickTrace(PatchFn patch) {
 typedef void (__fastcall *NearViewport_t)(void*, void*, uint32_t, uint32_t);
 static NearViewport_t g_nearViewport = nullptr;
 static uintptr_t g_worldBodyVtable = 0;
+static std::atomic<ULONGLONG> g_fitRoomSpawn{0};
 static bool InitWorldBodyOcclusion() {
-    if (!g_c.worldBodyOcclusion || !gameaddr::Verified()) return false;
+    if (!gameaddr::Verified()) return false;
     auto va=[](uintptr_t address) { return gameaddr::LocalAddress(g_base,uint32_t(address)); };
     static const uint8_t setter[]={0x80,0x7c,0x24,0x08,0x00,0x56,0x8b,0xf1,0x74,0x1e,
         0x8b,0x8e,0x30,0x01,0,0,0x8b,0x44,0x24,0x08,0x09,0x86,0x2c,0x01};
@@ -371,21 +372,26 @@ static bool InitWorldBodyOcclusion() {
         || memcmp((void*)va(0x1050D2F1),"\xc2\x08\x00",3)) return false;
     g_worldBodyVtable=vt; g_nearViewport=(NearViewport_t)va(0x1050D290); return true;
 }
-static void WorldBodyOcclusion(uint8_t* gfx,uint8_t* skel,const char* part) {
+static std::atomic<uintptr_t> g_worldDepthBody{0};
+bool FitBodyHasWorldDepth(uintptr_t graphics) {
+    return graphics && g_worldDepthBody.load()==graphics;
+}
+static bool WorldBodyOcclusion(uint8_t* gfx,uint8_t* skel,const char* part) {
     // Called only from the local player's camera/equipment update, never a draw
     // hook or the skeleton worker. Other characters and world models are untouched.
-    if (!g_nearViewport || !gfx || !skel || IsBadReadPtr(gfx,0x134)) return;
+    if ((!g_c.worldBodyOcclusion && !g_fitRoomSpawn.load()) || !g_nearViewport || !gfx || !skel || IsBadReadPtr(gfx,0x134)) return false;
     if (*(uintptr_t*)gfx!=g_worldBodyVtable || skel!=gfx+0xE0) {
         static unsigned skipped=0;
         if (skipped++<4) LOG("world body: unsupported %s gfx=%p vtable=%p skel=%p",part,gfx,*(void**)gfx,skel);
-        return;
+        return false;
     }
     const uint32_t mask=*(uint32_t*)(gfx+0x12C);
-    if (!mask) return;
+    if (!mask) return true;
     g_nearViewport(gfx,nullptr,mask,0);
     static unsigned changed=0;
     if (changed++<12) LOG("world body: %s gfx=%p near mask %08x -> %08x flags=%08x",part,gfx,mask,
         *(uint32_t*)(gfx+0x12C),*(uint32_t*)(gfx+0x130));
+    return *(uint32_t*)(gfx+0x12C)==0;
 }
 #include "arms_gadget_depth.inl"
 #include "arms_owner.inl"
@@ -421,7 +427,7 @@ static void __fastcall Hook_CamUpdate(void* self, void* edx, uint32_t a1, uint32
     void** vt = *(void***)gfx;
     uint8_t* skel = (uint8_t*)((GetSkel_t)vt[0x78 / 4])(gfx, nullptr);
     if (!skel) return;
-    WorldBodyOcclusion(gfx,skel,"body");
+    g_worldDepthBody.store(WorldBodyOcclusion(gfx,skel,"body") ? uintptr_t(gfx) : 0);
     for (int i = 0; i < 21; ++i) g_slot[i] = *(int*)(helper + 0x10 + i * 4);
     InterlockedIncrement(&g_pd.camUpd);
     if(interactionReady)HandInteract((uint8_t*)pawn, pd);
@@ -3924,7 +3930,11 @@ static void BodyYawTick(uint8_t* pawn,uint8_t* pd) {
 static void CharSetPos(uint8_t* c, const float* p) { typedef void (__fastcall *F)(void*, void*, const float*); alignas(16) float t[4] = { p[0], p[1], p[2], 0 }; ((F)(*(void***)c)[0x80 / 4])(c, nullptr, t); }
 // The stock empty template's Single spawn is underwater. Seat the native character
 // on its streamed terrain before allowing the player to fit either hand.
-static std::atomic<ULONGLONG> g_fitRoomSpawn{0};
+// Captured by the simulation thread before publishing the placed character.
+static float g_fitFloor[3]{},g_fitNormal[3]{};
+void FitFloorPlane(float* point,float* normal) {
+    Lock();memcpy(point,g_fitFloor,sizeof g_fitFloor);memcpy(normal,g_fitNormal,sizeof g_fitNormal);Unlock();
+}
 void SetFitRoomSpawn(bool requested) { g_fitRoomSpawn.store(requested ? 1 : 0); }
 bool FitRoomSpawnReady() {
     const auto placed=g_fitRoomSpawn.load();
@@ -3934,8 +3944,10 @@ static void PlaceFitRoomPlayer(uint8_t* entity) {
     if(g_fitRoomSpawn.load()!=1 || !entity || controls::LoadingControls())return;
     auto* character=PlayerCharComp(entity);
     const float origin[3]={256,256,100},down[3]={0,0,-1};
-    float floor[3]{};
-    if(!character || !GroundRayEx(origin,down,120,floor,nullptr,nullptr,0x5bf,entity))return;
+    float floor[3]{},normal[3]{};
+    if(!character || !GroundRayEx(origin,down,120,floor,normal,nullptr,0x5bf,entity))return;
+    if(!std::isfinite(normal[2]) || normal[2]<.5f)return;
+    Lock();memcpy(g_fitFloor,floor,sizeof floor);memcpy(g_fitNormal,normal,sizeof normal);Unlock();
     floor[2]+=.025f;
     CharSetPos(character,floor);
     CharSetVel(character,0,0,0);

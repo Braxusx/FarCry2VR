@@ -738,6 +738,7 @@ static void TickFitWorld() {
     case FitWorld::Requested:
         if(!notebook::FitPageVisible()){g_fitWorld=FitWorld::Idle;return;}
         since=GetTickCount64();
+        xr::CoverFitRoom(true);
         arms::SetFitRoomSpawn(true);
         g_fitWorld=FitWorld::Loading;
         notebook::StartFitWorld(false);
@@ -748,13 +749,22 @@ static void TickFitWorld() {
             g_fitWorld=FitWorld::LeaveRequested;
         }
         break;
+    case FitWorld::Ready:
+        if(xr::FitRoomPresentationStalled()) {
+            g_fitNotice=L"Room rendering unavailable - load a save to calibrate";
+            g_fitWorld=FitWorld::LeaveRequested;
+        }
+        break;
     case FitWorld::LeaveRequested:
         arms::SetFitRoomSpawn(false);
         g_fitWorld=FitWorld::Leaving;
         notebook::StartFitWorld(true);
         break;
     case FitWorld::Leaving:
-        if(controls::LoadingControls() && notebook::MenuOwnsInput())g_fitWorld=FitWorld::Idle;
+        if(notebook::TitlePageVisible()) {
+            xr::CoverFitRoom(false);
+            g_fitWorld=FitWorld::Idle;
+        }
         break;
     default:break;
     }
@@ -4359,17 +4369,30 @@ static xr::HandState SmoothHand(int side, XrTime t,bool palmAnchor,const xr::Inp
     // static calibration to the filtered hand contact point, in metres, before
     // reference/world scaling. Saved weapon rotations and aim axes are intact.
     fc2vr::tracking::Vec3 palm{};
-    h.usingRuntimePalm=!g_controllerFit[side].adjusted && palmAnchor && h.palmOffsetValid && h.gripValid
+    const bool indexHandle=g_otherControllerPalms && !h.questTouch && xr::IsIndexController(side)
+        && !g_controllerFit[side].adjusted && h.gripValid && h.aimValid;
+    h.usingRuntimePalm=!indexHandle && !g_controllerFit[side].adjusted && palmAnchor && h.palmOffsetValid && h.gripValid
         && fc2vr::controllers::PalmPosition(h.grip,h.palmOffset,palm);
-    if(h.usingRuntimePalm) h.grip.position={palm.x,palm.y,palm.z};
-    if (h.gripValid && h.aimValid) g_controllerFit[side].Apply(h.grip,h.aim,fitUse);
+    if (indexHandle) {
+        const auto offset=fc2vr::controllers::IndexHandleOffset(side);
+        ControllerFit contact;
+        contact.adjusted=true;
+        contact.offset={offset.x,offset.y,offset.z};
+        contact.Apply(h.grip,h.aim,fitUse);
+    } else if (h.usingRuntimePalm) h.grip.position={palm.x,palm.y,palm.z};
+    else if (h.gripValid && h.aimValid) g_controllerFit[side].Apply(h.grip,h.aim,fitUse);
     if (g_handFitActive) UpdateHandFit(side,stamp,h,rawGrip,rawAim,trackedHead!=nullptr);
     static int lastAnchor[2]={-1,-1};static uint64_t anchorGeneration[2]{};
-    if(h.gripValid && (lastAnchor[side]!=(int)h.usingRuntimePalm || anchorGeneration[side]!=current)) {
-        lastAnchor[side]=(int)h.usingRuntimePalm;anchorGeneration[side]=current;
+    const int source=g_controllerFit[side].adjusted?3:indexHandle?2:int(h.usingRuntimePalm);
+    if(h.gripValid && (lastAnchor[side]!=source || anchorGeneration[side]!=current)) {
+        lastAnchor[side]=source;anchorGeneration[side]=current;
+        const char* sources[]={"grip","runtime palm","Valve Index handgrip","saved fit"};
+        const auto saved=g_controllerFit[side].offset;
+        const V3 offset=source==3 ? V3{saved.x,saved.y,saved.z} : source==2
+            ? fc2vr::controllers::IndexHandleOffset(side) : source==1 ? h.palmOffset : V3{};
         LOG("alignment-16: %s contact anchor=%s requested=%d quest=%d runtimeOffset=%d offset %.1f %.1f %.1f mm",
-            side?"right":"left",h.usingRuntimePalm?"runtime palm":"grip",palmAnchor,h.questTouch,h.palmOffsetValid,
-            h.palmOffset.x*1000,h.palmOffset.y*1000,h.palmOffset.z*1000);
+            side?"right":"left",sources[source],palmAnchor,h.questTouch,h.palmOffsetValid,
+            offset.x*1000,offset.y*1000,offset.z*1000);
     }
     return h;
 }
@@ -5188,8 +5211,22 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
         FitWorld expected=FitWorld::Loading;
         if(g_fitWorld.compare_exchange_strong(expected,FitWorld::Ready)) {
             g_fitRoomCenter=fv.HeadPose().position;g_fitRoomSpace=fv.spaceGeneration;
+            xr::CoverFitRoom(true);
             BeginHandFit(frame.bodyOwner,fv);
             LOG("controller calibration: native player ready skeleton=%p gfx=%p",frame.bodyOwner.skeleton,frame.bodyOwner.graphics);
+        }
+    }
+    if (g_fitWorld.load()==FitWorld::Ready && fv.HasTrackedHead()) {
+        const auto head=fv.HeadPose().position;
+        const V3 delta=ToV3(head)-ToV3(g_fitRoomCenter);
+        // Keep both eyes and an arm's reach inside the decorative room. LOCAL
+        // can settle to a different origin without a space-generation event.
+        if (g_fitRoomSpace!=fv.spaceGeneration || fabsf(delta.x)>1.0f || fabsf(delta.z)>1.0f
+            || delta.y>.65f || delta.y<-.95f) {
+            g_fitRoomCenter=head;
+            g_fitRoomSpace=fv.spaceGeneration;
+            g_fitCardPose=xr::HeadFacingHudPose(fv,.95f,.23f);
+            LOG("controller calibration: room recentered on tracked head");
         }
     }
     if (g_handFitActive) {
@@ -5592,12 +5629,9 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
                     for (int i = 0; i < g_nEyeBinds; ++i) g_eyeBinds[i].t->Release();
                     g_nEyeBinds = 0;
                 }
-                if(fitRoom) {
-                    if(g_fitRoomSpace!=fv.spaceGeneration && fv.HasTrackedHead()) {
-                        g_fitRoomCenter=fv.HeadPose().position;g_fitRoomSpace=fv.spaceGeneration;
-                    }
-                    fit_room_walls::Draw(v,rtan[e],g_fitRoomCenter,frame.worldScale,F<float>(rc,cam::Far));
-                }
+                if(fitRoom && arms::FitBodyHasWorldDepth(frame.bodyOwner.graphics)
+                    && fit_room_walls::Draw(v,rtan[e],g_fitRoomCenter,frame,F<float>(rc,cam::Far)))
+                    xr::FitRoomEyeReady(fv.displayTime,e);
                 if(wristVisible) wrist_ammo::Draw(wristPanel,grenadePanel,&F<float>(rc,cam::ViewProj),pos,dir,F<float>(rc,cam::Far));
                 if(reloadPropCount)reload_round_draw::Draw(reloadProps,reloadPropCount,&F<float>(rc,cam::ViewProj),
                     pos,dir,F<float>(rc,cam::Far),g_reloadSun,g_frame);

@@ -2,13 +2,13 @@
 
 A native stereo OpenXR mod for **Far Cry 2**, developed by **Braxus** and **[thefreemike](https://github.com/thefreemike31)**.
 
-**[Download Far Cry 2 VR 1.1.5 for Steam and GOG](https://github.com/Braxusx/FarCry2VR/releases/download/v1.1.5/FarCry2VR-Launcher_1.1.5.exe)** | [What’s new in 1.1.5](docs/RELEASE_NOTES_1.1.5.md)
+**[Download Far Cry 2 VR 1.1.5.1 for Steam and GOG](https://github.com/Braxusx/FarCry2VR/releases/download/v1.1.5.1/FarCry2VR-Launcher_1.1.5.1.exe)** | [What’s new in 1.1.5.1](docs/RELEASE_NOTES_1.1.5.1.md)
 
 The game renders each eye itself through its own engine, with the headset's per-eye projection, so the image has correct depth and scale. It is not a 3D re-projection. Output goes through **OpenXR**. Development and testing used a Meta Quest 3 through Virtual Desktop (VDXR), but any OpenXR runtime should work.
 
-**Already installed?** Close Far Cry 2, open your usual launcher and click **Update to 1.1.5**. The button is available in launcher 1.1.3 and newer. For a first install or an older launcher, use the download above.
+**Already installed?** Close Far Cry 2, open your usual launcher and click **Update to 1.1.5.1**. The button is available in launcher 1.1.3 and newer. For a first install or an older launcher, use the download above.
 
-**Valve Index controllers** are detected automatically when SteamVR reports the Index profile. Native bindings and palm placement work out of the box.
+**Valve Index controllers** are detected automatically when SteamVR reports the Index profile. The mod uses Valve's handle position for the default fit. A saved manual fit takes priority.
 
 **Fit your controllers in VR.** Open **Options > VR Settings > Hands and interaction > Calibrate controllers**. From the main menu, the fitting room loads your campaign character. From the pause menu on foot, the game resumes and frees your hands. Hold **grip + trigger** to pin a hand, move the holographic controller until it sits comfortably in the palm, then release either input to save. Repeat for the other hand. Release both hands, then hold **both grips alone for one second** to finish.
 

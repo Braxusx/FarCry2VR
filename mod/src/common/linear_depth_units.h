@@ -12,6 +12,8 @@ class LinearDepthUnits {
     unsigned attempts = 0;
     std::uint64_t nextProbe = 0;
 public:
+    bool Known() const { return units != Units::Unknown; }
+
     template<class Probe>
     float Scale(float farPlane, std::uint64_t now, Probe maximum) {
         if (units == Units::Unknown && attempts < 8 && now >= nextProbe) {

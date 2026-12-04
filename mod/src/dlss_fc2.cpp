@@ -204,8 +204,9 @@ bool DepthProbe(ID3D10Device* dev, ID3D10Texture2D* src, float* lo, float* hi, b
     const bool depth16 = tl == DXGI_FORMAT_R16_TYPELESS;
     const bool depth24 = tl == DXGI_FORMAT_R24G8_TYPELESS;
     const bool depthStencil64 = tl == DXGI_FORMAT_R32G8X24_TYPELESS;
-    if (!depth16 && !depth24 && !depthStencil64 && tl != DXGI_FORMAT_R32_TYPELESS && d.Format != DXGI_FORMAT_R32_FLOAT) return false;
-    const UINT stride = depth16 ? 2u : depthStencil64 ? 8u : 4u;
+    const bool halfFloat = d.Format == DXGI_FORMAT_R16_FLOAT;
+    if (!halfFloat && !depth16 && !depth24 && !depthStencil64 && tl != DXGI_FORMAT_R32_TYPELESS && d.Format != DXGI_FORMAT_R32_FLOAT) return false;
+    const UINT stride = (depth16 || halfFloat) ? 2u : depthStencil64 ? 8u : 4u;
     ID3D10Texture2D* st = nullptr;
     if (FAILED(dev->CreateTexture2D(&sd, nullptr, &st)) || !st) return false;
     dev->CopyResource(st, src);
@@ -217,9 +218,17 @@ bool DepthProbe(ID3D10Device* dev, ID3D10Texture2D* src, float* lo, float* hi, b
         const UINT st2 = full ? 4 : 1;
         for (UINT y = y0; y < y1; y += st2) for (UINT x = x0; x < x1; x += st2) {
             const uint8_t* p = (const uint8_t*)m.pData + (size_t)y * m.RowPitch + x * stride; float v;
-            if (depth16) { uint16_t bits; memcpy(&bits,p,sizeof bits); v=float(bits)/65535.f; }
+            if (halfFloat) {
+                uint16_t bits; memcpy(&bits,p,sizeof bits);
+                const int exponent=(bits>>10)&31;
+                if ((bits&0x8000) || exponent==31) continue;
+                const int fraction=bits&1023;
+                v=exponent ? ldexpf(float(1024+fraction),exponent-25) : ldexpf(float(fraction),-24);
+            }
+            else if (depth16) { uint16_t bits; memcpy(&bits,p,sizeof bits); v=float(bits)/65535.f; }
             else if (depth24) { uint32_t bits; memcpy(&bits,p,sizeof bits); v=float(bits & 0xffffff)/16777215.f; }
             else memcpy(&v, p, sizeof v);
+            if (!std::isfinite(v)) continue;
             *lo = fminf(*lo, v); *hi = fmaxf(*hi, v);
         }
         st->Unmap(0);
@@ -510,9 +519,9 @@ void SetLinearDepth(ID3D10Texture2D* t) {
     g_linDesc = {};
     if (g_lin) { g_lin->AddRef(); g_lin->GetDesc(&g_linDesc); }
 }
-float LinearDepthScale(float farPlane) {
-    if (!g_lin) return farPlane;
-    return g_linUnits.Scale(farPlane,GetTickCount64(),[] {
+float LinearDepthScale(float farPlane,bool requireKnown) {
+    if (!g_lin) return requireKnown ? 0.f : farPlane;
+    const float scale=g_linUnits.Scale(farPlane,GetTickCount64(),[] {
         float low=0,high=0;
         ID3D10Device* dev=nullptr; g_lin->GetDevice(&dev);
         if (!dev) return 0.f;
@@ -520,6 +529,7 @@ float LinearDepthScale(float farPlane) {
         dev->Release();
         return read ? high : 0.f;
     });
+    return requireKnown && !g_linUnits.Known() ? 0.f : scale;
 }
 void PrepareEye10(ID3D10Device* dev, int ei, ID3D10Texture2D* depth, ID3D10Texture2D* color, const double vpCur[16], const double* vpPrev,
                   float nearMaxDepth, float jitterX, float jitterY, float camNear, float camFar, const float tan4[4]) {

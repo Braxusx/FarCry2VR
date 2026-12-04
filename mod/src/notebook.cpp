@@ -986,6 +986,16 @@ bool FitPageVisible() {
         && Read(menu+0x40,&current,sizeof current) && current && current==g_fitPage.load();
 }
 
+bool TitlePageVisible() {
+    const uint32_t owner=VisibleMenuOwner();
+    uint32_t page=0,size=0;
+    constexpr char title[]="MAINMENU_PAGE";
+    char name[sizeof title]{};
+    return owner && Read(owner+0x40,&page,sizeof page) && page
+        && Read(page+0x3c,&size,sizeof size) && size==sizeof(title)-1
+        && Read(page+0x2c,name,sizeof name) && !memcmp(name,title,sizeof title);
+}
+
 bool MenuOwnsInput() {
     return VisibleMenuOwner() != 0;
 }
