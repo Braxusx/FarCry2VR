@@ -3945,6 +3945,7 @@ bool FitRoomSpawnReady() {
 static Handle* g_mountFloor=nullptr;
 static uintptr_t g_mountPawn=0;
 static ULONGLONG g_mountProbeAt=0;
+static uint64_t g_mountGeneration=0;
 static fc2vr::tracking::MountSupport g_mountSample;
 fc2vr::tracking::MountSupport MountedSupport() {
     if(!g_csInit)return {};
@@ -3954,32 +3955,42 @@ static void ClearMountSupport() {
     HandleRelease(g_mountFloor);g_mountFloor=nullptr;g_mountPawn=0;g_mountProbeAt=0;
     Lock();g_mountSample={};Unlock();
 }
-static void SampleMountSupport(uint8_t* pd,uint8_t* player) {
-    if(!player || !controls::MountedWeapon()) {
-        if(g_mountPawn && !controls::MenuControls())ClearMountSupport();
+static void SampleMountSupport(uint8_t* pawn,uint8_t* pd,uint8_t* player) {
+    const bool loading=controls::LoadingControls() || LoadingTransition();
+    if(!player || !controls::MountedWeapon() || loading) {
+        if(g_mountPawn && (loading || !controls::MenuControls()))ClearMountSupport();
         return;
     }
-    if(g_mountPawn!=uintptr_t(pd)) {ClearMountSupport();g_mountPawn=uintptr_t(pd);}
+    if(g_mountPawn!=uintptr_t(pd)) {ClearMountSupport();g_mountPawn=uintptr_t(pd);++g_mountGeneration;}
     const auto now=GetTickCount64();
     if(g_mountFloor && !g_mountFloor->ent){HandleRelease(g_mountFloor);g_mountFloor=nullptr;}
     if(!g_mountFloor && now>=g_mountProbeAt) {
         g_mountProbeAt=now+300;
-        float from[3]{},down[3]={0,0,-1},hit[3]{},normal[3]{};uint32_t key=0xffffffff;
-        EntPos(player,from);from[2]+=.35f;
-        if(GroundRayEx(from,down,1.8f,hit,normal,&key,0x5bf,player) && normal[2]>.45f && key!=0xffffffff)
-            g_mountFloor=HitEntity(key);
+        auto* vehicle=static_cast<Handle*>(controls::MountedVehicleHandle(pawn));
+        if(vehicle && vehicle->ent!=player) {
+            ++vehicle->ref;
+            g_mountFloor=vehicle;
+        } else {
+            float from[3]{},down[3]={0,0,-1},hit[3]{},normal[3]{};uint32_t key=0xffffffff;
+            EntPos(player,from);from[2]+=.35f;
+            if(GroundRayEx(from,down,1.8f,hit,normal,&key,0x5bf,player) && normal[2]>.45f && key!=0xffffffff)
+                g_mountFloor=HitEntity(key);
+        }
+        if(g_mountFloor) DLOG("mounted camera: candidate source=%s id=%08x%08x",
+            vehicle==g_mountFloor?"vehicle":"collision",g_mountFloor->idHi,g_mountFloor->idLo);
     }
     fc2vr::tracking::MountSupport sample{};
-    sample.pawn=uintptr_t(pd);
+    sample.pawn=uintptr_t(pd);sample.generation=g_mountGeneration;
     auto* base=g_mountFloor?g_mountFloor->ent:nullptr;
-    if(base && base!=player && !IsBadReadPtr(base+0x30,64) && !memcmp(base+8,&g_mountFloor->idLo,8)) {
+    if(base && base!=player && !IsBadReadPtr(base,0x70) && !memcmp(base+8,&g_mountFloor->idLo,8)) {
         const auto* m=reinterpret_cast<const float*>(base+0x30);
-        if(std::hypot(m[0],m[1])>.1f) {
+        if(std::isfinite(m[0]) && std::isfinite(m[1]) && std::hypot(m[0],m[1])>.1f
+            && std::isfinite(m[12]) && std::isfinite(m[13]) && std::isfinite(m[14])) {
             sample.position={m[12],m[13],m[14]};sample.yaw=atan2f(m[1],m[0]);
             sample.id=(uint64_t(g_mountFloor->idHi)<<32)|g_mountFloor->idLo;
         }
     }
-    if(!sample.id)sample.position=Read3(reinterpret_cast<const float*>(player+0x60));
+    if(g_mountFloor && !sample.id) {HandleRelease(g_mountFloor);g_mountFloor=nullptr;}
     Lock();g_mountSample=sample;Unlock();
 }
 static void PlaceFitRoomPlayer(uint8_t* entity) {
@@ -5222,7 +5233,7 @@ static void HandInteract(uint8_t* pawn, uint8_t* pd) {
     PumpFeedback();
     Handle* player = *(Handle**)(pawn + 8);
     uint8_t* playerEnt = player ? player->ent : nullptr;
-    SampleMountSupport(pd,playerEnt);
+    SampleMountSupport(pawn,pd,playerEnt);
     PlaceFitRoomPlayer(playerEnt);
     TickFitHolster(playerEnt);
     if(g_phoneStrategyType) ObservePhone(controls::LoadingControls() ? nullptr : EquippedGadgetStrategy(pd),playerEnt);

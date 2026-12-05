@@ -82,6 +82,7 @@ struct MountSupport {
     float yaw=0;
     uint64_t id=0;
     uintptr_t pawn=0;
+    uint64_t generation=0;
 };
 class MountedSeatView {
     MountSupport first{};
@@ -93,21 +94,36 @@ class MountedSeatView {
     }
 public:
     bool Update(GameBasis& view,const MountSupport& support,bool mounted,bool paused) {
+        const bool newMount=active && support.pawn && first.pawn &&
+            (support.pawn!=first.pawn || support.generation!=first.generation);
         if(!mounted) {
-            if(paused && active) {view=last;return true;}
+            if(paused && active && !newMount) {view=last;return true;}
             *this={};return false;
         }
-        if(!support.pawn || !std::isfinite(support.position.x) || !std::isfinite(support.position.y)
-            || !std::isfinite(support.position.z) || !std::isfinite(support.yaw))return false;
-        if(!active || first.pawn!=support.pawn || first.id!=support.id) {
-            entry=active && first.pawn==support.pawn ? last : view;
-            first=support;active=true;
+        MountSupport next=support;
+        if(!next.pawn || !std::isfinite(next.position.x) || !std::isfinite(next.position.y)
+            || !std::isfinite(next.position.z) || !std::isfinite(next.yaw)) next.id=0;
+        if(!next.pawn) {next.pawn=first.pawn;next.generation=first.generation;}
+        if(!active || newMount || first.id!=next.id) {
+            const auto& origin=active && !newMount ? last : view;
+            if(!std::isfinite(origin.P.x) || !std::isfinite(origin.P.y) || !std::isfinite(origin.P.z)
+                || !std::isfinite(origin.F.x) || !std::isfinite(origin.F.y)
+                || !std::isfinite(origin.R.x) || !std::isfinite(origin.R.y)) {
+                *this={};return false;
+            }
+            entry=origin;first=next;active=true;
+        } else if(!first.pawn && next.pawn) {
+            first.pawn=next.pawn;first.generation=next.generation;
         }
-        const float angle=support.yaw-first.yaw;
-        const Vec3 p=Add(support.position,Rotate(Subtract(entry.P,first.position),angle));
-        view.P.x=p.x;view.P.y=p.y;
-        if(support.id)view.P.z=p.z;
-        view.F=Rotate(entry.F,angle);view.R=Rotate(entry.R,angle);
+        // The operator circles the pivot as the gun traverses. Only a carrier
+        // with an independent transform can move this reference. Tracked head
+        // translation and rotation are applied separately to each eye.
+        view=entry;
+        if(next.id) {
+            const float angle=next.yaw-first.yaw;
+            view.P=Add(next.position,Rotate(Subtract(entry.P,first.position),angle));
+            view.F=Rotate(entry.F,angle);view.R=Rotate(entry.R,angle);
+        }
         last=view;return true;
     }
 };

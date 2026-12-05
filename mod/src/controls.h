@@ -107,6 +107,7 @@ float TurnSpeed();
 float TurnExtra();               // v224: extra turn the mod adds (stick direction x speed above 1)
 void SetWatchActive();           // the safehouse watch is in its time-setting mode (call every frame it is)
 bool WatchActive();
+void* MountedVehicleHandle(void* pawn); // borrowed, native game thread only
 bool MountedWeapon();             // on a mounted gun / turret
 bool MenuControls();              // the game's pause menu (in-game menu) action map is active
 bool CinematicControls();         // native cinematic/lyingdown control maps, not inferred from speed

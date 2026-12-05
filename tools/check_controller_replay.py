@@ -75,7 +75,24 @@ def crouch(rows, log):
             "maximum_extra_eye_drop_m":round(error, 4)}
 
 
-def mounted(rows, log):
+def stationary_mount_xy(samples):
+    # The boat in this save is parked. The operator's feet swing around the
+    # pivot, so measuring from the feet would subtract the bug we want to see.
+    positions = []
+    for row in samples:
+        fields = row.get("viewXY", "").split(",")
+        check(len(fields) == 2, "Missing horizontal camera position")
+        xy = tuple(map(float, fields))
+        check(all(map(math.isfinite, xy)), "Non-finite horizontal camera position")
+        positions.append(xy)
+    check(len(positions) >= 2, "Missing stationary boat camera samples")
+    x, y = zip(*positions)
+    span = math.hypot(max(x) - min(x), max(y) - min(y))
+    check(span <= .025, f"Horizontal camera travel on the stationary boat exceeded 2.5 cm ({span:.3f} m bounding-box diagonal)")
+    return span
+
+
+def mounted(rows, log, expect_support=True):
     samples = sustained([r for r in rows if r["mounted"]], 2, "Mounted action map never settled")
     samples = samples[2:]
     check(max(r["pitch"] for r in samples)-min(r["pitch"] for r in samples) > .12,
@@ -92,13 +109,17 @@ def mounted(rows, log):
     directions = [tuple(map(float, r["forward"].split(","))) for r in frames]
     headset_span = angular_span([math.atan2(y, x) for x, y in directions])
     check(native_span > .08 and headset_span < .06, "Boat replay did not show independent barrel traverse and headset heading")
+    horizontal_span = stationary_mount_xy(samples)
     height = [r["viewZ"]-r["feet"][2] for r in samples]
     check(max(height)-min(height) < .075, "Mounted camera moved vertically against the player")
     check("turret: motion aim grips=" in log, "Missing native grip-controlled turret")
     check(any(r["t"] > samples[-1]["t"] and not r["mounted"] for r in rows), "Missing dismount")
-    check(re.search(r"mounted height: active=1 .*support=0*[1-9a-fA-F][0-9a-fA-F]*", log),
-          "The boat fixture never identified the supporting hull")
+    supports = re.findall(r"mounted height: active=1 [^\n]*?support=([0-9a-fA-F]+)", log)
+    check(supports, "Missing mounted support diagnostics")
+    check(any(int(value, 16) for value in supports) == expect_support,
+          "Mounted support diagnostics do not match the requested boat fixture")
     return {"native_yaw_degrees":round(math.degrees(native_span),2),
+            "stationary_camera_xy_bound_m":round(horizontal_span,4),
             "headset_basis_yaw_degrees":round(math.degrees(headset_span),2),
             "native_height_span_m":round(max(r["nativeZ"] for r in frames)-min(r["nativeZ"] for r in frames),4),
             "headset_height_span_above_feet_m":round(max(height)-min(height),4)}
@@ -240,17 +261,18 @@ def verify_run(payload, digest, profile_name, log_path, state_path, scenarios):
             check((folder / "passed.txt").is_file(), "Missing return-to-title and empty-save-list receipt")
             check(all(marker in log for marker in ("native template floor at","saved HandFitL_", "saved HandFitR_",
                                                    "native scene return to title")), "Incomplete two-hand calibration scene")
+        elif scenario in ("mounted", "mounted-no-support"):
+            metrics[scenario] = mounted(rows, log, expect_support=scenario == "mounted")
+            receipt = json.loads((log_path.parent / "rear-handle.json").read_bytes())
+            check(receipt["pid"] == pid, "Lateral handle samples came from a different game")
+            yaw = receipt["yaw"]
+            left_turn = math.degrees(math.remainder(yaw["right"] - yaw["left"], 2*math.pi))
+            right_turn = math.degrees(math.remainder(yaw["left_again"] - yaw["right"], 2*math.pi))
+            check(left_turn > 3 and right_turn < -3, "Opposite rear-handle movements must traverse the muzzle in opposing directions")
+            metrics[scenario].update(handles_right_muzzle_left_degrees=round(left_turn, 2),
+                                     handles_left_muzzle_right_degrees=round(-right_turn, 2))
         else:
-            metrics[scenario] = {"mounted":mounted,"climb":climb,"crouch":crouch}[scenario](rows,log)
-            if scenario == "mounted":
-                receipt = json.loads((log_path.parent / "rear-handle.json").read_bytes())
-                check(receipt["pid"] == pid, "Lateral handle samples came from a different game")
-                yaw = receipt["yaw"]
-                left_turn = math.degrees(math.remainder(yaw["right"] - yaw["left"], 2*math.pi))
-                right_turn = math.degrees(math.remainder(yaw["left_again"] - yaw["right"], 2*math.pi))
-                check(left_turn > 3 and right_turn < -3, "Opposite rear-handle movements must traverse the muzzle in opposing directions")
-                metrics[scenario].update(handles_right_muzzle_left_degrees=round(left_turn, 2),
-                                         handles_left_muzzle_right_degrees=round(-right_turn, 2))
+            metrics[scenario] = {"climb":climb,"crouch":crouch}[scenario](rows,log)
     return {"profile":profile_name,"passed":scenarios,"dll_sha256":digest,
             "frames":state["endFrames"],"measurements":metrics}
 
@@ -273,7 +295,7 @@ def main():
     check(payload["dinput8.dll"] == args.dll.read_bytes(), "The staged DLL differs from the launcher payload")
     digest = hashlib.sha256(payload["dinput8.dll"]).hexdigest()
     if not args.matrix:
-        valid = {"xr-focus","runtime-palm"}.union(*CASES.values())
+        valid = {"xr-focus","runtime-palm","mounted-no-support"}.union(*CASES.values())
         if not all((args.state, args.log, args.profile, args.scenario)) or set(args.scenario)-valid:
             parser.error("a single replay needs --state, --log, --profile and valid scenario names")
         print(json.dumps(verify_run(payload,digest,args.profile,args.log,args.state,args.scenario)))

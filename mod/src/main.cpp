@@ -932,8 +932,9 @@ static PoseFrame PreparePoseFrame(uint32_t sequence, uint8_t* rc, bool stabilize
         // Apply after comfort carry, to presentation only. The native gun camera
         // still supplies SetMountedCamera, CameraRay and all mounted shots.
         static fc2vr::tracking::MountedViewHeight mountedHeight;
-        const bool mounted=controls::MountedWeapon();
-        const bool paused=controls::MenuControls() && !controls::LoadingControls() && !arms::LoadingTransition();
+        const bool loading=controls::LoadingControls() || arms::LoadingTransition();
+        const bool mounted=!loading && controls::MountedWeapon();
+        const bool paused=!loading && controls::MenuControls();
         const auto matched=mounted || paused ? body.MatchCamera(nativeOrigin,input.nowMs) : fc2vr::tracking::BodyPose{};
         // Firing adds recoil to the render camera, so it no longer identifies
         // a Camera bone within 1 mm. Root translation is still authoritative:

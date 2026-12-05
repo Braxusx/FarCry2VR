@@ -1,5 +1,5 @@
 // Included in controls after NGA and NativeSteeringOwner. Resolve only on the
-// native input/game thread, while a current local driver motion lease is held.
+// native input/game thread for the local driver or mounted gun operator.
 // Borrowed identities only; the physics callback must not run these queries.
 // Provenance: private work/vehicle-owner-27, GOG Dunia SHA256 7b82f200...72d53.
 static bool g_nativeSteeringOwnerReady=false;
@@ -34,7 +34,7 @@ static bool InitNativeSteeringOwner() {
     return g_nativeSteeringOwnerReady;
 }
 struct NativeDriver {uintptr_t vehicle=0,entity=0; bool boat=false;};
-static NativeDriver ResolveDriver(void* pawn) {
+static NativeDriver ResolvePawnVehicle(void* pawn,bool requireDriver) {
     NativeDriver out{};
     const uintptr_t p=(uintptr_t)pawn;
     if (!g_nativeSteeringOwnerReady || !NativeOwnerReadable(p,0x14)) return out;
@@ -58,10 +58,12 @@ static NativeDriver ResolveDriver(void* pawn) {
     const uintptr_t seats=*(uintptr_t*)(data+0xC);
     const uint32_t count=*(uint32_t*)(data+0x10);
     if (!count || count>32 || !NativeOwnerReadable(seats,count*0x50)) return out;
-    typedef uint32_t* (__fastcall *DriverFn)(void*,void*,uint32_t*,int);
-    uint32_t driverId[2]={0xFFFFFFFFu,0xFFFFFFFFu};
-    ((DriverFn)NGA(0x100D7910))((void*)vehicle,nullptr,driverId,0);
-    if (driverId[0]!=idLo || driverId[1]!=idHi) return out;
+    if(requireDriver) {
+        typedef uint32_t* (__fastcall *DriverFn)(void*,void*,uint32_t*,int);
+        uint32_t driverId[2]={0xFFFFFFFFu,0xFFFFFFFFu};
+        ((DriverFn)NGA(0x100D7910))((void*)vehicle,nullptr,driverId,0);
+        if (driverId[0]!=idLo || driverId[1]!=idHi) return out;
+    }
     const uintptr_t vehicleHandle=*(uintptr_t*)(vehicle+8);
     if (!NativeOwnerReadable(vehicleHandle,0x10)) return out;
     const uintptr_t entity=*(uintptr_t*)(vehicleHandle+0xC);
@@ -69,6 +71,15 @@ static NativeDriver ResolveDriver(void* pawn) {
     if (*(uint32_t*)(entity+8)!=*(uint32_t*)vehicleHandle
         || *(uint32_t*)(entity+0xC)!=*(uint32_t*)(vehicleHandle+4)) return out;
     return {vehicle,entity,*(int*)(vehicle+0x14)==1}; // CVehicle watercraft type
+}
+static NativeDriver ResolveDriver(void* pawn) {
+    return ResolvePawnVehicle(pawn,true);
+}
+// Borrowed entity handle, valid on the native game thread. The caller retains
+// it if it needs to follow the vehicle across physics ticks.
+void* MountedVehicleHandle(void* pawn) {
+    const auto occupied=ResolvePawnVehicle(pawn,false);
+    return occupied.vehicle ? *reinterpret_cast<void**>(occupied.vehicle+8) : nullptr;
 }
 static NativeSteeringOwner ResolveSteeringOwner(void* pawn,const NativeDriver& driver) {
     NativeSteeringOwner out{};

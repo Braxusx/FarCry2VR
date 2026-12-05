@@ -46,6 +46,47 @@ static void testMouse() {
     motion_mouse::State(&object,sizeof state,state);check(state[1]==147,"absolute input is preserved");
     motion_mouse::Mouse::Release(&object);
 }
+static void testMountedSupportChanges() {
+    using namespace fc2vr::tracking;
+    MountedSeatView seat;
+    GameBasis view;
+    view.P={10,12,4};
+    check(seat.Update(view,{},true,false),"hold entry before first game-thread sample");
+    MountSupport unknown{{20,20,3},1.2f,0,1,1};
+    view.P={30,40,5};view.F={1,0,0};
+    seat.Update(view,unknown,true,false);
+    unknown.position.x+=.6f;
+    seat.Update(view,unknown,true,false);
+    check(view.P.x==10 && view.P.y==12 && view.F.y==1,"unidentified mount ignores the animated operator");
+    MountSupport deck{{7,8,3},0,42,1,1};
+    seat.Update(view,deck,true,false);
+    check(view.P.x==10 && view.P.y==12,"late hull acquisition preserves eye position");
+    deck.position.x+=2;deck.position.z+=.25f;seat.Update(view,deck,true,false);
+    check(view.P.x==12 && view.P.z==4.25f,"real vehicle translation carries the view");
+    deck.yaw=1.5707963f;seat.Update(view,deck,true,false);
+    check(std::fabs(view.P.x-5)<.001f && std::fabs(view.P.y-11)<.001f && view.F.x<-.99f,"turn about the hull origin");
+    const auto held=view;
+    deck.position.x=NAN;seat.Update(view,deck,true,false);
+    view.P={99,99,99};seat.Update(view,{},true,false);
+    check(view.P.x==held.P.x && view.F.x==held.F.x,"invalid and missing samples keep the last good view");
+    view.P={98,98,98};seat.Update(view,{},false,true);
+    check(view.P.z==held.P.z,"pause retains eye height through a publication gap");
+    deck={{22,30,11},-1,77,1,1};
+    seat.Update(view,deck,true,false);
+    check(view.P.x==held.P.x && view.F.x==held.F.x,"replacement hull rebases without a jump");
+    deck.position.y+=.5f;seat.Update(view,deck,true,false);
+    check(std::fabs(view.P.y-held.P.y-.5f)<.001f,"translation resumes from the reacquired hull");
+    view.P={-8,14,9};++deck.generation;seat.Update(view,deck,true,false);
+    check(view.P.x==-8 && view.P.y==14,"same pawn on a new mount captures a fresh entry");
+    view.P.x=15;deck.pawn=2;seat.Update(view,deck,true,false);
+    check(view.P.x==15,"replacement pawn starts a fresh mount");
+    check(!seat.Update(view,{},false,false),"exit releases the mounted reference");
+    view.P.x=NAN;
+    check(!seat.Update(view,{},true,false),"invalid entry pose can retry");
+    view.P={1,2,3};seat.Update(view,{},true,false);
+    check(view.P.x==1 && view.P.y==2,"fresh entry after dismount");
+}
+
 int main() {
     using namespace fc2vr::tracking;
     PhysicalCrouch crouch;
@@ -79,6 +120,7 @@ int main() {
         check(fc2vr::turret::RearHandleYaw(0,.10f,0,both)<-.18f,"rear handles right drives muzzle left");
         check(fc2vr::turret::RearHandleYaw(0,-.10f,0,both)>.18f,"rear handles left drives muzzle right");
     }
+    testMountedSupportChanges();
     testMouse();
     std::puts("Controller compatibility checks passed.");
 }
