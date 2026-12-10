@@ -3,6 +3,7 @@
 // (ordinal 3). Both imports are redirected here: while VR controllers are active, pad 0 is synthesised from them,
 // so the game's gamepad bindings, hints and menus all work unchanged.
 #include "controls.h"
+#include "radio.h"
 #include "notebook.h"
 #include "dealer_controls.h"
 #include "arms.h"
@@ -263,6 +264,7 @@ static uint32_t TopActionMap() {
     return ok(m, 0x6C) ? *(uint32_t*)(m + 0x68) : 0;
 }
 static volatile bool g_cinematicMap = false;
+static volatile bool g_vehicleSeatMap = false;   // driver or passenger seat (the vehicle radio plays there)
 static void UpdateVehicleMode() {
     static bool ids = false;
     if (!ids && g_base) {
@@ -280,6 +282,7 @@ static void UpdateVehicleMode() {
     int mode = 0; const char* nm = nullptr;
     for (auto& m : g_maps) if (m.id == id) { mode = m.mode; nm = m.name; break; }
     g_loadingMap = id == 0 || id == kLoadingActionMap;
+    g_vehicleSeatMap = nm && (mode == 1 || !strcmp(nm, "passenger") || !strcmp(nm, "in_vehicle") || !strcmp(nm, "ied_in_vehicle"));
     if (id != last) { last = id; if (nm) LOG("controls: action map %s (%s)", nm, mode == 1 ? "driving" : mode == 2 ? "vehicle seat / mounted" : "on foot"); else LOG("controls: action map %08x", id); }
     if (mode != g_vehMode) { g_vehMode = mode; }
     g_mortarMap=fc2vr::input::MortarMap(nm);
@@ -1127,6 +1130,12 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
     }
     h=alignmentHands;
     const auto now=GetTickCount64();
+    {   // Vehicle radio: in the driver seat, the right stick held straight up / down (unused there) steps the dial.
+        const bool radioPaused=g_menuMode || g_menuMap || g_loadingMap || g_cinematicMap;
+        const bool radioStick=g_vehMode==1 && !radioPaused && !align && !resume && h[1].active && xr::InputCurrent(stamp,1);
+        const int tick=radio::Update(g_vehMode,g_vehicleSeatMap,radioPaused,radioStick,h[1].stick.x,h[1].stick.y,now);
+        if(tick) xr::Haptic(1,tick>0?.3f:.2f,.05f);
+    }
     const int nativePhone=g_nativePhone.load(std::memory_order_relaxed);
     if(nativePhone>=0) g_phoneOut.store(nativePhone!=0,std::memory_order_relaxed);
     auto& recenterChord=g_history.recenterChord;
@@ -1444,7 +1453,8 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
     if (g_vehMode == 1 && !g_menuMode) {   // driver seat (VEHICLE_CONTROLS): the game's pad driving map, Config\InputActionMap.xml
         // Native driving actions: RT gas, LT brake/reverse, pad B handbrake,
         // pad A change seat, pad Y exit, pad LB heal, pad RB headlights.
-        float sx = fabsf(R.stick.x) >= fabsf(L.stick.x) ? R.stick.x : L.stick.x;
+        const float rsx = radio::StickClaimed() ? 0.f : R.stick.x;   // a radio hold never nudges the steering
+        float sx = fabsf(rsx) >= fabsf(L.stick.x) ? rsx : L.stick.x;
         if(steering.engaged && fabsf(sx)<.2f) { sx=steering.axis;g_motionAxes=1; } // deliberate stick input overrides motion
         g_armSprint.Reset();g_swingSprintOn=false;g_history.sprintReleaseUntil=0;
         PublishSprintRequest({},false);

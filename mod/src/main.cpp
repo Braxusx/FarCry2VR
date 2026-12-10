@@ -21,6 +21,7 @@
 #include <algorithm>
 #include "xr.h"
 #include "controls.h"
+#include "radio.h"
 #include "arms.h"
 #include "common/setting_lease.h"
 #include "log.h"
@@ -6507,6 +6508,9 @@ static void Install() {
         cc.sightNeedsGrip = (int)IniF("ScopeNeedsGrip", 1);
         cc.sightOn = IniF("SightOnDistance", 0.25f); cc.sightOff = IniF("SightOffDistance", 0.35f);
         controls::Install(dunia, cc,&PatchJmpN);
+        { radio::Settings rs; rs.enabled=IniF("Radio",1)!=0; rs.volume=IniF("RadioVolume",.6f);
+          const float hold=IniF("RadioHoldMs",1000); rs.holdMs=uint32_t(hold>=300 && hold<=5000 ? hold : 1000);
+          radio::Init(g_dir,rs); }
         arms::Config ac;
         ac.weaponTestingReserve=cc.weaponTesting&&IniF("WeaponTestingUnlimitedReserve",0)!=0;
         ac.manualShotgunPump=notebook::DisplayValue(notebook::Id::ManualPump,IniF("ManualShotgunPump",1));
