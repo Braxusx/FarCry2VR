@@ -1130,11 +1130,11 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
     }
     h=alignmentHands;
     const auto now=GetTickCount64();
-    {   // Vehicle radio: in the driver seat, the right stick held straight up / down (unused there) steps the dial.
+    {   // Vehicle radio, driver seat: right stick (unused there) held straight up / down = next / previous track, two quick downs = on/off.
         const bool radioPaused=g_menuMode || g_menuMap || g_loadingMap || g_cinematicMap;
         const bool radioStick=g_vehMode==1 && !radioPaused && !align && !resume && h[1].active && xr::InputCurrent(stamp,1);
         const int tick=radio::Update(g_vehMode,g_vehicleSeatMap,radioPaused,radioStick,h[1].stick.x,h[1].stick.y,now);
-        if(tick) xr::Haptic(1,tick>0?.3f:.2f,.05f);
+        if(tick) xr::Haptic(1,tick>=2?.45f:.3f,tick>=2?.12f:.05f);   // on/off: a longer pulse
     }
     const int nativePhone=g_nativePhone.load(std::memory_order_relaxed);
     if(nativePhone>=0) g_phoneOut.store(nativePhone!=0,std::memory_order_relaxed);

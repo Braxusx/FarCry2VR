@@ -46,16 +46,54 @@ int main() {
         EXPECT(h.Update(true, 0, 1, 1000, 1000) == 0);   // restarted at 1000
         EXPECT(h.Update(true, 0, 1, 2000, 1000) == 1);
     }
-    {   // dial: off -> 1 -> 2 -> 3 -> wrap to 1; down to off; up resumes the last station
-        Dial d;
-        EXPECT(d.Step(1, 3) == 1); EXPECT(d.Step(1, 3) == 2); EXPECT(d.Step(1, 3) == 3); EXPECT(d.Step(1, 3) == 1);
-        EXPECT(d.Step(1, 3) == 2);
-        EXPECT(d.Step(-1, 3) == 1); EXPECT(d.Step(-1, 3) == 0); EXPECT(d.Step(-1, 3) == 0);
-        EXPECT(d.Step(1, 3) == 1);
-        d.Step(1, 3); d.Step(1, 3);            // station 3
-        d.position = 0;                         // turned off some other way
-        EXPECT(d.Step(1, 3) == 3);
-        EXPECT(d.Step(1, 0) == 0);             // no music: stays off
+    {   // gestures: holds give next / previous; two quick downs give power; a hold is never a flick
+        Gestures g;
+        auto run = [&](float y, uint64_t from, uint64_t to) {   // hold y over [from, to), return the last non-None
+            Gesture last = None;
+            for (uint64_t t = from; t < to; t += 10) { auto e = g.Update(true, 0, y, t, 1000); if (e != None) last = e; }
+            return last;
+        };
+        EXPECT(run(1, 0, 1010) == Next);
+        EXPECT(run(0, 1010, 1500) == None);
+        EXPECT(run(-1, 1500, 2510) == Previous);
+        EXPECT(run(0, 2510, 3000) == None);
+        // two quick downs
+        EXPECT(run(-1, 3000, 3200) == None);
+        EXPECT(run(0, 3200, 3500) == None);
+        EXPECT(run(-1, 3500, 3700) == None);
+        EXPECT(g.Update(true, 0, 0, 3700, 1000) == Power);
+        // a third quick down starts a new pair, it is not a second toggle
+        EXPECT(run(-1, 3800, 3950) == None);
+        EXPECT(run(0, 3950, 6000) == None);   // pair window runs out
+        EXPECT(run(-1, 6000, 6200) == None);
+        EXPECT(run(0, 6200, 6300) == None);
+        EXPECT(run(-1, 6300, 6500) == None);
+        EXPECT(g.Update(true, 0, 0, 6500, 1000) == Power);
+        // downs too far apart do nothing
+        EXPECT(run(-1, 8000, 8200) == None);
+        EXPECT(run(0, 8200, 9400) == None);
+        EXPECT(run(-1, 9400, 9600) == None);
+        EXPECT(g.Update(true, 0, 0, 9600, 1000) == None);
+        // a slow down (held past the flick limit, released before the hold) is neither
+        Gestures h;
+        for (uint64_t t = 20000; t < 20700; t += 10) EXPECT(h.Update(true, 0, -1, t, 1000) == None);
+        EXPECT(h.Update(true, 0, 0, 20700, 1000) == None);
+        for (uint64_t t = 20800; t < 21000; t += 10) EXPECT(h.Update(true, 0, -1, t, 1000) == None);
+        EXPECT(h.Update(true, 0, 0, 21000, 1000) == None);
+        // a hold-down followed by a quick down is not a toggle
+        Gestures k;
+        Gesture e = None;
+        for (uint64_t t = 30000; t < 31010; t += 10) { auto x = k.Update(true, 0, -1, t, 1000); if (x != None) e = x; }
+        EXPECT(e == Previous);
+        EXPECT(k.Update(true, 0, 0, 31010, 1000) == None);
+        for (uint64_t t = 31100; t < 31300; t += 10) EXPECT(k.Update(true, 0, -1, t, 1000) == None);
+        EXPECT(k.Update(true, 0, 0, 31300, 1000) == None);
+        // diagonal flicks are not flicks
+        Gestures d;
+        for (uint64_t t = 40000; t < 40200; t += 10) d.Update(true, .5f, -.9f, t, 1000);
+        d.Update(true, 0, 0, 40200, 1000);
+        for (uint64_t t = 40300; t < 40500; t += 10) d.Update(true, .5f, -.9f, t, 1000);
+        EXPECT(d.Update(true, 0, 0, 40500, 1000) == None);
     }
     {   // presence: seats start it, a mounted gun only keeps it, a short on-foot map is bridged
         Presence p;

@@ -33,19 +33,36 @@ struct StickHold {
     }
 };
 
-// Dial positions: 0 is off, 1..stations are the stations. Up from off returns to the station
-// last listened to; up from the last station wraps to the first. Down steps back, and down
-// from the first station turns the radio off.
-struct Dial {
-    int position = 0, last = 1;
-    int Step(int dir, int stations) {
-        if (stations <= 0) { position = 0; return position; }
-        if (last > stations) last = 1;
-        if (position > stations) position = stations;
-        if (dir > 0) position = position == 0 ? last : position % stations + 1;
-        else if (dir < 0 && position > 0) position = position - 1;
-        if (position > 0) last = position;
-        return position;
+// The radio's stick gestures, on top of StickHold:
+//   held straight up for a hold period    -> next track (also turns a silent radio on)
+//   held straight down for a hold period  -> previous track
+//   two quick straight-down flicks        -> radio on / off
+// A flick is a straight-down push released within flickMs; the second must start within
+// pairMs of the first one's start. A push that fired a hold never counts as a flick.
+enum Gesture { None = 0, Next = 1, Previous = -1, Power = 2 };
+struct Gestures {
+    StickHold hold;
+    int last = 0;              // direction on the previous update
+    uint64_t pressStart = 0;   // when the current straight-down push began
+    bool pressFired = false;   // the current push already fired a hold
+    bool pending = false;      // a first flick is waiting for its pair
+    uint64_t firstFlick = 0;   // start of that first flick
+    Gesture Update(bool allowed, float x, float y, uint64_t now, uint64_t holdMs,
+                   uint64_t flickMs = 500, uint64_t pairMs = 1200) {
+        const int step = hold.Update(allowed, x, y, now, holdMs);
+        const int dir = hold.dir;
+        Gesture out = None;
+        if (dir == -1 && last != -1) { pressStart = now; pressFired = false; }
+        if (step) pressFired = true;
+        if (last == -1 && dir != -1 && !pressFired && now - pressStart <= flickMs) {
+            if (pending && pressStart - firstFlick <= pairMs) { pending = false; out = Power; }
+            else { pending = true; firstFlick = pressStart; }
+        }
+        if (pending && now - firstFlick > pairMs + flickMs) pending = false;
+        if (!allowed) pending = false;
+        last = dir;
+        if (out == None && step) out = step > 0 ? Next : Previous;
+        return out;
     }
 };
 

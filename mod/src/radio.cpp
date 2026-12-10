@@ -67,17 +67,7 @@ std::wstring Leaf(const std::wstring& path) {
     return slash == std::wstring::npos ? path : path.substr(slash + 1);
 }
 
-// ---- library ------------------------------------------------------------------------
-struct Station {
-    std::wstring name;
-    std::vector<std::wstring> files;
-    std::vector<size_t> order;
-    size_t index = 0;
-    LONGLONG position = 0;  // 100 ns into the current track when the player left
-    ULONGLONG leftAt = 0;   // tick count when the player left (the station "plays on")
-    bool started = false;
-};
-
+// ---- library: every music file under Radio (subfolders too), in name order ---------------
 bool Music(const std::wstring& name) {
     const size_t dot = name.find_last_of(L'.');
     if (dot == std::wstring::npos) return false;
@@ -100,31 +90,12 @@ void Collect(const std::wstring& dir, std::vector<std::wstring>& out, bool recur
     } while (FindNextFileW(f, &fd));
     FindClose(f);
 }
-std::vector<Station> Scan(const std::wstring& root) {
-    std::vector<Station> stations;
-    WIN32_FIND_DATAW fd;
-    HANDLE f = FindFirstFileW((root + L"\\*").c_str(), &fd);
-    if (f != INVALID_HANDLE_VALUE) {
-        do {
-            const std::wstring name = fd.cFileName;
-            if (name == L"." || name == L".." || !(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
-            Station s; s.name = name;
-            Collect(root + L"\\" + name, s.files, true);
-            if (!s.files.empty()) stations.push_back(std::move(s));
-        } while (FindNextFileW(f, &fd));
-        FindClose(f);
-    }
-    std::sort(stations.begin(), stations.end(), [](const Station& a, const Station& b) {
-        return _wcsicmp(a.name.c_str(), b.name.c_str()) < 0; });
-    Station loose; loose.name = L"Radio";
-    Collect(root, loose.files, false);
-    if (!loose.files.empty()) stations.insert(stations.begin(), std::move(loose));
-    for (auto& s : stations) {
-        std::sort(s.files.begin(), s.files.end());
-        s.order.resize(s.files.size());
-        for (size_t i = 0; i < s.order.size(); ++i) s.order[i] = i;
-    }
-    return stations;
+std::vector<std::wstring> Scan(const std::wstring& root) {
+    std::vector<std::wstring> files;
+    Collect(root, files, true);
+    std::sort(files.begin(), files.end(), [](const std::wstring& a, const std::wstring& b) {
+        return _wcsicmp(a.c_str(), b.c_str()) < 0; });
+    return files;
 }
 
 // ---- output: shared-mode WASAPI, float stereo at the track's own rate -----------------
@@ -278,88 +249,56 @@ struct Decoder {
 // ---- shared state --------------------------------------------------------------------
 Settings g_settings;
 std::wstring g_root;
-std::atomic<int> g_count{-1}, g_position{0};
-std::atomic<bool> g_inVehicle{false}, g_paused{false}, g_quit{false}, g_claimed{false};
+std::atomic<int> g_count{-1}, g_skip{0};
+std::atomic<bool> g_power{false}, g_inVehicle{false}, g_paused{false}, g_quit{false}, g_claimed{false};
 std::atomic<float> g_volume{.6f};
 std::atomic<uint64_t> g_lastUpdate{0};   // the game stopped polling input (alt-tab, freeze): fall silent
 bool g_started = false;
 // input-thread state
-fc2vr::radio::StickHold g_hold;
-fc2vr::radio::Dial g_dial;
+fc2vr::radio::Gestures g_gestures;
 fc2vr::radio::Presence g_presence;
 
 DWORD WINAPI Run(LPVOID) {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     const bool mf = g_mf.Load() && SUCCEEDED(g_mf.startup(MF_VERSION, MFSTARTUP_LITE));
-    std::vector<Station> stations;
-    if (mf) stations = Scan(g_root);
+    std::vector<std::wstring> tracks;
+    if (mf) tracks = Scan(g_root);
     else LOG("radio: Windows Media Foundation is not available (Windows N without the Media Feature Pack?); the radio is off");
-    g_count.store(int(stations.size()));
-    if (stations.empty()) LOG("radio: no music found in %s (each subfolder is a station)", Utf8(g_root).c_str());
-    for (auto& s : stations) LOG("radio: station \"%s\" - %u tracks", Utf8(s.name).c_str(), unsigned(s.files.size()));
+    g_count.store(int(tracks.size()));
+    if (tracks.empty()) LOG("radio: no music found in %s", Utf8(g_root).c_str());
+    else LOG("radio: %u tracks in %s", unsigned(tracks.size()), Utf8(g_root).c_str());
 
-    std::mt19937 rng(GetTickCount());
-    auto shuffle = [&](Station& s) { std::shuffle(s.order.begin(), s.order.end(), rng); s.index = 0; };
-    auto next = [&](Station& s) { if (++s.index >= s.order.size()) shuffle(s); };
+    const int count = int(tracks.size());
     Output out;
     Decoder dec;
-    int current = 0;
-    UINT32 staticLeft = 0, staticTotal = 0, noise = 0x9E3779B9u;
-    float low = 0.f;
+    int index = 0;            // the current track
+    bool loaded = false;      // dec holds tracks[index]
     ULONGLONG outputRetry = 0;
     std::vector<float> mix(4096 * 2);
-
-    auto open = [&](Station& s, LONGLONG from, float fraction) -> bool {
-        for (size_t tries = 0; tries < s.files.size(); ++tries) {
-            const auto& path = s.files[s.order[s.index]];
-            if (dec.Open(path, from, fraction)) {
-                LOG("radio: %s - %s", Utf8(s.name).c_str(), Utf8(Leaf(path)).c_str());
+    // Opens tracks[index], or the next playable one; false when none can be played.
+    auto open = [&]() -> bool {
+        for (int tries = 0; tries < count; ++tries) {
+            if (dec.Open(tracks[size_t(index)], 0)) {
+                LOG("radio: track %d of %d - %s", index + 1, count, Utf8(Leaf(tracks[size_t(index)])).c_str());
                 return true;
             }
-            LOG("radio: cannot play %s", Utf8(path).c_str());
-            next(s); from = 0; fraction = -1.f;
+            LOG("radio: cannot play %s", Utf8(tracks[size_t(index)]).c_str());
+            index = (index + 1) % count;
         }
         return false;
     };
-    // Tuning in: the first time at a random point of a random track; later as if the
-    // station had played on while the player was away.
-    auto tune = [&](Station& s) -> bool {
-        if (!s.started) {
-            s.started = true; shuffle(s);
-            return open(s, 0, std::uniform_real_distribution<float>(0.f, .7f)(rng));
-        }
-        LONGLONG from = s.position + LONGLONG(GetTickCount64() - s.leftAt) * 10000;
-        for (size_t hops = 0; hops <= s.files.size(); ++hops) {
-            if (!open(s, from, -1.f)) return false;
-            if (dec.duration <= 0 || from < dec.duration) return true;
-            from -= dec.duration; next(s);
-        }
-        return open(s, 0, -1.f);
-    };
-    auto leave = [&]() {
-        if (current > 0 && current <= int(stations.size())) {
-            auto& s = stations[size_t(current - 1)];
-            s.position = dec.Position(); s.leftAt = GetTickCount64();
-        }
-        dec.Close();
-        out.Flush();
-        staticLeft = 0;
-    };
 
     while (!g_quit.load()) {
-        const int want = g_inVehicle.load() ? std::min(g_position.load(), int(stations.size())) : 0;
-        if (want != current) {
-            const bool hop = current > 0 && want > 0;
-            leave();
-            current = want;
-            if (current > 0 && !tune(stations[size_t(current - 1)])) {
-                LOG("radio: nothing playable on station %d", current);
-            } else if (hop && dec.rate) {
-                staticTotal = staticLeft = dec.rate * 35 / 100;   // a short burst of tuning static
-            }
+        if (!count) { Sleep(200); continue; }
+        if (const int skip = g_skip.exchange(0)) {   // next / previous: drop what is queued, start that track
+            index = ((index + skip) % count + count) % count;
+            out.Flush();
+            loaded = open();
         }
-        if (current == 0 || !dec.rate) { Sleep(30); continue; }
-        if (g_paused.load() || GetTickCount64() - g_lastUpdate.load() > 750) { out.Pause(); Sleep(30); continue; }
+        const bool silent = !g_power.load() || !g_inVehicle.load() || g_paused.load()
+            || GetTickCount64() - g_lastUpdate.load() > 750;
+        if (silent) { out.Pause(); Sleep(30); continue; }   // the track waits where it was
+        if (!loaded) { loaded = open(); if (!loaded) { Sleep(500); continue; } }
         if (out.rate != dec.rate) {
             if (GetTickCount64() < outputRetry) { Sleep(30); continue; }
             if (!out.Open(dec.rate)) { outputRetry = GetTickCount64() + 2000; Sleep(30); continue; }
@@ -369,38 +308,20 @@ DWORD WINAPI Run(LPVOID) {
         UINT32 room = UINT32(space);
         const float volume = g_volume.load();
         while (room >= 256) {
-            const UINT32 chunk = std::min<UINT32>(room, 4096);
-            UINT32 n = 0;
-            if (staticLeft) {
-                n = std::min(chunk, staticLeft);
-                for (UINT32 i = 0; i < n; ++i) {
-                    noise ^= noise << 13; noise ^= noise >> 17; noise ^= noise << 5;
-                    const float white = float(int32_t(noise)) / 2147483648.f;
-                    low += .35f * (white - low);
-                    const UINT32 k = staticTotal - staticLeft + i, edge = dec.rate / 40;
-                    float env = 1.f;
-                    if (k < edge) env = float(k) / float(edge);
-                    else if (staticTotal - k < edge) env = float(staticTotal - k) / float(edge);
-                    mix[size_t(i) * 2] = mix[size_t(i) * 2 + 1] = low * .3f * env;
-                }
-                staticLeft -= n;
-            } else {
-                n = dec.Read(mix.data(), chunk);
-                if (!n) {
-                    auto& s = stations[size_t(current - 1)];
-                    next(s);
-                    const UINT32 rate = dec.rate;
-                    if (!open(s, 0, -1.f)) { LOG("radio: nothing playable on station %d", current); dec.Close(); break; }
-                    if (dec.rate != rate) break;   // the output reopens at the new rate
-                    continue;
-                }
+            const UINT32 n = dec.Read(mix.data(), std::min<UINT32>(room, 4096));
+            if (!n) {                                      // end of the track: on to the next
+                const UINT32 rate = dec.rate;
+                index = (index + 1) % count;
+                loaded = open();
+                if (!loaded || dec.rate != rate) break;    // the output reopens at a new rate
+                continue;
             }
             if (!out.Write(mix.data(), n, volume)) { out.Close(); break; }
             room -= n;
         }
         Sleep(10);
     }
-    leave();
+    dec.Close();
     out.Close();
     Release(out.devices);
     if (mf) g_mf.shutdown();
@@ -425,35 +346,37 @@ void Init(const char* modDir, const Settings& settings) {
     g_started = true;
     if (HANDLE thread = CreateThread(nullptr, 0, Run, nullptr, 0, nullptr)) CloseHandle(thread);
     else { g_count.store(0); LOG("radio: could not start its thread"); return; }
-    LOG("radio: on (volume %.2f, station hold %u ms)", g_volume.load(), settings.holdMs);
+    LOG("radio: ready (volume %.2f, hold %u ms; up = next, down = previous, two quick downs = on/off)",
+        g_volume.load(), settings.holdMs);
 }
 
 void Shutdown() { g_quit.store(true); }
 
-int StationCount() { return g_count.load(); }
+int TrackCount() { return g_count.load(); }
 
 bool StickClaimed() { return g_claimed.load(std::memory_order_relaxed); }
 
 int Update(int seatMode, bool vehicleSeat, bool paused, bool stickAllowed, float stickX, float stickY, uint64_t nowMs) {
     if (!g_settings.enabled) return 0;
     const bool in = g_presence.Update(seatMode, vehicleSeat, nowMs);
-    const int stations = g_count.load();
-    const int step = g_hold.Update(stickAllowed && stations > 0, stickX, stickY, nowMs, g_settings.holdMs);
-    g_claimed.store(g_hold.dir != 0, std::memory_order_relaxed);
-    int moved = 0;
-    if (step) {
-        const int before = g_dial.position;
-        g_dial.Step(step, stations);
-        if (g_dial.position != before) {
-            moved = step;
-            g_position.store(g_dial.position);
-            if (g_dial.position) LOG("radio: dial to station %d of %d", g_dial.position, stations);
-            else LOG("radio: dial off");
-        }
+    const bool any = g_count.load() > 0;
+    const auto gesture = g_gestures.Update(stickAllowed && any, stickX, stickY, nowMs, g_settings.holdMs);
+    g_claimed.store(g_gestures.hold.dir != 0, std::memory_order_relaxed);
+    int event = 0;
+    if (gesture == fc2vr::radio::Power) {
+        const bool on = !g_power.load();
+        g_power.store(on);
+        LOG("radio: %s", on ? "on" : "off");
+        event = on ? 2 : 3;
+    } else if (gesture == fc2vr::radio::Next) {
+        if (!g_power.load()) { g_power.store(true); LOG("radio: on"); event = 2; }   // up on a silent radio resumes it
+        else { g_skip.fetch_add(1); event = 1; }
+    } else if (gesture == fc2vr::radio::Previous && g_power.load()) {
+        g_skip.fetch_sub(1); event = -1;
     }
     g_inVehicle.store(in);
     g_paused.store(paused);
     g_lastUpdate.store(nowMs);
-    return moved;
+    return event;
 }
 }  // namespace radio
