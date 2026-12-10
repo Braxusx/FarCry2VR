@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Adapted from jbebe/farcry-sdk FCSE at e3211ba3601854960ab3898005f519adb2fe9337 (Unlicense). See README.md. -->
-<MagmaPackage sentinel="CD0000AB" version="2010000" flag="false" POOLCOUNTS="768 768 768 768 768 2688 768 768 768 768 768 2952 1800 1308 768 3120 1308 1056 768 768 768 768 768 768 768 768 768 768 768 768 768 6672 768 768 768 768 768 768 768 768 768 768 768 768 768 768 768 768 768 768 816 816 1596 1704 1992 1332 768 768 768 768 768 768 768 768 8628" PAGESIZE.w="1280" PAGESIZE.h="800" DISPLAYOFFSET.x="160" DISPLAYOFFSET.y="40" DEFAULTMATERIAL="">
+<MagmaPackage sentinel="CD0000AB" version="2010000" flag="false" POOLCOUNTS="832 832 832 832 832 2912 832 832 832 832 832 3198 1950 1417 832 3380 1417 1144 832 832 832 832 832 832 832 832 832 832 832 832 832 7228 832 832 832 832 832 832 832 832 832 832 832 832 832 832 832 832 832 832 884 884 1729 1846 2158 1443 832 832 832 832 832 832 832 832 9347" PAGESIZE.w="1280" PAGESIZE.h="800" DISPLAYOFFSET.x="160" DISPLAYOFFSET.y="40" DEFAULTMATERIAL="">
   <TYPES>
     <TYPE id="#00000000" />
     <TYPE id="#00000000" />
@@ -12200,6 +12200,1003 @@
         <DEFAULT_ELEMENT CONTROLLER="255" ID="p_menu_nav" />
       </DEFAULT_ELEMENTS>
     </Area>
+    <Area slot="101" type="Page" FRAMERATE="30" CURRENTFRAME="0" STATICBOX="0 0 0 0" SINGLE_GLOBAL_SELECTION="true">
+      <USERDATA name="FC2VR_IMMERSION">
+        <PROPERTIES>
+          <PROPERTY key="FCVR_NOTE" type="18">
+            <LINK slot="66" LASTOBJECTTYPE="Element" IDS="fc2vr FC2VR_IMMERSION fcvr_note" />
+          </PROPERTY>
+          <PROPERTY key="LAYER" type="2" value="10" />
+          <PROPERTY key="SETTING_LABEL_LIST" type="18">
+            <LINK slot="66" LASTOBJECTTYPE="Focusable" IDS="fc2vr FC2VR_IMMERSION p_menu_nav #36150990 l_menu_nav_list" />
+          </PROPERTY>
+          <PROPERTY key="FCSE_SLOT_01" type="18">
+            <LINK slot="66" LASTOBJECTTYPE="Focusable" IDS="fc2vr FC2VR_IMMERSION p_slot_01 #652FD37C #D240E092" />
+          </PROPERTY>
+          <PROPERTY key="FCSE_SLOT_02" type="18">
+            <LINK slot="66" LASTOBJECTTYPE="Focusable" IDS="fc2vr FC2VR_IMMERSION p_slot_02 #652FD37C #D240E092" />
+          </PROPERTY>
+          <PROPERTY key="FCSE_SLOT_03" type="18">
+            <LINK slot="66" LASTOBJECTTYPE="Focusable" IDS="fc2vr FC2VR_IMMERSION p_slot_03 #652FD37C #D240E092" />
+          </PROPERTY>
+          <PROPERTY key="FCSE_SLOT_04" type="18">
+            <LINK slot="66" LASTOBJECTTYPE="Focusable" IDS="fc2vr FC2VR_IMMERSION p_slot_04 #652FD37C #D240E092" />
+          </PROPERTY>
+          <PROPERTY key="FCSE_SLOT_05" type="18">
+            <LINK slot="66" LASTOBJECTTYPE="Focusable" IDS="fc2vr FC2VR_IMMERSION p_slot_05 #652FD37C #D240E092" />
+          </PROPERTY>
+          <PROPERTY key="FCSE_SLOT_06" type="18">
+            <LINK slot="66" LASTOBJECTTYPE="Focusable" IDS="fc2vr FC2VR_IMMERSION p_slot_06 #652FD37C #D240E092" />
+          </PROPERTY>
+          <PROPERTY key="FCSE_SLOT_07" type="18">
+            <LINK slot="66" LASTOBJECTTYPE="Focusable" IDS="fc2vr FC2VR_IMMERSION p_slot_07 #652FD37C #D240E092" />
+          </PROPERTY>
+          <PROPERTY key="FCSE_SLOT_08" type="18">
+            <LINK slot="66" LASTOBJECTTYPE="Focusable" IDS="fc2vr FC2VR_IMMERSION p_slot_08 #652FD37C #D240E092" />
+          </PROPERTY>
+          <PROPERTY key="FCSE_SLOT_09" type="18">
+            <LINK slot="66" LASTOBJECTTYPE="Focusable" IDS="fc2vr FC2VR_IMMERSION p_slot_09 #652FD37C #D240E092" />
+          </PROPERTY>
+          <PROPERTY key="FCSE_SLOT_10" type="18">
+            <LINK slot="66" LASTOBJECTTYPE="Focusable" IDS="fc2vr FC2VR_IMMERSION p_slot_10 #652FD37C #D240E092" />
+          </PROPERTY>
+          <PROPERTY key="FCSE_SLOT_11" type="18">
+            <LINK slot="66" LASTOBJECTTYPE="Focusable" IDS="fc2vr FC2VR_IMMERSION p_slot_11 #652FD37C #D240E092" />
+          </PROPERTY>
+          <PROPERTY key="FCSE_SLOT_12" type="18">
+            <LINK slot="66" LASTOBJECTTYPE="Focusable" IDS="fc2vr FC2VR_IMMERSION p_slot_12 #652FD37C #D240E092" />
+          </PROPERTY>
+          <PROPERTY key="FCSE_SLOT_13" type="18">
+            <LINK slot="66" LASTOBJECTTYPE="Focusable" IDS="fc2vr FC2VR_IMMERSION p_slot_13 #652FD37C #D240E092" />
+          </PROPERTY>
+          <PROPERTY key="FCSE_SLOT_14" type="18">
+            <LINK slot="66" LASTOBJECTTYPE="Focusable" IDS="fc2vr FC2VR_IMMERSION p_slot_14 #652FD37C #D240E092" />
+          </PROPERTY>
+          <PROPERTY key="FCSE_SLOT_15" type="18">
+            <LINK slot="66" LASTOBJECTTYPE="Focusable" IDS="fc2vr FC2VR_IMMERSION p_slot_15 #652FD37C #D240E092" />
+          </PROPERTY>
+          <PROPERTY key="FCSE_SLOT_16" type="18">
+            <LINK slot="66" LASTOBJECTTYPE="Focusable" IDS="fc2vr FC2VR_IMMERSION p_slot_16 #652FD37C #D240E092" />
+          </PROPERTY>
+          <PROPERTY key="FCSE_SLOT_17" type="18">
+            <LINK slot="66" LASTOBJECTTYPE="Focusable" IDS="fc2vr FC2VR_IMMERSION p_slot_17 #652FD37C #D240E092" />
+          </PROPERTY>
+          <PROPERTY key="FCSE_SLOT_18" type="18">
+            <LINK slot="66" LASTOBJECTTYPE="Focusable" IDS="fc2vr FC2VR_IMMERSION p_slot_18 #652FD37C #D240E092" />
+          </PROPERTY>
+          <PROPERTY key="FCSE_SLOT_19" type="18">
+            <LINK slot="66" LASTOBJECTTYPE="Focusable" IDS="fc2vr FC2VR_IMMERSION p_slot_19 #652FD37C #D240E092" />
+          </PROPERTY>
+          <PROPERTY key="FCSE_SLOT_20" type="18">
+            <LINK slot="66" LASTOBJECTTYPE="Focusable" IDS="fc2vr FC2VR_IMMERSION p_slot_20 #652FD37C #D240E092" />
+          </PROPERTY>
+          <PROPERTY key="FCSE_SLIDER_01" type="18">
+            <LINK slot="66" LASTOBJECTTYPE="Focusable" IDS="fc2vr FC2VR_IMMERSION p_slider_01 #62EA6603 #CFC71007" />
+          </PROPERTY>
+          <PROPERTY key="FCSE_SLIDER_02" type="18">
+            <LINK slot="66" LASTOBJECTTYPE="Focusable" IDS="fc2vr FC2VR_IMMERSION p_slider_02 #62EA6603 #CFC71007" />
+          </PROPERTY>
+          <PROPERTY key="FCSE_SLIDER_03" type="18">
+            <LINK slot="66" LASTOBJECTTYPE="Focusable" IDS="fc2vr FC2VR_IMMERSION p_slider_03 #62EA6603 #CFC71007" />
+          </PROPERTY>
+          <PROPERTY key="FCSE_SLIDER_04" type="18">
+            <LINK slot="66" LASTOBJECTTYPE="Focusable" IDS="fc2vr FC2VR_IMMERSION p_slider_04 #62EA6603 #CFC71007" />
+          </PROPERTY>
+          <PROPERTY key="FCSE_SLIDER_05" type="18">
+            <LINK slot="66" LASTOBJECTTYPE="Focusable" IDS="fc2vr FC2VR_IMMERSION p_slider_05 #62EA6603 #CFC71007" />
+          </PROPERTY>
+          <PROPERTY key="FCSE_SLIDER_06" type="18">
+            <LINK slot="66" LASTOBJECTTYPE="Focusable" IDS="fc2vr FC2VR_IMMERSION p_slider_06 #62EA6603 #CFC71007" />
+          </PROPERTY>
+          <PROPERTY key="FCSE_SLIDER_07" type="18">
+            <LINK slot="66" LASTOBJECTTYPE="Focusable" IDS="fc2vr FC2VR_IMMERSION p_slider_07 #62EA6603 #CFC71007" />
+          </PROPERTY>
+          <PROPERTY key="FCSE_SLIDER_08" type="18">
+            <LINK slot="66" LASTOBJECTTYPE="Focusable" IDS="fc2vr FC2VR_IMMERSION p_slider_08 #62EA6603 #CFC71007" />
+          </PROPERTY>
+          <PROPERTY key="FCSE_SLIDER_09" type="18">
+            <LINK slot="66" LASTOBJECTTYPE="Focusable" IDS="fc2vr FC2VR_IMMERSION p_slider_09 #62EA6603 #CFC71007" />
+          </PROPERTY>
+          <PROPERTY key="FCSE_SLIDER_10" type="18">
+            <LINK slot="66" LASTOBJECTTYPE="Focusable" IDS="fc2vr FC2VR_IMMERSION p_slider_10 #62EA6603 #CFC71007" />
+          </PROPERTY>
+          <PROPERTY key="FCSE_SLIDER_11" type="18">
+            <LINK slot="66" LASTOBJECTTYPE="Focusable" IDS="fc2vr FC2VR_IMMERSION p_slider_11 #62EA6603 #CFC71007" />
+          </PROPERTY>
+          <PROPERTY key="FCSE_SLIDER_12" type="18">
+            <LINK slot="66" LASTOBJECTTYPE="Focusable" IDS="fc2vr FC2VR_IMMERSION p_slider_12 #62EA6603 #CFC71007" />
+          </PROPERTY>
+          <PROPERTY key="FCSE_SLIDER_13" type="18">
+            <LINK slot="66" LASTOBJECTTYPE="Focusable" IDS="fc2vr FC2VR_IMMERSION p_slider_13 #62EA6603 #CFC71007" />
+          </PROPERTY>
+          <PROPERTY key="FCSE_SLIDER_14" type="18">
+            <LINK slot="66" LASTOBJECTTYPE="Focusable" IDS="fc2vr FC2VR_IMMERSION p_slider_14 #62EA6603 #CFC71007" />
+          </PROPERTY>
+          <PROPERTY key="FCSE_SLIDER_15" type="18">
+            <LINK slot="66" LASTOBJECTTYPE="Focusable" IDS="fc2vr FC2VR_IMMERSION p_slider_15 #62EA6603 #CFC71007" />
+          </PROPERTY>
+          <PROPERTY key="FCSE_SLIDER_16" type="18">
+            <LINK slot="66" LASTOBJECTTYPE="Focusable" IDS="fc2vr FC2VR_IMMERSION p_slider_16 #62EA6603 #CFC71007" />
+          </PROPERTY>
+          <PROPERTY key="FCSE_SLIDER_17" type="18">
+            <LINK slot="66" LASTOBJECTTYPE="Focusable" IDS="fc2vr FC2VR_IMMERSION p_slider_17 #62EA6603 #CFC71007" />
+          </PROPERTY>
+          <PROPERTY key="FCSE_SLIDER_18" type="18">
+            <LINK slot="66" LASTOBJECTTYPE="Focusable" IDS="fc2vr FC2VR_IMMERSION p_slider_18 #62EA6603 #CFC71007" />
+          </PROPERTY>
+          <PROPERTY key="FCSE_SLIDER_19" type="18">
+            <LINK slot="66" LASTOBJECTTYPE="Focusable" IDS="fc2vr FC2VR_IMMERSION p_slider_19 #62EA6603 #CFC71007" />
+          </PROPERTY>
+          <PROPERTY key="FCSE_SLIDER_20" type="18">
+            <LINK slot="66" LASTOBJECTTYPE="Focusable" IDS="fc2vr FC2VR_IMMERSION p_slider_20 #62EA6603 #CFC71007" />
+          </PROPERTY>
+        </PROPERTIES>
+      </USERDATA>
+      <CHILDREN>
+        <Element slot="77" type="Placeholder" HIDDEN="false" ISDUPLICATABLE="true" MASKMODE="NOMASK">
+          <USERDATA name="#47CC8C92">
+            <PROPERTIES />
+          </USERDATA>
+          <KEYFRAMES>
+            <Keyframe name="#D427AD4D" IDX="0" INTERPOLATION="None">
+              <RectState INTERPOLATIONFLAGS="0" STATECOLOR="FFFFFFFF" ROTATION="0" ORIGIN.x="10" ORIGIN.y="10" LEFT="0" RIGHT="0" TOP="0" BOTTOM="0" />
+            </Keyframe>
+            <Keyframe name="#D74F9662" IDX="30" INTERPOLATION="None">
+              <RectState INTERPOLATIONFLAGS="0" STATECOLOR="FFFFFFFF" ROTATION="0" ORIGIN.x="10" ORIGIN.y="10" LEFT="0" RIGHT="0" TOP="0" BOTTOM="0" />
+            </Keyframe>
+          </KEYFRAMES>
+          <Placeholder />
+        </Element>
+        <Element slot="58" type="PageInstance" HIDDEN="false" ISDUPLICATABLE="true" MASKMODE="NOMASK">
+          <USERDATA name="#B21251FF">
+            <PROPERTIES />
+          </USERDATA>
+          <KEYFRAMES>
+            <Keyframe name="#179BA834" IDX="0" INTERPOLATION="None">
+              <ScaleState INTERPOLATIONFLAGS="0" STATECOLOR="FFFFFFFF" ROTATION="0" ORIGIN.x="0" ORIGIN.y="0" POSITION.x="0" POSITION.y="0" SCALEX="1" SCALEY="1" />
+            </Keyframe>
+          </KEYFRAMES>
+          <PageInstance LABEL="" INDEXOFFSET="0">
+            <MATERIALLINK present="false" />
+            <LINK slot="150" TIMING="TickTimingStrategy" PACKAGE="common" AREA="#EB3BB25F" ISUSINGDUPLICATEDAREA="true" />
+            <DEFAULTFOCUSES />
+          </PageInstance>
+          <FOCUSABLE INPUTFILTER="255">
+            <NEIGHBORS />
+          </FOCUSABLE>
+        </Element>
+        <Element slot="33" type="AreaInstance" HIDDEN="false" ISDUPLICATABLE="true" MASKMODE="NOMASK">
+          <USERDATA name="#684AC59C">
+            <PROPERTIES />
+          </USERDATA>
+          <KEYFRAMES>
+            <Keyframe name="#6AB877EE" IDX="0" INTERPOLATION="None">
+              <ScaleState INTERPOLATIONFLAGS="0" STATECOLOR="FFFFFFFF" ROTATION="0" ORIGIN.x="0" ORIGIN.y="0" POSITION.x="65388" POSITION.y="65483" SCALEX="0.99131805" SCALEY="1.0047393" />
+            </Keyframe>
+          </KEYFRAMES>
+          <AreaInstance LABEL="" INDEXOFFSET="0">
+            <MATERIALLINK present="false" />
+            <LINK slot="151" TIMING="NoTimingStrategy" PACKAGE="common" AREA="#A5D8B868" ISUSINGDUPLICATEDAREA="false" />
+          </AreaInstance>
+        </Element>
+        <Element slot="74" type="Image" HIDDEN="false" ISDUPLICATABLE="true" MASKMODE="NOMASK">
+          <USERDATA name="#F0CC8C29">
+            <PROPERTIES />
+          </USERDATA>
+          <KEYFRAMES>
+            <Keyframe name="#76F0C034" IDX="0" INTERPOLATION="Linear">
+              <ImageState INTERPOLATIONFLAGS="0" STATECOLOR="FFFFFFFF" ROTATION="0" ORIGIN.x="7" ORIGIN.y="10" LEFT="65472" RIGHT="1039" TOP="65532" BOTTOM="995" SHADOWCOLOR="FFFFFFFF" SHADOWOFFSETX="0" SHADOWOFFSETY="0" TILING.x="1" TILING.y="1" OFFSET.x="0" OFFSET.y="0" FLIPHORIZONTAL="false" FLIPVERTICAL="false" ACTUALSIZE="false" COLOR1="FFFFFFFF" COLOR2="FFFFFFFF" COLOR3="FFFFFFFF" COLOR4="FFFFFFFF" />
+            </Keyframe>
+          </KEYFRAMES>
+          <Image BLENDINGMODE="Normal" ALPHABLENDFIRST="false" ADDRESSINGMODEU="Clamp" ADDRESSINGMODEV="Clamp">
+            <MATERIALLINK present="true" id="#F67D9A2B" PACKAGE="" />
+          </Image>
+        </Element>
+        <Element slot="58" type="PageInstance" HIDDEN="false" ISDUPLICATABLE="true" MASKMODE="NOMASK">
+          <USERDATA name="p_menu_nav">
+            <PROPERTIES />
+          </USERDATA>
+          <KEYFRAMES>
+            <Keyframe name="kf_menu_nav" IDX="0" INTERPOLATION="Linear">
+              <ScaleState INTERPOLATIONFLAGS="0" STATECOLOR="FFFFFFFF" ROTATION="0" ORIGIN.x="0" ORIGIN.y="0" POSITION.x="74" POSITION.y="111" SCALEX="1" SCALEY="1" />
+            </Keyframe>
+          </KEYFRAMES>
+          <PageInstance LABEL="" INDEXOFFSET="0">
+            <MATERIALLINK present="false" />
+            <LINK slot="150" TIMING="TickTimingStrategy" PACKAGE="common" AREA="#36150990" ISUSINGDUPLICATEDAREA="true" />
+            <DEFAULTFOCUSES />
+          </PageInstance>
+          <FOCUSABLE INPUTFILTER="255">
+            <NEIGHBORS />
+          </FOCUSABLE>
+        </Element>
+        <Element slot="58" type="PageInstance" HIDDEN="false" ISDUPLICATABLE="true" MASKMODE="NOMASK">
+          <USERDATA name="p_slot_01">
+            <PROPERTIES />
+          </USERDATA>
+          <KEYFRAMES>
+            <Keyframe name="kf_slot_01" IDX="0" INTERPOLATION="None">
+              <ScaleState INTERPOLATIONFLAGS="0" STATECOLOR="FFFFFFFF" ROTATION="0" ORIGIN.x="0" ORIGIN.y="0" POSITION.x="552" POSITION.y="158" SCALEX="1" SCALEY="1" />
+            </Keyframe>
+          </KEYFRAMES>
+          <PageInstance LABEL="" INDEXOFFSET="0">
+            <MATERIALLINK present="false" />
+            <LINK slot="150" TIMING="TickTimingStrategy" PACKAGE="common" AREA="#652FD37C" ISUSINGDUPLICATEDAREA="true" />
+            <DEFAULTFOCUSES />
+          </PageInstance>
+          <FOCUSABLE INPUTFILTER="255">
+            <NEIGHBORS />
+          </FOCUSABLE>
+        </Element>
+        <Element slot="58" type="PageInstance" HIDDEN="false" ISDUPLICATABLE="true" MASKMODE="NOMASK">
+          <USERDATA name="p_slot_02">
+            <PROPERTIES />
+          </USERDATA>
+          <KEYFRAMES>
+            <Keyframe name="kf_slot_02" IDX="0" INTERPOLATION="None">
+              <ScaleState INTERPOLATIONFLAGS="0" STATECOLOR="FFFFFFFF" ROTATION="0" ORIGIN.x="0" ORIGIN.y="0" POSITION.x="552" POSITION.y="186" SCALEX="1" SCALEY="1" />
+            </Keyframe>
+          </KEYFRAMES>
+          <PageInstance LABEL="" INDEXOFFSET="0">
+            <MATERIALLINK present="false" />
+            <LINK slot="150" TIMING="TickTimingStrategy" PACKAGE="common" AREA="#652FD37C" ISUSINGDUPLICATEDAREA="true" />
+            <DEFAULTFOCUSES />
+          </PageInstance>
+          <FOCUSABLE INPUTFILTER="255">
+            <NEIGHBORS />
+          </FOCUSABLE>
+        </Element>
+        <Element slot="58" type="PageInstance" HIDDEN="false" ISDUPLICATABLE="true" MASKMODE="NOMASK">
+          <USERDATA name="p_slot_03">
+            <PROPERTIES />
+          </USERDATA>
+          <KEYFRAMES>
+            <Keyframe name="kf_slot_03" IDX="0" INTERPOLATION="None">
+              <ScaleState INTERPOLATIONFLAGS="0" STATECOLOR="FFFFFFFF" ROTATION="0" ORIGIN.x="0" ORIGIN.y="0" POSITION.x="552" POSITION.y="214" SCALEX="1" SCALEY="1" />
+            </Keyframe>
+          </KEYFRAMES>
+          <PageInstance LABEL="" INDEXOFFSET="0">
+            <MATERIALLINK present="false" />
+            <LINK slot="150" TIMING="TickTimingStrategy" PACKAGE="common" AREA="#652FD37C" ISUSINGDUPLICATEDAREA="true" />
+            <DEFAULTFOCUSES />
+          </PageInstance>
+          <FOCUSABLE INPUTFILTER="255">
+            <NEIGHBORS />
+          </FOCUSABLE>
+        </Element>
+        <Element slot="58" type="PageInstance" HIDDEN="false" ISDUPLICATABLE="true" MASKMODE="NOMASK">
+          <USERDATA name="p_slot_04">
+            <PROPERTIES />
+          </USERDATA>
+          <KEYFRAMES>
+            <Keyframe name="kf_slot_04" IDX="0" INTERPOLATION="None">
+              <ScaleState INTERPOLATIONFLAGS="0" STATECOLOR="FFFFFFFF" ROTATION="0" ORIGIN.x="0" ORIGIN.y="0" POSITION.x="552" POSITION.y="242" SCALEX="1" SCALEY="1" />
+            </Keyframe>
+          </KEYFRAMES>
+          <PageInstance LABEL="" INDEXOFFSET="0">
+            <MATERIALLINK present="false" />
+            <LINK slot="150" TIMING="TickTimingStrategy" PACKAGE="common" AREA="#652FD37C" ISUSINGDUPLICATEDAREA="true" />
+            <DEFAULTFOCUSES />
+          </PageInstance>
+          <FOCUSABLE INPUTFILTER="255">
+            <NEIGHBORS />
+          </FOCUSABLE>
+        </Element>
+        <Element slot="58" type="PageInstance" HIDDEN="false" ISDUPLICATABLE="true" MASKMODE="NOMASK">
+          <USERDATA name="p_slot_05">
+            <PROPERTIES />
+          </USERDATA>
+          <KEYFRAMES>
+            <Keyframe name="kf_slot_05" IDX="0" INTERPOLATION="None">
+              <ScaleState INTERPOLATIONFLAGS="0" STATECOLOR="FFFFFFFF" ROTATION="0" ORIGIN.x="0" ORIGIN.y="0" POSITION.x="552" POSITION.y="270" SCALEX="1" SCALEY="1" />
+            </Keyframe>
+          </KEYFRAMES>
+          <PageInstance LABEL="" INDEXOFFSET="0">
+            <MATERIALLINK present="false" />
+            <LINK slot="150" TIMING="TickTimingStrategy" PACKAGE="common" AREA="#652FD37C" ISUSINGDUPLICATEDAREA="true" />
+            <DEFAULTFOCUSES />
+          </PageInstance>
+          <FOCUSABLE INPUTFILTER="255">
+            <NEIGHBORS />
+          </FOCUSABLE>
+        </Element>
+        <Element slot="58" type="PageInstance" HIDDEN="false" ISDUPLICATABLE="true" MASKMODE="NOMASK">
+          <USERDATA name="p_slot_06">
+            <PROPERTIES />
+          </USERDATA>
+          <KEYFRAMES>
+            <Keyframe name="kf_slot_06" IDX="0" INTERPOLATION="None">
+              <ScaleState INTERPOLATIONFLAGS="0" STATECOLOR="FFFFFFFF" ROTATION="0" ORIGIN.x="0" ORIGIN.y="0" POSITION.x="552" POSITION.y="298" SCALEX="1" SCALEY="1" />
+            </Keyframe>
+          </KEYFRAMES>
+          <PageInstance LABEL="" INDEXOFFSET="0">
+            <MATERIALLINK present="false" />
+            <LINK slot="150" TIMING="TickTimingStrategy" PACKAGE="common" AREA="#652FD37C" ISUSINGDUPLICATEDAREA="true" />
+            <DEFAULTFOCUSES />
+          </PageInstance>
+          <FOCUSABLE INPUTFILTER="255">
+            <NEIGHBORS />
+          </FOCUSABLE>
+        </Element>
+        <Element slot="58" type="PageInstance" HIDDEN="false" ISDUPLICATABLE="true" MASKMODE="NOMASK">
+          <USERDATA name="p_slot_07">
+            <PROPERTIES />
+          </USERDATA>
+          <KEYFRAMES>
+            <Keyframe name="kf_slot_07" IDX="0" INTERPOLATION="None">
+              <ScaleState INTERPOLATIONFLAGS="0" STATECOLOR="FFFFFFFF" ROTATION="0" ORIGIN.x="0" ORIGIN.y="0" POSITION.x="552" POSITION.y="326" SCALEX="1" SCALEY="1" />
+            </Keyframe>
+          </KEYFRAMES>
+          <PageInstance LABEL="" INDEXOFFSET="0">
+            <MATERIALLINK present="false" />
+            <LINK slot="150" TIMING="TickTimingStrategy" PACKAGE="common" AREA="#652FD37C" ISUSINGDUPLICATEDAREA="true" />
+            <DEFAULTFOCUSES />
+          </PageInstance>
+          <FOCUSABLE INPUTFILTER="255">
+            <NEIGHBORS />
+          </FOCUSABLE>
+        </Element>
+        <Element slot="58" type="PageInstance" HIDDEN="false" ISDUPLICATABLE="true" MASKMODE="NOMASK">
+          <USERDATA name="p_slot_08">
+            <PROPERTIES />
+          </USERDATA>
+          <KEYFRAMES>
+            <Keyframe name="kf_slot_08" IDX="0" INTERPOLATION="None">
+              <ScaleState INTERPOLATIONFLAGS="0" STATECOLOR="FFFFFFFF" ROTATION="0" ORIGIN.x="0" ORIGIN.y="0" POSITION.x="552" POSITION.y="354" SCALEX="1" SCALEY="1" />
+            </Keyframe>
+          </KEYFRAMES>
+          <PageInstance LABEL="" INDEXOFFSET="0">
+            <MATERIALLINK present="false" />
+            <LINK slot="150" TIMING="TickTimingStrategy" PACKAGE="common" AREA="#652FD37C" ISUSINGDUPLICATEDAREA="true" />
+            <DEFAULTFOCUSES />
+          </PageInstance>
+          <FOCUSABLE INPUTFILTER="255">
+            <NEIGHBORS />
+          </FOCUSABLE>
+        </Element>
+        <Element slot="58" type="PageInstance" HIDDEN="false" ISDUPLICATABLE="true" MASKMODE="NOMASK">
+          <USERDATA name="p_slot_09">
+            <PROPERTIES />
+          </USERDATA>
+          <KEYFRAMES>
+            <Keyframe name="kf_slot_09" IDX="0" INTERPOLATION="None">
+              <ScaleState INTERPOLATIONFLAGS="0" STATECOLOR="FFFFFFFF" ROTATION="0" ORIGIN.x="0" ORIGIN.y="0" POSITION.x="552" POSITION.y="382" SCALEX="1" SCALEY="1" />
+            </Keyframe>
+          </KEYFRAMES>
+          <PageInstance LABEL="" INDEXOFFSET="0">
+            <MATERIALLINK present="false" />
+            <LINK slot="150" TIMING="TickTimingStrategy" PACKAGE="common" AREA="#652FD37C" ISUSINGDUPLICATEDAREA="true" />
+            <DEFAULTFOCUSES />
+          </PageInstance>
+          <FOCUSABLE INPUTFILTER="255">
+            <NEIGHBORS />
+          </FOCUSABLE>
+        </Element>
+        <Element slot="58" type="PageInstance" HIDDEN="false" ISDUPLICATABLE="true" MASKMODE="NOMASK">
+          <USERDATA name="p_slot_10">
+            <PROPERTIES />
+          </USERDATA>
+          <KEYFRAMES>
+            <Keyframe name="kf_slot_10" IDX="0" INTERPOLATION="None">
+              <ScaleState INTERPOLATIONFLAGS="0" STATECOLOR="FFFFFFFF" ROTATION="0" ORIGIN.x="0" ORIGIN.y="0" POSITION.x="552" POSITION.y="410" SCALEX="1" SCALEY="1" />
+            </Keyframe>
+          </KEYFRAMES>
+          <PageInstance LABEL="" INDEXOFFSET="0">
+            <MATERIALLINK present="false" />
+            <LINK slot="150" TIMING="TickTimingStrategy" PACKAGE="common" AREA="#652FD37C" ISUSINGDUPLICATEDAREA="true" />
+            <DEFAULTFOCUSES />
+          </PageInstance>
+          <FOCUSABLE INPUTFILTER="255">
+            <NEIGHBORS />
+          </FOCUSABLE>
+        </Element>
+        <Element slot="58" type="PageInstance" HIDDEN="false" ISDUPLICATABLE="true" MASKMODE="NOMASK">
+          <USERDATA name="p_slot_11">
+            <PROPERTIES />
+          </USERDATA>
+          <KEYFRAMES>
+            <Keyframe name="kf_slot_11" IDX="0" INTERPOLATION="None">
+              <ScaleState INTERPOLATIONFLAGS="0" STATECOLOR="FFFFFFFF" ROTATION="0" ORIGIN.x="0" ORIGIN.y="0" POSITION.x="552" POSITION.y="438" SCALEX="1" SCALEY="1" />
+            </Keyframe>
+          </KEYFRAMES>
+          <PageInstance LABEL="" INDEXOFFSET="0">
+            <MATERIALLINK present="false" />
+            <LINK slot="150" TIMING="TickTimingStrategy" PACKAGE="common" AREA="#652FD37C" ISUSINGDUPLICATEDAREA="true" />
+            <DEFAULTFOCUSES />
+          </PageInstance>
+          <FOCUSABLE INPUTFILTER="255">
+            <NEIGHBORS />
+          </FOCUSABLE>
+        </Element>
+        <Element slot="58" type="PageInstance" HIDDEN="false" ISDUPLICATABLE="true" MASKMODE="NOMASK">
+          <USERDATA name="p_slot_12">
+            <PROPERTIES />
+          </USERDATA>
+          <KEYFRAMES>
+            <Keyframe name="kf_slot_12" IDX="0" INTERPOLATION="None">
+              <ScaleState INTERPOLATIONFLAGS="0" STATECOLOR="FFFFFFFF" ROTATION="0" ORIGIN.x="0" ORIGIN.y="0" POSITION.x="552" POSITION.y="466" SCALEX="1" SCALEY="1" />
+            </Keyframe>
+          </KEYFRAMES>
+          <PageInstance LABEL="" INDEXOFFSET="0">
+            <MATERIALLINK present="false" />
+            <LINK slot="150" TIMING="TickTimingStrategy" PACKAGE="common" AREA="#652FD37C" ISUSINGDUPLICATEDAREA="true" />
+            <DEFAULTFOCUSES />
+          </PageInstance>
+          <FOCUSABLE INPUTFILTER="255">
+            <NEIGHBORS />
+          </FOCUSABLE>
+        </Element>
+        <Element slot="58" type="PageInstance" HIDDEN="false" ISDUPLICATABLE="true" MASKMODE="NOMASK">
+          <USERDATA name="p_slot_13">
+            <PROPERTIES />
+          </USERDATA>
+          <KEYFRAMES>
+            <Keyframe name="kf_slot_13" IDX="0" INTERPOLATION="None">
+              <ScaleState INTERPOLATIONFLAGS="0" STATECOLOR="FFFFFFFF" ROTATION="0" ORIGIN.x="0" ORIGIN.y="0" POSITION.x="552" POSITION.y="494" SCALEX="1" SCALEY="1" />
+            </Keyframe>
+          </KEYFRAMES>
+          <PageInstance LABEL="" INDEXOFFSET="0">
+            <MATERIALLINK present="false" />
+            <LINK slot="150" TIMING="TickTimingStrategy" PACKAGE="common" AREA="#652FD37C" ISUSINGDUPLICATEDAREA="true" />
+            <DEFAULTFOCUSES />
+          </PageInstance>
+          <FOCUSABLE INPUTFILTER="255">
+            <NEIGHBORS />
+          </FOCUSABLE>
+        </Element>
+        <Element slot="58" type="PageInstance" HIDDEN="false" ISDUPLICATABLE="true" MASKMODE="NOMASK">
+          <USERDATA name="p_slot_14">
+            <PROPERTIES />
+          </USERDATA>
+          <KEYFRAMES>
+            <Keyframe name="kf_slot_14" IDX="0" INTERPOLATION="None">
+              <ScaleState INTERPOLATIONFLAGS="0" STATECOLOR="FFFFFFFF" ROTATION="0" ORIGIN.x="0" ORIGIN.y="0" POSITION.x="552" POSITION.y="522" SCALEX="1" SCALEY="1" />
+            </Keyframe>
+          </KEYFRAMES>
+          <PageInstance LABEL="" INDEXOFFSET="0">
+            <MATERIALLINK present="false" />
+            <LINK slot="150" TIMING="TickTimingStrategy" PACKAGE="common" AREA="#652FD37C" ISUSINGDUPLICATEDAREA="true" />
+            <DEFAULTFOCUSES />
+          </PageInstance>
+          <FOCUSABLE INPUTFILTER="255">
+            <NEIGHBORS />
+          </FOCUSABLE>
+        </Element>
+        <Element slot="58" type="PageInstance" HIDDEN="false" ISDUPLICATABLE="true" MASKMODE="NOMASK">
+          <USERDATA name="p_slot_15">
+            <PROPERTIES />
+          </USERDATA>
+          <KEYFRAMES>
+            <Keyframe name="kf_slot_15" IDX="0" INTERPOLATION="None">
+              <ScaleState INTERPOLATIONFLAGS="0" STATECOLOR="FFFFFFFF" ROTATION="0" ORIGIN.x="0" ORIGIN.y="0" POSITION.x="552" POSITION.y="550" SCALEX="1" SCALEY="1" />
+            </Keyframe>
+          </KEYFRAMES>
+          <PageInstance LABEL="" INDEXOFFSET="0">
+            <MATERIALLINK present="false" />
+            <LINK slot="150" TIMING="TickTimingStrategy" PACKAGE="common" AREA="#652FD37C" ISUSINGDUPLICATEDAREA="true" />
+            <DEFAULTFOCUSES />
+          </PageInstance>
+          <FOCUSABLE INPUTFILTER="255">
+            <NEIGHBORS />
+          </FOCUSABLE>
+        </Element>
+        <Element slot="58" type="PageInstance" HIDDEN="false" ISDUPLICATABLE="true" MASKMODE="NOMASK">
+          <USERDATA name="p_slot_16">
+            <PROPERTIES />
+          </USERDATA>
+          <KEYFRAMES>
+            <Keyframe name="kf_slot_16" IDX="0" INTERPOLATION="None">
+              <ScaleState INTERPOLATIONFLAGS="0" STATECOLOR="FFFFFFFF" ROTATION="0" ORIGIN.x="0" ORIGIN.y="0" POSITION.x="552" POSITION.y="578" SCALEX="1" SCALEY="1" />
+            </Keyframe>
+          </KEYFRAMES>
+          <PageInstance LABEL="" INDEXOFFSET="0">
+            <MATERIALLINK present="false" />
+            <LINK slot="150" TIMING="TickTimingStrategy" PACKAGE="common" AREA="#652FD37C" ISUSINGDUPLICATEDAREA="true" />
+            <DEFAULTFOCUSES />
+          </PageInstance>
+          <FOCUSABLE INPUTFILTER="255">
+            <NEIGHBORS />
+          </FOCUSABLE>
+        </Element>
+        <Element slot="58" type="PageInstance" HIDDEN="false" ISDUPLICATABLE="true" MASKMODE="NOMASK">
+          <USERDATA name="p_slot_17">
+            <PROPERTIES />
+          </USERDATA>
+          <KEYFRAMES>
+            <Keyframe name="kf_slot_17" IDX="0" INTERPOLATION="None">
+              <ScaleState INTERPOLATIONFLAGS="0" STATECOLOR="FFFFFFFF" ROTATION="0" ORIGIN.x="0" ORIGIN.y="0" POSITION.x="552" POSITION.y="606" SCALEX="1" SCALEY="1" />
+            </Keyframe>
+          </KEYFRAMES>
+          <PageInstance LABEL="" INDEXOFFSET="0">
+            <MATERIALLINK present="false" />
+            <LINK slot="150" TIMING="TickTimingStrategy" PACKAGE="common" AREA="#652FD37C" ISUSINGDUPLICATEDAREA="true" />
+            <DEFAULTFOCUSES />
+          </PageInstance>
+          <FOCUSABLE INPUTFILTER="255">
+            <NEIGHBORS />
+          </FOCUSABLE>
+        </Element>
+        <Element slot="58" type="PageInstance" HIDDEN="false" ISDUPLICATABLE="true" MASKMODE="NOMASK">
+          <USERDATA name="p_slot_18">
+            <PROPERTIES />
+          </USERDATA>
+          <KEYFRAMES>
+            <Keyframe name="kf_slot_18" IDX="0" INTERPOLATION="None">
+              <ScaleState INTERPOLATIONFLAGS="0" STATECOLOR="FFFFFFFF" ROTATION="0" ORIGIN.x="0" ORIGIN.y="0" POSITION.x="552" POSITION.y="634" SCALEX="1" SCALEY="1" />
+            </Keyframe>
+          </KEYFRAMES>
+          <PageInstance LABEL="" INDEXOFFSET="0">
+            <MATERIALLINK present="false" />
+            <LINK slot="150" TIMING="TickTimingStrategy" PACKAGE="common" AREA="#652FD37C" ISUSINGDUPLICATEDAREA="true" />
+            <DEFAULTFOCUSES />
+          </PageInstance>
+          <FOCUSABLE INPUTFILTER="255">
+            <NEIGHBORS />
+          </FOCUSABLE>
+        </Element>
+        <Element slot="58" type="PageInstance" HIDDEN="false" ISDUPLICATABLE="true" MASKMODE="NOMASK">
+          <USERDATA name="p_slot_19">
+            <PROPERTIES />
+          </USERDATA>
+          <KEYFRAMES>
+            <Keyframe name="kf_slot_19" IDX="0" INTERPOLATION="None">
+              <ScaleState INTERPOLATIONFLAGS="0" STATECOLOR="FFFFFFFF" ROTATION="0" ORIGIN.x="0" ORIGIN.y="0" POSITION.x="552" POSITION.y="662" SCALEX="1" SCALEY="1" />
+            </Keyframe>
+          </KEYFRAMES>
+          <PageInstance LABEL="" INDEXOFFSET="0">
+            <MATERIALLINK present="false" />
+            <LINK slot="150" TIMING="TickTimingStrategy" PACKAGE="common" AREA="#652FD37C" ISUSINGDUPLICATEDAREA="true" />
+            <DEFAULTFOCUSES />
+          </PageInstance>
+          <FOCUSABLE INPUTFILTER="255">
+            <NEIGHBORS />
+          </FOCUSABLE>
+        </Element>
+        <Element slot="58" type="PageInstance" HIDDEN="false" ISDUPLICATABLE="true" MASKMODE="NOMASK">
+          <USERDATA name="p_slot_20">
+            <PROPERTIES />
+          </USERDATA>
+          <KEYFRAMES>
+            <Keyframe name="kf_slot_20" IDX="0" INTERPOLATION="None">
+              <ScaleState INTERPOLATIONFLAGS="0" STATECOLOR="FFFFFFFF" ROTATION="0" ORIGIN.x="0" ORIGIN.y="0" POSITION.x="552" POSITION.y="690" SCALEX="1" SCALEY="1" />
+            </Keyframe>
+          </KEYFRAMES>
+          <PageInstance LABEL="" INDEXOFFSET="0">
+            <MATERIALLINK present="false" />
+            <LINK slot="150" TIMING="TickTimingStrategy" PACKAGE="common" AREA="#652FD37C" ISUSINGDUPLICATEDAREA="true" />
+            <DEFAULTFOCUSES />
+          </PageInstance>
+          <FOCUSABLE INPUTFILTER="255">
+            <NEIGHBORS />
+          </FOCUSABLE>
+        </Element>
+        <Element slot="58" type="PageInstance" HIDDEN="false" ISDUPLICATABLE="true" MASKMODE="NOMASK">
+          <USERDATA name="p_slider_01">
+            <PROPERTIES />
+          </USERDATA>
+          <KEYFRAMES>
+            <Keyframe name="kf_slider_01" IDX="0" INTERPOLATION="None">
+              <ScaleState INTERPOLATIONFLAGS="0" STATECOLOR="FFFFFFFF" ROTATION="0" ORIGIN.x="0" ORIGIN.y="0" POSITION.x="552" POSITION.y="158" SCALEX="1" SCALEY="1" />
+            </Keyframe>
+          </KEYFRAMES>
+          <PageInstance LABEL="" INDEXOFFSET="0">
+            <MATERIALLINK present="false" />
+            <LINK slot="150" TIMING="TickTimingStrategy" PACKAGE="common" AREA="#62EA6603" ISUSINGDUPLICATEDAREA="true" />
+            <DEFAULTFOCUSES />
+          </PageInstance>
+          <FOCUSABLE INPUTFILTER="255">
+            <NEIGHBORS />
+          </FOCUSABLE>
+        </Element>
+        <Element slot="58" type="PageInstance" HIDDEN="false" ISDUPLICATABLE="true" MASKMODE="NOMASK">
+          <USERDATA name="p_slider_02">
+            <PROPERTIES />
+          </USERDATA>
+          <KEYFRAMES>
+            <Keyframe name="kf_slider_02" IDX="0" INTERPOLATION="None">
+              <ScaleState INTERPOLATIONFLAGS="0" STATECOLOR="FFFFFFFF" ROTATION="0" ORIGIN.x="0" ORIGIN.y="0" POSITION.x="552" POSITION.y="186" SCALEX="1" SCALEY="1" />
+            </Keyframe>
+          </KEYFRAMES>
+          <PageInstance LABEL="" INDEXOFFSET="0">
+            <MATERIALLINK present="false" />
+            <LINK slot="150" TIMING="TickTimingStrategy" PACKAGE="common" AREA="#62EA6603" ISUSINGDUPLICATEDAREA="true" />
+            <DEFAULTFOCUSES />
+          </PageInstance>
+          <FOCUSABLE INPUTFILTER="255">
+            <NEIGHBORS />
+          </FOCUSABLE>
+        </Element>
+        <Element slot="58" type="PageInstance" HIDDEN="false" ISDUPLICATABLE="true" MASKMODE="NOMASK">
+          <USERDATA name="p_slider_03">
+            <PROPERTIES />
+          </USERDATA>
+          <KEYFRAMES>
+            <Keyframe name="kf_slider_03" IDX="0" INTERPOLATION="None">
+              <ScaleState INTERPOLATIONFLAGS="0" STATECOLOR="FFFFFFFF" ROTATION="0" ORIGIN.x="0" ORIGIN.y="0" POSITION.x="552" POSITION.y="214" SCALEX="1" SCALEY="1" />
+            </Keyframe>
+          </KEYFRAMES>
+          <PageInstance LABEL="" INDEXOFFSET="0">
+            <MATERIALLINK present="false" />
+            <LINK slot="150" TIMING="TickTimingStrategy" PACKAGE="common" AREA="#62EA6603" ISUSINGDUPLICATEDAREA="true" />
+            <DEFAULTFOCUSES />
+          </PageInstance>
+          <FOCUSABLE INPUTFILTER="255">
+            <NEIGHBORS />
+          </FOCUSABLE>
+        </Element>
+        <Element slot="58" type="PageInstance" HIDDEN="false" ISDUPLICATABLE="true" MASKMODE="NOMASK">
+          <USERDATA name="p_slider_04">
+            <PROPERTIES />
+          </USERDATA>
+          <KEYFRAMES>
+            <Keyframe name="kf_slider_04" IDX="0" INTERPOLATION="None">
+              <ScaleState INTERPOLATIONFLAGS="0" STATECOLOR="FFFFFFFF" ROTATION="0" ORIGIN.x="0" ORIGIN.y="0" POSITION.x="552" POSITION.y="242" SCALEX="1" SCALEY="1" />
+            </Keyframe>
+          </KEYFRAMES>
+          <PageInstance LABEL="" INDEXOFFSET="0">
+            <MATERIALLINK present="false" />
+            <LINK slot="150" TIMING="TickTimingStrategy" PACKAGE="common" AREA="#62EA6603" ISUSINGDUPLICATEDAREA="true" />
+            <DEFAULTFOCUSES />
+          </PageInstance>
+          <FOCUSABLE INPUTFILTER="255">
+            <NEIGHBORS />
+          </FOCUSABLE>
+        </Element>
+        <Element slot="58" type="PageInstance" HIDDEN="false" ISDUPLICATABLE="true" MASKMODE="NOMASK">
+          <USERDATA name="p_slider_05">
+            <PROPERTIES />
+          </USERDATA>
+          <KEYFRAMES>
+            <Keyframe name="kf_slider_05" IDX="0" INTERPOLATION="None">
+              <ScaleState INTERPOLATIONFLAGS="0" STATECOLOR="FFFFFFFF" ROTATION="0" ORIGIN.x="0" ORIGIN.y="0" POSITION.x="552" POSITION.y="270" SCALEX="1" SCALEY="1" />
+            </Keyframe>
+          </KEYFRAMES>
+          <PageInstance LABEL="" INDEXOFFSET="0">
+            <MATERIALLINK present="false" />
+            <LINK slot="150" TIMING="TickTimingStrategy" PACKAGE="common" AREA="#62EA6603" ISUSINGDUPLICATEDAREA="true" />
+            <DEFAULTFOCUSES />
+          </PageInstance>
+          <FOCUSABLE INPUTFILTER="255">
+            <NEIGHBORS />
+          </FOCUSABLE>
+        </Element>
+        <Element slot="58" type="PageInstance" HIDDEN="false" ISDUPLICATABLE="true" MASKMODE="NOMASK">
+          <USERDATA name="p_slider_06">
+            <PROPERTIES />
+          </USERDATA>
+          <KEYFRAMES>
+            <Keyframe name="kf_slider_06" IDX="0" INTERPOLATION="None">
+              <ScaleState INTERPOLATIONFLAGS="0" STATECOLOR="FFFFFFFF" ROTATION="0" ORIGIN.x="0" ORIGIN.y="0" POSITION.x="552" POSITION.y="298" SCALEX="1" SCALEY="1" />
+            </Keyframe>
+          </KEYFRAMES>
+          <PageInstance LABEL="" INDEXOFFSET="0">
+            <MATERIALLINK present="false" />
+            <LINK slot="150" TIMING="TickTimingStrategy" PACKAGE="common" AREA="#62EA6603" ISUSINGDUPLICATEDAREA="true" />
+            <DEFAULTFOCUSES />
+          </PageInstance>
+          <FOCUSABLE INPUTFILTER="255">
+            <NEIGHBORS />
+          </FOCUSABLE>
+        </Element>
+        <Element slot="58" type="PageInstance" HIDDEN="false" ISDUPLICATABLE="true" MASKMODE="NOMASK">
+          <USERDATA name="p_slider_07">
+            <PROPERTIES />
+          </USERDATA>
+          <KEYFRAMES>
+            <Keyframe name="kf_slider_07" IDX="0" INTERPOLATION="None">
+              <ScaleState INTERPOLATIONFLAGS="0" STATECOLOR="FFFFFFFF" ROTATION="0" ORIGIN.x="0" ORIGIN.y="0" POSITION.x="552" POSITION.y="326" SCALEX="1" SCALEY="1" />
+            </Keyframe>
+          </KEYFRAMES>
+          <PageInstance LABEL="" INDEXOFFSET="0">
+            <MATERIALLINK present="false" />
+            <LINK slot="150" TIMING="TickTimingStrategy" PACKAGE="common" AREA="#62EA6603" ISUSINGDUPLICATEDAREA="true" />
+            <DEFAULTFOCUSES />
+          </PageInstance>
+          <FOCUSABLE INPUTFILTER="255">
+            <NEIGHBORS />
+          </FOCUSABLE>
+        </Element>
+        <Element slot="58" type="PageInstance" HIDDEN="false" ISDUPLICATABLE="true" MASKMODE="NOMASK">
+          <USERDATA name="p_slider_08">
+            <PROPERTIES />
+          </USERDATA>
+          <KEYFRAMES>
+            <Keyframe name="kf_slider_08" IDX="0" INTERPOLATION="None">
+              <ScaleState INTERPOLATIONFLAGS="0" STATECOLOR="FFFFFFFF" ROTATION="0" ORIGIN.x="0" ORIGIN.y="0" POSITION.x="552" POSITION.y="354" SCALEX="1" SCALEY="1" />
+            </Keyframe>
+          </KEYFRAMES>
+          <PageInstance LABEL="" INDEXOFFSET="0">
+            <MATERIALLINK present="false" />
+            <LINK slot="150" TIMING="TickTimingStrategy" PACKAGE="common" AREA="#62EA6603" ISUSINGDUPLICATEDAREA="true" />
+            <DEFAULTFOCUSES />
+          </PageInstance>
+          <FOCUSABLE INPUTFILTER="255">
+            <NEIGHBORS />
+          </FOCUSABLE>
+        </Element>
+        <Element slot="58" type="PageInstance" HIDDEN="false" ISDUPLICATABLE="true" MASKMODE="NOMASK">
+          <USERDATA name="p_slider_09">
+            <PROPERTIES />
+          </USERDATA>
+          <KEYFRAMES>
+            <Keyframe name="kf_slider_09" IDX="0" INTERPOLATION="None">
+              <ScaleState INTERPOLATIONFLAGS="0" STATECOLOR="FFFFFFFF" ROTATION="0" ORIGIN.x="0" ORIGIN.y="0" POSITION.x="552" POSITION.y="382" SCALEX="1" SCALEY="1" />
+            </Keyframe>
+          </KEYFRAMES>
+          <PageInstance LABEL="" INDEXOFFSET="0">
+            <MATERIALLINK present="false" />
+            <LINK slot="150" TIMING="TickTimingStrategy" PACKAGE="common" AREA="#62EA6603" ISUSINGDUPLICATEDAREA="true" />
+            <DEFAULTFOCUSES />
+          </PageInstance>
+          <FOCUSABLE INPUTFILTER="255">
+            <NEIGHBORS />
+          </FOCUSABLE>
+        </Element>
+        <Element slot="58" type="PageInstance" HIDDEN="false" ISDUPLICATABLE="true" MASKMODE="NOMASK">
+          <USERDATA name="p_slider_10">
+            <PROPERTIES />
+          </USERDATA>
+          <KEYFRAMES>
+            <Keyframe name="kf_slider_10" IDX="0" INTERPOLATION="None">
+              <ScaleState INTERPOLATIONFLAGS="0" STATECOLOR="FFFFFFFF" ROTATION="0" ORIGIN.x="0" ORIGIN.y="0" POSITION.x="552" POSITION.y="410" SCALEX="1" SCALEY="1" />
+            </Keyframe>
+          </KEYFRAMES>
+          <PageInstance LABEL="" INDEXOFFSET="0">
+            <MATERIALLINK present="false" />
+            <LINK slot="150" TIMING="TickTimingStrategy" PACKAGE="common" AREA="#62EA6603" ISUSINGDUPLICATEDAREA="true" />
+            <DEFAULTFOCUSES />
+          </PageInstance>
+          <FOCUSABLE INPUTFILTER="255">
+            <NEIGHBORS />
+          </FOCUSABLE>
+        </Element>
+        <Element slot="58" type="PageInstance" HIDDEN="false" ISDUPLICATABLE="true" MASKMODE="NOMASK">
+          <USERDATA name="p_slider_11">
+            <PROPERTIES />
+          </USERDATA>
+          <KEYFRAMES>
+            <Keyframe name="kf_slider_11" IDX="0" INTERPOLATION="None">
+              <ScaleState INTERPOLATIONFLAGS="0" STATECOLOR="FFFFFFFF" ROTATION="0" ORIGIN.x="0" ORIGIN.y="0" POSITION.x="552" POSITION.y="438" SCALEX="1" SCALEY="1" />
+            </Keyframe>
+          </KEYFRAMES>
+          <PageInstance LABEL="" INDEXOFFSET="0">
+            <MATERIALLINK present="false" />
+            <LINK slot="150" TIMING="TickTimingStrategy" PACKAGE="common" AREA="#62EA6603" ISUSINGDUPLICATEDAREA="true" />
+            <DEFAULTFOCUSES />
+          </PageInstance>
+          <FOCUSABLE INPUTFILTER="255">
+            <NEIGHBORS />
+          </FOCUSABLE>
+        </Element>
+        <Element slot="58" type="PageInstance" HIDDEN="false" ISDUPLICATABLE="true" MASKMODE="NOMASK">
+          <USERDATA name="p_slider_12">
+            <PROPERTIES />
+          </USERDATA>
+          <KEYFRAMES>
+            <Keyframe name="kf_slider_12" IDX="0" INTERPOLATION="None">
+              <ScaleState INTERPOLATIONFLAGS="0" STATECOLOR="FFFFFFFF" ROTATION="0" ORIGIN.x="0" ORIGIN.y="0" POSITION.x="552" POSITION.y="466" SCALEX="1" SCALEY="1" />
+            </Keyframe>
+          </KEYFRAMES>
+          <PageInstance LABEL="" INDEXOFFSET="0">
+            <MATERIALLINK present="false" />
+            <LINK slot="150" TIMING="TickTimingStrategy" PACKAGE="common" AREA="#62EA6603" ISUSINGDUPLICATEDAREA="true" />
+            <DEFAULTFOCUSES />
+          </PageInstance>
+          <FOCUSABLE INPUTFILTER="255">
+            <NEIGHBORS />
+          </FOCUSABLE>
+        </Element>
+        <Element slot="58" type="PageInstance" HIDDEN="false" ISDUPLICATABLE="true" MASKMODE="NOMASK">
+          <USERDATA name="p_slider_13">
+            <PROPERTIES />
+          </USERDATA>
+          <KEYFRAMES>
+            <Keyframe name="kf_slider_13" IDX="0" INTERPOLATION="None">
+              <ScaleState INTERPOLATIONFLAGS="0" STATECOLOR="FFFFFFFF" ROTATION="0" ORIGIN.x="0" ORIGIN.y="0" POSITION.x="552" POSITION.y="494" SCALEX="1" SCALEY="1" />
+            </Keyframe>
+          </KEYFRAMES>
+          <PageInstance LABEL="" INDEXOFFSET="0">
+            <MATERIALLINK present="false" />
+            <LINK slot="150" TIMING="TickTimingStrategy" PACKAGE="common" AREA="#62EA6603" ISUSINGDUPLICATEDAREA="true" />
+            <DEFAULTFOCUSES />
+          </PageInstance>
+          <FOCUSABLE INPUTFILTER="255">
+            <NEIGHBORS />
+          </FOCUSABLE>
+        </Element>
+        <Element slot="58" type="PageInstance" HIDDEN="false" ISDUPLICATABLE="true" MASKMODE="NOMASK">
+          <USERDATA name="p_slider_14">
+            <PROPERTIES />
+          </USERDATA>
+          <KEYFRAMES>
+            <Keyframe name="kf_slider_14" IDX="0" INTERPOLATION="None">
+              <ScaleState INTERPOLATIONFLAGS="0" STATECOLOR="FFFFFFFF" ROTATION="0" ORIGIN.x="0" ORIGIN.y="0" POSITION.x="552" POSITION.y="522" SCALEX="1" SCALEY="1" />
+            </Keyframe>
+          </KEYFRAMES>
+          <PageInstance LABEL="" INDEXOFFSET="0">
+            <MATERIALLINK present="false" />
+            <LINK slot="150" TIMING="TickTimingStrategy" PACKAGE="common" AREA="#62EA6603" ISUSINGDUPLICATEDAREA="true" />
+            <DEFAULTFOCUSES />
+          </PageInstance>
+          <FOCUSABLE INPUTFILTER="255">
+            <NEIGHBORS />
+          </FOCUSABLE>
+        </Element>
+        <Element slot="58" type="PageInstance" HIDDEN="false" ISDUPLICATABLE="true" MASKMODE="NOMASK">
+          <USERDATA name="p_slider_15">
+            <PROPERTIES />
+          </USERDATA>
+          <KEYFRAMES>
+            <Keyframe name="kf_slider_15" IDX="0" INTERPOLATION="None">
+              <ScaleState INTERPOLATIONFLAGS="0" STATECOLOR="FFFFFFFF" ROTATION="0" ORIGIN.x="0" ORIGIN.y="0" POSITION.x="552" POSITION.y="550" SCALEX="1" SCALEY="1" />
+            </Keyframe>
+          </KEYFRAMES>
+          <PageInstance LABEL="" INDEXOFFSET="0">
+            <MATERIALLINK present="false" />
+            <LINK slot="150" TIMING="TickTimingStrategy" PACKAGE="common" AREA="#62EA6603" ISUSINGDUPLICATEDAREA="true" />
+            <DEFAULTFOCUSES />
+          </PageInstance>
+          <FOCUSABLE INPUTFILTER="255">
+            <NEIGHBORS />
+          </FOCUSABLE>
+        </Element>
+        <Element slot="58" type="PageInstance" HIDDEN="false" ISDUPLICATABLE="true" MASKMODE="NOMASK">
+          <USERDATA name="p_slider_16">
+            <PROPERTIES />
+          </USERDATA>
+          <KEYFRAMES>
+            <Keyframe name="kf_slider_16" IDX="0" INTERPOLATION="None">
+              <ScaleState INTERPOLATIONFLAGS="0" STATECOLOR="FFFFFFFF" ROTATION="0" ORIGIN.x="0" ORIGIN.y="0" POSITION.x="552" POSITION.y="578" SCALEX="1" SCALEY="1" />
+            </Keyframe>
+          </KEYFRAMES>
+          <PageInstance LABEL="" INDEXOFFSET="0">
+            <MATERIALLINK present="false" />
+            <LINK slot="150" TIMING="TickTimingStrategy" PACKAGE="common" AREA="#62EA6603" ISUSINGDUPLICATEDAREA="true" />
+            <DEFAULTFOCUSES />
+          </PageInstance>
+          <FOCUSABLE INPUTFILTER="255">
+            <NEIGHBORS />
+          </FOCUSABLE>
+        </Element>
+        <Element slot="58" type="PageInstance" HIDDEN="false" ISDUPLICATABLE="true" MASKMODE="NOMASK">
+          <USERDATA name="p_slider_17">
+            <PROPERTIES />
+          </USERDATA>
+          <KEYFRAMES>
+            <Keyframe name="kf_slider_17" IDX="0" INTERPOLATION="None">
+              <ScaleState INTERPOLATIONFLAGS="0" STATECOLOR="FFFFFFFF" ROTATION="0" ORIGIN.x="0" ORIGIN.y="0" POSITION.x="552" POSITION.y="606" SCALEX="1" SCALEY="1" />
+            </Keyframe>
+          </KEYFRAMES>
+          <PageInstance LABEL="" INDEXOFFSET="0">
+            <MATERIALLINK present="false" />
+            <LINK slot="150" TIMING="TickTimingStrategy" PACKAGE="common" AREA="#62EA6603" ISUSINGDUPLICATEDAREA="true" />
+            <DEFAULTFOCUSES />
+          </PageInstance>
+          <FOCUSABLE INPUTFILTER="255">
+            <NEIGHBORS />
+          </FOCUSABLE>
+        </Element>
+        <Element slot="58" type="PageInstance" HIDDEN="false" ISDUPLICATABLE="true" MASKMODE="NOMASK">
+          <USERDATA name="p_slider_18">
+            <PROPERTIES />
+          </USERDATA>
+          <KEYFRAMES>
+            <Keyframe name="kf_slider_18" IDX="0" INTERPOLATION="None">
+              <ScaleState INTERPOLATIONFLAGS="0" STATECOLOR="FFFFFFFF" ROTATION="0" ORIGIN.x="0" ORIGIN.y="0" POSITION.x="552" POSITION.y="634" SCALEX="1" SCALEY="1" />
+            </Keyframe>
+          </KEYFRAMES>
+          <PageInstance LABEL="" INDEXOFFSET="0">
+            <MATERIALLINK present="false" />
+            <LINK slot="150" TIMING="TickTimingStrategy" PACKAGE="common" AREA="#62EA6603" ISUSINGDUPLICATEDAREA="true" />
+            <DEFAULTFOCUSES />
+          </PageInstance>
+          <FOCUSABLE INPUTFILTER="255">
+            <NEIGHBORS />
+          </FOCUSABLE>
+        </Element>
+        <Element slot="58" type="PageInstance" HIDDEN="false" ISDUPLICATABLE="true" MASKMODE="NOMASK">
+          <USERDATA name="p_slider_19">
+            <PROPERTIES />
+          </USERDATA>
+          <KEYFRAMES>
+            <Keyframe name="kf_slider_19" IDX="0" INTERPOLATION="None">
+              <ScaleState INTERPOLATIONFLAGS="0" STATECOLOR="FFFFFFFF" ROTATION="0" ORIGIN.x="0" ORIGIN.y="0" POSITION.x="552" POSITION.y="662" SCALEX="1" SCALEY="1" />
+            </Keyframe>
+          </KEYFRAMES>
+          <PageInstance LABEL="" INDEXOFFSET="0">
+            <MATERIALLINK present="false" />
+            <LINK slot="150" TIMING="TickTimingStrategy" PACKAGE="common" AREA="#62EA6603" ISUSINGDUPLICATEDAREA="true" />
+            <DEFAULTFOCUSES />
+          </PageInstance>
+          <FOCUSABLE INPUTFILTER="255">
+            <NEIGHBORS />
+          </FOCUSABLE>
+        </Element>
+        <Element slot="58" type="PageInstance" HIDDEN="false" ISDUPLICATABLE="true" MASKMODE="NOMASK">
+          <USERDATA name="p_slider_20">
+            <PROPERTIES />
+          </USERDATA>
+          <KEYFRAMES>
+            <Keyframe name="kf_slider_20" IDX="0" INTERPOLATION="None">
+              <ScaleState INTERPOLATIONFLAGS="0" STATECOLOR="FFFFFFFF" ROTATION="0" ORIGIN.x="0" ORIGIN.y="0" POSITION.x="552" POSITION.y="690" SCALEX="1" SCALEY="1" />
+            </Keyframe>
+          </KEYFRAMES>
+          <PageInstance LABEL="" INDEXOFFSET="0">
+            <MATERIALLINK present="false" />
+            <LINK slot="150" TIMING="TickTimingStrategy" PACKAGE="common" AREA="#62EA6603" ISUSINGDUPLICATEDAREA="true" />
+            <DEFAULTFOCUSES />
+          </PageInstance>
+          <FOCUSABLE INPUTFILTER="255">
+            <NEIGHBORS />
+          </FOCUSABLE>
+        </Element>
+        <Element slot="33" type="AreaInstance" HIDDEN="false" ISDUPLICATABLE="true" MASKMODE="NOMASK">
+          <USERDATA name="#5B36589B">
+            <PROPERTIES />
+          </USERDATA>
+          <KEYFRAMES>
+            <Keyframe name="#D05B167C" IDX="0" INTERPOLATION="None">
+              <ScaleState INTERPOLATIONFLAGS="0" STATECOLOR="FFFFFFFF" ROTATION="0" ORIGIN.x="0" ORIGIN.y="0" POSITION.x="65510" POSITION.y="65510" SCALEX="0.99375" SCALEY="1.0570313" />
+            </Keyframe>
+          </KEYFRAMES>
+          <AreaInstance LABEL="" INDEXOFFSET="0">
+            <MATERIALLINK present="false" />
+            <LINK slot="152" TIMING="SyncTimingStrategy" PACKAGE="common" AREA="#5B36589B" ISUSINGDUPLICATEDAREA="false" />
+          </AreaInstance>
+        </Element>
+        <Element slot="58" type="PageInstance" HIDDEN="false" ISDUPLICATABLE="true" MASKMODE="NOMASK">
+          <USERDATA name="#E58F0F6C">
+            <PROPERTIES />
+          </USERDATA>
+          <KEYFRAMES>
+            <Keyframe name="#807379A8" IDX="0" INTERPOLATION="Linear">
+              <ScaleState INTERPOLATIONFLAGS="0" STATECOLOR="00FFFFFF" ROTATION="0" ORIGIN.x="0" ORIGIN.y="0" POSITION.x="0" POSITION.y="0" SCALEX="1" SCALEY="1" />
+            </Keyframe>
+            <Keyframe name="#354DB6C3" IDX="10" INTERPOLATION="None">
+              <ScaleState INTERPOLATIONFLAGS="0" STATECOLOR="00FFFFFF" ROTATION="0" ORIGIN.x="0" ORIGIN.y="0" POSITION.x="0" POSITION.y="0" SCALEX="1" SCALEY="1" />
+            </Keyframe>
+            <Keyframe name="#DC2E13F6" IDX="16" INTERPOLATION="Root">
+              <ScaleState INTERPOLATIONFLAGS="1" STATECOLOR="FFFFFFFF" ROTATION="0" ORIGIN.x="0" ORIGIN.y="0" POSITION.x="0" POSITION.y="0" SCALEX="1" SCALEY="1" />
+            </Keyframe>
+          </KEYFRAMES>
+          <PageInstance LABEL="" INDEXOFFSET="0">
+            <MATERIALLINK present="false" />
+            <LINK slot="150" TIMING="TickTimingStrategy" PACKAGE="common" AREA="p_prompts_navbar" ISUSINGDUPLICATEDAREA="true" />
+            <DEFAULTFOCUSES />
+          </PageInstance>
+          <FOCUSABLE INPUTFILTER="255">
+            <NEIGHBORS />
+          </FOCUSABLE>
+        </Element>
+        <Element slot="74" type="Image" HIDDEN="false" ISDUPLICATABLE="true" MASKMODE="NOMASK">
+          <USERDATA name="#E82DE1C0">
+            <PROPERTIES />
+          </USERDATA>
+          <KEYFRAMES>
+            <Keyframe name="#D4BBAE6B" IDX="0" INTERPOLATION="Linear">
+              <ImageState INTERPOLATIONFLAGS="0" STATECOLOR="FFFFFFFF" ROTATION="0" ORIGIN.x="10" ORIGIN.y="10" LEFT="65376" RIGHT="1120" TOP="65496" BOTTOM="760" SHADOWCOLOR="FFFFFFFF" SHADOWOFFSETX="0" SHADOWOFFSETY="0" TILING.x="1" TILING.y="1" OFFSET.x="0" OFFSET.y="0" FLIPHORIZONTAL="false" FLIPVERTICAL="false" ACTUALSIZE="false" COLOR1="FFFFFFFF" COLOR2="FFFFFFFF" COLOR3="FFFFFFFF" COLOR4="FFFFFFFF" />
+            </Keyframe>
+          </KEYFRAMES>
+          <Image BLENDINGMODE="Modulate" ALPHABLENDFIRST="false" ADDRESSINGMODEU="Clamp" ADDRESSINGMODEV="Clamp">
+            <MATERIALLINK present="true" id="#E82DE1C0" PACKAGE="" />
+          </Image>
+        </Element>
+        <Element slot="50" type="Text" HIDDEN="false" ISDUPLICATABLE="true" MASKMODE="NOMASK">
+          <USERDATA name="fcvr_note"><PROPERTIES /></USERDATA>
+          <KEYFRAMES>
+            <Keyframe name="note_idle" IDX="0" INTERPOLATION="None">
+              <TextState INTERPOLATIONFLAGS="0" STATECOLOR="FF100F0D" ROTATION="0" ORIGIN.x="0" ORIGIN.y="0" LEFT="74" RIGHT="466" TOP="286" BOTTOM="506" OFFSETY="0" ABSOFFSETY="0" SHADOWCOLOR="FF000000" HEIGHT="24" SHADOWOFFSETX="0" SHADOWOFFSETY="0" LEADING="28" TRACKING="0" />
+            </Keyframe>
+          </KEYFRAMES>
+          <Text useStringTable="false" STRING="Right stick in the driver's seat&#10;&#10;Flick down twice - power on or off&#10;Hold up - next track (or turn on)&#10;Hold down - previous track&#10;&#10;Default hold time is 1 second." ALIGNMENTX="LEFT" ALIGNMENTY="TOP" WRAPPING="true" CLIPPING="true" ELLIPSIS="false" AUTOSIZED="false" BOLD="false" ITALICS="false" UNDERLINED="false" BLENDINGMODE="Normal" ALPHABLENDFIRST="false">
+            <FONTFAMILY present="true" id="#5B34AD62" PACKAGE="\fonts.mgb" />
+          </Text>
+        </Element>
+      </CHILDREN>
+      <DEFAULT_ELEMENTS>
+        <DEFAULT_ELEMENT CONTROLLER="255" ID="p_menu_nav" />
+      </DEFAULT_ELEMENTS>
+    </Area>
   </CHILDREN>
   <GENERICOBJECTTABLE name="fc2vr">
     <GENERICOBJECTS>
@@ -12241,6 +13238,9 @@
       </GENERICOBJECT>
       <GENERICOBJECT name="FC2VR_BTNHELP">
         <LINK slot="101" LASTOBJECTTYPE="Page" IDS="fc2vr FC2VR_BTNHELP" />
+      </GENERICOBJECT>
+      <GENERICOBJECT name="FC2VR_IMMERSION">
+        <LINK slot="101" LASTOBJECTTYPE="Page" IDS="fc2vr FC2VR_IMMERSION" />
       </GENERICOBJECT>
     </GENERICOBJECTS>
   </GENERICOBJECTTABLE>

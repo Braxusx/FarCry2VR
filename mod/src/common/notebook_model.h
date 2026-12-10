@@ -8,7 +8,7 @@
 #include "gameplay_bindings.h"
 
 namespace notebook {
-enum class Page { Root, Comfort, Controls, Hud, Shadows, Bindings, Movement, Vehicles, Weapons, Picture, Gameplay, BindingHelp, Count };
+enum class Page { Root, Comfort, Controls, Hud, Shadows, Bindings, Movement, Vehicles, Weapons, Picture, Gameplay, BindingHelp, Immersion, Count };
 enum class Id {
     Turning, SmoothSpeed, Height, Cinematic, SteadyCamera,
     MovementDirection, FullTurn, StickPitch, ScopeNeedsGrip, ThrowArc, ThrowArcRight, PhysicalGrenades,
@@ -16,7 +16,7 @@ enum class Id {
     HudScale, MenuDistance, MenuWidth, HidePrompts, HideHurt, AmmoPanel, GrenadePanel,
     MapClock, Clock24, MapHealth, ReticleDot, ScopeCrosshair,
     ShadowExpanded, ShadowReach, ShareShadows,
-    BindReload, BindUse, BindWeaponCycle, BindMap, BindGrenade, BindJump, BindCrouch, BindHeal, ManualPump, RoomScale, ArmSwingSprint, MotionSteering, SteeringDirect, SteeringLock, HandbrakeA, SteadyHands, FreezeReload, NoIdle, QuestAlignment, MacheteHits, ContactPush, TurretMotion, TurretInvert, Climbing, NpcGrab, NoColorFilter, NoRimLight, HeadsetBodyYaw, GrassHeadYawFix, DesktopMirror, CullMode, MalariaAttacks, UnlimitedPills, ProtectBuggy, ProtectGlider, ProtectATV, WeaponGrip, HolsterLayout, HolsterReach, HolsterHipDepth, HolsterHaptics, SpasPump, ChargingInput, HideStatusHud, TutorialCards, PistolReload, RifleReload, ShotgunReload, PhysicalUnjam, ManualRepair, MacheteTrigger, Count
+    BindReload, BindUse, BindWeaponCycle, BindMap, BindGrenade, BindJump, BindCrouch, BindHeal, ManualPump, RoomScale, ArmSwingSprint, MotionSteering, SteeringDirect, SteeringLock, HandbrakeA, SteadyHands, FreezeReload, NoIdle, QuestAlignment, MacheteHits, ContactPush, TurretMotion, TurretInvert, Climbing, NpcGrab, NoColorFilter, NoRimLight, HeadsetBodyYaw, GrassHeadYawFix, DesktopMirror, CullMode, MalariaAttacks, UnlimitedPills, ProtectBuggy, ProtectGlider, ProtectATV, WeaponGrip, HolsterLayout, HolsterReach, HolsterHipDepth, HolsterHaptics, SpasPump, ChargingInput, HideStatusHud, TutorialCards, PistolReload, RifleReload, ShotgunReload, PhysicalUnjam, ManualRepair, MacheteTrigger, RadioDisplay, RadioControls, Count
 };
 constexpr size_t kSettingCount=size_t(Id::Count);
 // Two words keep page/changed masks lossless as the settings catalogue grows.
@@ -136,7 +136,9 @@ inline constexpr Definition kDefinitions[]={
     {Id::ShotgunReload,Page::Gameplay,"ManualShotgunReload",L"Manual shotgun loading",Kind::Toggle,0,1,1,1},
     {Id::PhysicalUnjam,Page::Gameplay,"PhysicalUnjam",L"Clear jams by hand",Kind::Toggle,0,1,1,1},
     {Id::ManualRepair,Page::Vehicles,"ManualVehicleRepair",L"Repair vehicles by hand",Kind::Toggle,0,1,1,1},
-    {Id::MacheteTrigger,Page::Controls,"MacheteTriggerAttack",L"Machete trigger attack",Kind::Toggle,0,1,0,1}
+    {Id::MacheteTrigger,Page::Controls,"MacheteTriggerAttack",L"Machete trigger attack",Kind::Toggle,0,1,0,1},
+    {Id::RadioDisplay,Page::Immersion,"RadioDisplay",L"Radio display",Kind::Toggle,0,1,1,1},
+    {Id::RadioControls,Page::Immersion,"RadioControls",L"Radio controls",Kind::Toggle,0,1,1,1}
 };
 static_assert(sizeof(kDefinitions)/sizeof(kDefinitions[0])==kSettingCount,"Every setting needs metadata");
 struct Values {
@@ -186,11 +188,11 @@ inline std::string IniValue(Id id,int value) {
     char text[32];std::snprintf(text,sizeof text,"%.4g",double(NativeValue(id,value)));return text;
 }
 inline const char* PageName(Page p) {
-    constexpr const char* names[]={"FC2VR_PAGE","FC2VR_COMFORT","FC2VR_CONTROLS","FC2VR_HUD","FC2VR_SHADOWS","FC2VR_BINDINGS","FC2VR_MOVEMENT","FC2VR_VEHICLES","FC2VR_WEAPONS","FC2VR_PICTURE","FC2VR_GAMEPLAY","FC2VR_BTNHELP"};
+    constexpr const char* names[]={"FC2VR_PAGE","FC2VR_COMFORT","FC2VR_CONTROLS","FC2VR_HUD","FC2VR_SHADOWS","FC2VR_BINDINGS","FC2VR_MOVEMENT","FC2VR_VEHICLES","FC2VR_WEAPONS","FC2VR_PICTURE","FC2VR_GAMEPLAY","FC2VR_BTNHELP","FC2VR_IMMERSION"};
     return names[size_t(p)];
 }
 inline const wchar_t* PageTitle(Page p) {
-    constexpr const wchar_t* names[]={L"VR Settings",L"Comfort",L"Hands and interaction",L"HUD and notebook",L"Shadows",L"Button mapping",L"Movement",L"Vehicles",L"Weapons",L"Picture",L"Gameplay",L"Button guide"};
+    constexpr const wchar_t* names[]={L"VR Settings",L"Comfort",L"Hands and interaction",L"HUD and notebook",L"Shadows",L"Button mapping",L"Movement",L"Vehicles",L"Weapons",L"Picture",L"Gameplay",L"Button guide",L"Radio"};
     return names[size_t(p)];
 }
 }

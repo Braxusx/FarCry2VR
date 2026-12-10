@@ -21,7 +21,7 @@ import xml.etree.ElementTree as ET
 ROOT = Path(__file__).resolve().parents[2]
 ASSETS = ROOT / "mod" / "assets" / "notebook"
 SDK_COMMIT = "e3211ba3601854960ab3898005f519adb2fe9337"
-PAGES = ('FC2VR_PAGE', 'FC2VR_COMFORT', 'FC2VR_CONTROLS', 'FC2VR_HUD', 'FC2VR_SHADOWS', 'FC2VR_BINDINGS', 'FC2VR_MOVEMENT', 'FC2VR_VEHICLES', 'FC2VR_WEAPONS', 'FC2VR_PICTURE', 'FC2VR_GAMEPLAY', 'FC2VR_BTNHELP')
+PAGES = ('FC2VR_PAGE', 'FC2VR_COMFORT', 'FC2VR_CONTROLS', 'FC2VR_HUD', 'FC2VR_SHADOWS', 'FC2VR_BINDINGS', 'FC2VR_MOVEMENT', 'FC2VR_VEHICLES', 'FC2VR_WEAPONS', 'FC2VR_PICTURE', 'FC2VR_GAMEPLAY', 'FC2VR_BTNHELP', 'FC2VR_IMMERSION')
 LAYOUTS = (
     ("normal", "fc2vr.mgb.xml", (1024, 768), (32, 24), 83),
     ("widescreen", "fc2vr_widescreen.mgb.xml", (1280, 800), (160, 40), 74),
@@ -177,7 +177,7 @@ def main() -> None:
     contracts = [validate_layout(ASSETS / filename, size, offset, nav_x)
                  for _, filename, size, offset, nav_x in LAYOUTS]
     require(contracts[0] == contracts[1], "Aspect variants disagree on native bindings")
-    print("Notebook source contract verified: both aspects, twelve independent pages, 20 value and slider cells each.", flush=True)
+    print("Notebook source contract verified: both aspects, thirteen independent pages, 20 value and slider cells each.", flush=True)
     if args.verify_only:
         return
     require(args.jackall_sdk is not None and args.output is not None, "Supply --jackall-sdk and --output")

@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <string>
 // Vehicle radio: plays the player's own music from the "Radio" folder next to the mod
 // (subfolders included), one track after another in file-name order.
 // Decoding is Windows Media Foundation (MP3, AAC/ALAC in .m4a, FLAC, WAV); output is a
@@ -12,6 +13,14 @@ struct Settings {
 };
 void Init(const char* modDir, const Settings&);   // starts the audio thread (no-op when disabled)
 void Shutdown();
+enum class Action { Previous, Power, Next };
+int Activate(Action action);
+bool ControlsEnabled();
+void SetControlsEnabled(bool enabled);
+bool Powered();
+std::wstring CurrentTrackTitle();
+float Volume();
+void SetVolume(float value);
 int TrackCount();                                  // -1 while the folder is still being scanned
 // Called from the input poll. seatMode: 0 on foot, 1 driver, 2 other seat / mounted gun.
 // vehicleSeat: the action map is a driver or passenger seat. paused: menu, loading or cutscene.

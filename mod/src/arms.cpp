@@ -5210,7 +5210,89 @@ static void ResolveFreeGrip(int hand,const Frame& f,const M4& palm,uint8_t* play
     }
 }
 
+static M4 dashboardOnSeat{};
+static uintptr_t dashboardSeatGraphics;
+static uint64_t dashboardVehicle;
+static DWORD dashboardSettled;
+static DWORD dashboardTick;
+static void SampleDashboardGps(uint8_t* pawn,uint8_t* pd) {
+    auto pointer=[](uint8_t* base, unsigned offset)->uint8_t* {
+        return base && !IsBadReadPtr(base+offset,4) ? *(uint8_t**)(base+offset) : nullptr;
+    };
+    uint8_t* gfx=nullptr;
+    if(controls::VehicleMode()==1 && !controls::LoadingControls() && *(uint32_t*)A(0x10FDF194)) {
+        auto* entity=pointer(pointer(pointer(pd,0x4F4),0x54),0xC);
+        if(entity && !IsBadReadPtr(entity,0xA0))
+            gfx=(uint8_t*)GetComp(entity,0x10FDF1AC);
+    }
+    const auto* vehicle=gfx ? static_cast<const Handle*>(controls::MountedVehicleHandle(pawn)) : nullptr;
+    const auto* seat=(const uint8_t*)g_playerGfx;
+    const uint64_t id=vehicle ? (uint64_t(vehicle->idHi)<<32)|vehicle->idLo : 0;
+    const DWORD now=GetTickCount();
+    Lock();
+    if(id!=dashboardVehicle || uintptr_t(seat)!=dashboardSeatGraphics) {
+        dashboardVehicle=id;
+        dashboardSeatGraphics=uintptr_t(seat);
+        dashboardSettled=now;
+        dashboardTick=0;
+    }
+    if(id && gfx && seat && now-dashboardSettled>=350) {
+        if(!dashboardTick && !IsBadReadPtr(gfx+0x170,64) && !IsBadReadPtr(seat+0x170,64)) {
+            M4 gps,root,inverse;
+            memcpy(gps.m,gfx+0x170,64);
+            memcpy(root.m,seat+0x170,64);
+            gps.m[0][3]=gps.m[1][3]=gps.m[2][3]=0; gps.m[3][3]=1;
+            root.m[0][3]=root.m[1][3]=root.m[2][3]=0; root.m[3][3]=1;
+            const auto delta=fc2vr::tracking::Subtract(Read3(gps.m[3]),Read3(root.m[3]));
+            if(fc2vr::tracking::DotProduct(delta,delta)<4 && Inv(root,inverse)) {
+                dashboardOnSeat=Mul(gps,inverse);
+                dashboardTick=now;
+            }
+        } else if(dashboardTick)dashboardTick=now;
+    }
+    Unlock();
+}
+bool DashboardGpsMatrix(const fc2vr::tracking::BodyPose& seat,float out[16]) {
+    if(!g_csInit || !seat.valid)return false;
+    Lock();
+    const bool ok=seat.graphics==dashboardSeatGraphics && dashboardTick
+        && GetTickCount()-dashboardTick<150;
+    if(ok) {
+        M4 root;
+        memcpy(root.m,seat.root.data(),64);
+        root.m[0][3]=root.m[1][3]=root.m[2][3]=0; root.m[3][3]=1;
+        const M4 gps=Mul(dashboardOnSeat,root);
+        memcpy(out,gps.m,64);
+    }
+    Unlock();
+    return ok;
+}
+bool DashboardThumb(const fc2vr::tracking::BodyPose& seat,int hand,
+                    fc2vr::tracking::Vec3& pad) {
+    if(!seat.valid || seat.skeleton!=uintptr_t(g_playerSkel))return false;
+    const auto* skeleton=reinterpret_cast<const uint8_t*>(seat.skeleton);
+    if(IsBadReadPtr(skeleton+0x20,16))return false;
+    const int count=*(const int*)(skeleton+0x2C);
+    const auto* bones=*(const Bone*const*)(skeleton+0x20);
+    if(!bones || count<=0 || count>512 || IsBadReadPtr(bones,count*sizeof(Bone)))return false;
+    constexpr uint32_t distal[]={0xc75fceb2,0xa35d5751};
+    constexpr uint32_t middle[]={0xb058fe24,0xd45a67c7};
+    for(int i=0;i<count;++i) {
+        const int parent=bones[i].parent;
+        if(bones[i].hash!=distal[hand] || parent<0 || parent>=count || bones[parent].hash!=middle[hand])continue;
+        using namespace fc2vr::tracking;
+        const Vec3 joint=Read3(bones[i].model+12);
+        const Vec3 local=Add(joint,Scale(Subtract(joint,Read3(bones[parent].model+12)),.45f));
+        const auto& m=seat.root;
+        pad={local.x*m[0]+local.y*m[4]+local.z*m[8]+m[12],
+             local.x*m[1]+local.y*m[5]+local.z*m[9]+m[13],
+             local.x*m[2]+local.y*m[6]+local.z*m[10]+m[14]};
+        return std::isfinite(pad.x) && std::isfinite(pad.y) && std::isfinite(pad.z);
+    }
+    return false;
+}
 static void HandInteract(uint8_t* pawn, uint8_t* pd) {
+    SampleDashboardGps(pawn,pd);
     ConsumeNotebookArms();
     InterlockedIncrement(&g_jamEpoch);
     const LONG gripSetting=InterlockedExchange(&g_notebookGripRequest,-1);

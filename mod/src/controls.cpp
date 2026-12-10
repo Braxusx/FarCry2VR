@@ -1964,7 +1964,16 @@ static DWORD WINAPI Hook_GetState(DWORD idx, XINPUT_STATE* st) {
     ConsumeNotebookControls();
     xr::HandState h[2]; XrPosef head; bool headValid = false;
     xr::InputStamp stamp;
-    bool have = g_c.enable && xr::InputSnapshot(h, head, headValid, &stamp) && (h[0].active || h[1].active);
+    const bool inputPublished = g_c.enable && xr::InputSnapshot(h, head, headValid, &stamp);
+    const bool have = inputPublished && (h[0].active || h[1].active);
+    if (inputPublished && !have) {
+        // Native pad polling and vehicle state are still live with no XR controllers.
+        // Keep the radio playing while the headset is focused, without stick gestures.
+        UpdateVehicleMode();
+        radio::Update(g_vehMode, g_vehicleSeatMap,
+            g_menuMode || g_menuMap || g_loadingMap || g_cinematicMap,
+            false, 0, 0, GetTickCount64());
+    }
     if(!have || g_mappingGeneration!=stamp.generation || g_mappingPublicationGaps!=stamp.publicationGaps)
         g_dealer.LostInput(g_notebookRearm);
     if (!have) {

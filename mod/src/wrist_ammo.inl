@@ -68,6 +68,11 @@ template<unsigned Width,unsigned Height> struct Artwork {
     }
 };
 static Artwork<xr::WAmmoW,xr::WAmmoH> firearm;
+static Artwork<64,256> slider,radioButtons;
+static Artwork<48,48> radioToggle;
+static constexpr int RadioTitleWidth=624,RadioTitleHeight=96;
+static constexpr float RadioTitleAspect=float(RadioTitleHeight)/RadioTitleWidth;
+static Artwork<RadioTitleWidth,RadioTitleHeight> radioTitle;
 static Artwork<xr::GrenW,xr::GrenH> grenade;
 static bool Init(ID3D10Device* dev) {
     auto& g=gpu;
@@ -102,7 +107,7 @@ static bool Init(ID3D10Device* dev) {
     mask.OMDepthStencilState=mask.OMBlendState=mask.RSViewports=mask.RSRasterizerState=1;
     mask.VSConstantBuffers[0]=mask.PSConstantBuffers[0]=mask.PSSamplers[0]=1;
     mask.PSShaderResources[0]=3;
-    firearm.Reset();grenade.Reset();
+    firearm.Reset();grenade.Reset();slider.Reset();radioButtons.Reset();radioToggle.Reset();radioTitle.Reset();
     g.ready=create && SUCCEEDED(create(dev,&mask,&g.saved))
         && SUCCEEDED(dev->CreateVertexShader(v->GetBufferPointer(),v->GetBufferSize(),&g.vs))
         && SUCCEEDED(dev->CreatePixelShader(p->GetBufferPointer(),p->GetBufferSize(),&g.ps))
@@ -127,7 +132,7 @@ static bool PrepareEye() {
     }
     return true;
 }
-static void Draw(const Panel& weapon,const Panel& throwable,const float* vp,V3 eye,V3 forward,float farPlane) {
+static void Draw(const Panel& weapon,const Panel& throwable,const Panel& volume,const Panel& buttons,const Panel& toggle,const Panel& title,const float* vp,V3 eye,V3 forward,float farPlane) {
     if(!PrepareEye())return;
     auto& g=gpu;
     D3D10_TEXTURE2D_DESC color,depth;
@@ -161,6 +166,10 @@ static void Draw(const Panel& weapon,const Panel& throwable,const float* vp,V3 e
     };
     if(weapon.width>0) drawPanel(weapon,float(xr::WAmmoH)/xr::WAmmoW,firearm.Bind(g_dev10));
     if(throwable.width>0) drawPanel(throwable,float(xr::GrenH)/xr::GrenW,grenade.Bind(g_dev10));
+    if(volume.width>0)drawPanel(volume,4,slider.Bind(g_dev10));
+    if(buttons.width>0)drawPanel(buttons,4,radioButtons.Bind(g_dev10));
+    if(toggle.width>0)drawPanel(toggle,1,radioToggle.Bind(g_dev10));
+    if(title.width>0)drawPanel(title,RadioTitleAspect,radioTitle.Bind(g_dev10));
     g.saved->Apply();g.saved->ReleaseAllDeviceObjects();
 }
 }

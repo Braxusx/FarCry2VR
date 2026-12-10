@@ -118,6 +118,7 @@ struct Config {
     float menuDistance = 3.0f;    // metres to the menu/loading screen
     float menuWidth = 2.4f;       // metres
     int worldPanels = 1;         // HUD/menu/movie panels stay in LOCAL space until reopened/recentered
+    bool radioDisplay = true;
     int cinematicPanels = 0;     // opt-in flat presentation for scripted 3D scenes, independent of panel anchoring
     int sceneViewMatchNative = 1; // use the render camera's body sample outside vehicles too
     int   uiMode = 1;             // 1 = per-eye UI viewport: centred on the gun's aim point, scaled (fixes doubled reticle/menus)
@@ -306,6 +307,8 @@ static void InstallNotebookSettings() {
     controls::ReadNotebookControls(value);
     arms::ReadNotebookSettings(value);
     value[notebook::Id::GripInteract]=arms::ReadNotebookGripInteract()?1:0;
+    g_cfg.radioDisplay=value[notebook::Id::RadioDisplay]!=0;
+    radio::SetControlsEnabled(value[notebook::Id::RadioControls]!=0);
     g_notebookValues=value;
     // Opening a page never rewrites custom values. Apply saves changed fields
     // only; siblings, startup settings, private Holds and Sights remain intact.
@@ -4005,6 +4008,243 @@ static void DrawWeaponAmmo(int clip, int pouch) {
     }
     wrist_ammo::firearm.Update(out);
 }
+// The squares are 47 pixels tall. A 63-pixel pitch leaves a 16-pixel gap.
+static constexpr int RadioButtonY(int button) { return 128+(button-1)*63; }
+static void DrawRadioButtons(bool powered) {
+    static int previous=-1;
+    if(previous==int(powered))return;
+    previous=int(powered);
+    auto& art=wrist_ammo::radioButtons;
+    constexpr uint32_t amber=0xff007fc3,green=0xff32c944,red=0xff3944e5;
+    for(int y=0;y<256;++y)for(int x=0;x<64;++x){
+        const int row=std::clamp((y-RadioButtonY(0)+31)/63,0,2);
+        const int dx=x-32,dy=y-RadioButtonY(row);
+        const int arrowX=row==0?-dx:dx;
+        uint32_t color=0;
+        if(abs(dx)<=23 && abs(dy)<=23) {
+            color=(abs(dx)>=22 || abs(dy)>=22)?0xffcccccc:0xff000000;
+            if(row==1) {
+                if(abs(dx)<=13 && abs(dy)<=13)color=powered?green:red;
+            } else if(arrowX>=-12 && arrowX<=15 && abs(dy)<=((15-arrowX)*15)/27)color=amber;
+        }
+        art.pixels[y*64+x]=color;
+    }
+    art.dirty=true;
+}
+static void DrawRadioDisplayToggle() {
+    static bool drawn=false;
+    if(drawn)return;
+    auto& art=wrist_ammo::radioToggle;
+    constexpr unsigned rows[]={30,17,17,30,20,18,17};
+    for(int y=0;y<48;++y)for(int x=0;x<48;++x) {
+        const int dx=x-24,dy=y-24;
+        const int glyphX=x-14,glyphY=y-14;
+        const bool letter=glyphX>=0 && glyphX<20 && glyphY>=0 && glyphY<21
+            && (rows[glyphY/3] & (1u<<(4-glyphX/4)));
+        art.pixels[y*48+x]=dx*dx+dy*dy<=19*19 ? (letter?0xffffffff:0xff007fc3) : 0;
+    }
+    art.dirty=true;
+    drawn=true;
+}
+static bool DrawRadioTitle() {
+    const auto title=radio::CurrentTrackTitle();
+    if(title.empty())return false;
+    static std::wstring previous;
+    if(title==previous)return true;
+    constexpr int width=wrist_ammo::RadioTitleWidth,height=wrist_ammo::RadioTitleHeight,radius=16;
+    static HDC dc=nullptr;
+    static uint32_t* pixels=nullptr;
+    if(!dc) {
+        HDC target=CreateCompatibleDC(nullptr);
+        BITMAPINFO info{};
+        info.bmiHeader.biSize=sizeof info.bmiHeader;
+        info.bmiHeader.biWidth=width;
+        info.bmiHeader.biHeight=-height;
+        info.bmiHeader.biPlanes=1;
+        info.bmiHeader.biBitCount=32;
+        HBITMAP bitmap=target?CreateDIBSection(target,&info,DIB_RGB_COLORS,
+            reinterpret_cast<void**>(&pixels),nullptr,0):nullptr;
+        if(!bitmap) {
+            if(target)DeleteDC(target);
+            return false;
+        }
+        dc=target;
+        SelectObject(dc,bitmap);
+        const HFONT font=CreateFontW(-43,0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
+            0,0,ANTIALIASED_QUALITY,0,L"Segoe UI");
+        if(font)SelectObject(dc,font);
+        SetBkMode(dc,TRANSPARENT);
+        SetTextColor(dc,RGB(255,255,255));
+    }
+    const RECT bounds{0,0,width,height};
+    FillRect(dc,&bounds,(HBRUSH)GetStockObject(BLACK_BRUSH));
+    RECT text{22,0,width-22,height};
+    DrawTextW(dc,title.c_str(),int(title.size()),&text,
+        DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
+    GdiFlush();
+    auto& art=wrist_ammo::radioTitle;
+    for(int y=0;y<height;++y)for(int x=0;x<width;++x) {
+        const int dx=x-std::clamp(x,radius,width-1-radius);
+        const int dy=y-std::clamp(y,radius,height-1-radius);
+        const unsigned coverage=pixels[y*width+x]&255;
+        const unsigned red=0x20+(0xaf-0x20)*coverage/255;
+        const unsigned green=0x26+(0xf5-0x26)*coverage/255;
+        const unsigned blue=0x30+(0xd2-0x30)*coverage/255;
+        art.pixels[y*width+x]=dx*dx+dy*dy<=radius*radius ?
+            0xff000000u|(blue<<16)|(green<<8)|red : 0;
+    }
+    art.dirty=true;
+    previous=title;
+    return true;
+}
+static wrist_ammo::Panel RadioVolumePanel(const PoseFrame& frame,bool active,
+                                          wrist_ammo::Panel& buttonPanel,wrist_ammo::Panel& togglePanel,wrist_ammo::Panel& titlePanel) {
+    static bool expanded=true;
+    constexpr int displayButton=3;
+    static int owner=-1;
+    static float startY,startVolume;
+    static int heldButton[2]={-1,-1};
+    float m[16];
+    if(!active || controls::VehicleMode()!=1 || controls::MenuControls() || controls::LoadingControls()
+       || radio::TrackCount()<=0) {
+        owner=-1;
+        heldButton[0]=heldButton[1]=-1;
+        return {};
+    }
+    const auto poses=arms::ReadBodyPoses();
+    auto seat=poses.MatchCamera(frame.nativeOrigin,NowMs());
+    if(!seat.valid)seat=poses.Select(g_cfg.vehicleViewPrev!=0);
+    if(!seat.valid || NowMs()-seat.timeMs>150 || !arms::DashboardGpsMatrix(seat,m)){
+        owner=-1;
+        return {};
+    }
+    for(float v:m)if(!std::isfinite(v)){owner=-1;return {};}
+    V3 x{m[0],m[1],m[2]},y{m[4],m[5],m[6]},z{m[8],m[9],m[10]};
+    float scale=sqrtf(Dot(y,y));
+    if(scale<.01f || scale>10.f || Dot(x,x)<.0001f || Dot(z,z)<.0001f){owner=-1;return {};}
+    // Keep the casing height. Align the panel center with the antenna centerline.
+    V3 right=Norm(x),up=Norm(y),normal=Norm(z);
+    float height=.142766f*scale,width=height*.25f;
+    // Account for transparent texture margins when halving the visible gaps.
+    const float antennaGap=.005f*frame.worldScale-width/64.f;
+    const float buttonGap=.009f*frame.worldScale-5.f*width/64.f;
+    const V3 panelOrigin=V3{m[12],m[13],m[14]}+z*.017288f-normal*(.02f*frame.worldScale);
+    const V3 center=panelOrigin+x*.127645f+y*.027953f+right*(antennaGap+width*.5f)
+                    +up*(.02f*frame.worldScale);
+    const V3 buttonsCenter=center+right*(width+buttonGap);
+    const V3 toggleCenter=panelOrigin+x*.123f-y*.052f;
+    xr::HandState hands[2];
+    XrPosef head{};
+    bool headValid=false;
+    xr::InputStamp stamp{};
+    if(!xr::InputSnapshot(hands,head,headValid,&stamp)) {
+        owner=-1;
+        heldButton[0]=heldButton[1]=-1;
+    }
+    else for(int h=0;h<2;++h){
+        if(owner>=0 && owner!=h)continue;
+        const auto& hand=hands[h];
+        if(!hand.gripValid || !xr::InputCurrent(stamp,h)){
+            if(owner==h)owner=-1;
+            continue;
+        }
+        V3 thumb{};
+        if(!arms::DashboardThumb(seat,h,thumb)){
+            if(owner==h)owner=-1;
+            continue;
+        }
+        const float contact=.021f*frame.worldScale;
+        const float release=.025f*frame.worldScale;
+        if(owner!=h) {
+            const V3 local=thumb-buttonsCenter;
+            const auto distanceToButton=[&](int button) {
+                const V3 d=button==displayButton ? thumb-toggleCenter :
+                    local-up*(height*(.5f-RadioButtonY(button)/256.f));
+                return Dot(d,d);
+            };
+            const int held=heldButton[h];
+            if(held>=0 && distanceToButton(held)<=release*release)continue;
+            heldButton[h]=-1;
+            static constexpr radio::Action actions[]={radio::Action::Previous,radio::Action::Power,radio::Action::Next};
+            float nearest=contact*contact;
+            for(int button=expanded?0:displayButton;button<=displayButton;++button) {
+                const float distance=distanceToButton(button);
+                if(distance>=nearest)continue;
+                nearest=distance;
+                heldButton[h]=button;
+            }
+            if(heldButton[h]==displayButton) {
+                expanded=!expanded;
+                heldButton[1-h]=-1;
+                xr::Haptic(h,.35f,.04f);
+                break;
+            }
+            if(heldButton[h]>=0 && radio::Activate(actions[heldButton[h]]))xr::Haptic(h,.35f,.04f);
+            if(heldButton[h]>=0)continue;
+        }
+        if(!expanded)continue;
+        const V3 delta=thumb-center;
+        const float vertical=Dot(delta,up);
+        if(owner==h) {
+            const float side=Dot(delta,right),depth=Dot(delta,normal);
+            if(side*side+depth*depth>release*release
+               || fabsf(vertical)>height*.5f+release) {
+                owner=-1;
+                continue;
+            }
+        } else {
+            const float buttonY=height*(.5f-(209.f-189.f*radio::Volume())/256.f);
+            const V3 toButton=delta-up*buttonY;
+            if(Dot(toButton,toButton)>contact*contact)continue;
+            owner=h;
+            startY=vertical;
+            startVolume=radio::Volume();
+            DLOG("radio slider: thumb contact hand=%d volume=%.2f",h,startVolume);
+        }
+        radio::SetVolume(startVolume+(vertical-startY)/(height*.74f));
+        break;
+    }
+    togglePanel={toggleCenter,right,up,width*.75f};
+    DrawRadioDisplayToggle();
+    if(!expanded)return {};
+    if(DrawRadioTitle()) {
+        constexpr float titleAspect=wrist_ammo::RadioTitleAspect;
+        const float titleWidth=.137f*scale+.03f*frame.worldScale;
+        // The tallest knob vertex on the GPS casing sits at local Y = .082749.
+        const V3 titleCenter=panelOrigin+x*.023f+y*.082749f
+            +up*(.005f*frame.worldScale+titleWidth*titleAspect*.5f)-right*(.01f*frame.worldScale);
+        titlePanel={titleCenter,right,up,titleWidth};
+    }
+    buttonPanel={buttonsCenter,right,up,width};
+    DrawRadioButtons(radio::Powered());
+    int percent=int(radio::Volume()*100+.5f);
+    static int previous=-1;
+    if(previous!=percent) {
+        previous=percent;
+        auto& art=wrist_ammo::slider;
+        const int thumb=209-int(percent*1.89f+.5f);
+        const unsigned glyphs[]={31599,11415,29671,29647,23497,31183,31215,29257,31727,31695};
+        for(int j=0;j<256;++j)for(int i=0;i<64;++i){
+            int dx=i-32,dy=j-std::clamp(j,30,201);
+            int r=dx*dx+dy*dy;
+            uint32_t color=r<=900?0xffcccccc:0;
+            if(r<625)color=0xff000000;
+            if(dx*dx+(j-thumb)*(j-thumb)<=19*19)color=0xff007fc3;
+            int digits=percent==100?3:percent>=10?2:1;
+            int gx=i-(32-(digits*8-2)/2),gy=j-thumb+5;
+            if(gx>=0 && gx<digits*8 && gx%8<6 && gy>=0 && gy<10){
+                int divisor=digits-1-gx/8;
+                int digit=(percent/(divisor==2?100:divisor==1?10:1))%10;
+                if(glyphs[digit] & (1u<<(14-gy/2*3-gx%8/2)))color=0xffffffff;
+            }
+            if((i>=22 && i<=28 && j>=242 && j<=248) ||
+               (i>=28 && i<=38 && abs(j-245)<=2+(i-28)/2))color=0xffffffff;
+            art.pixels[j*64+i]=color;
+        }
+        art.dirty=true;
+    }
+    return {center,right,up,width};
+}
 static wrist_ammo::Panel WristAmmoPanel(const PoseFrame& frame) {
     if (g_cfg.hideStatusHud && g_cfg.ammoPanel && arms::WeaponVisibleForHud() && controls::Active() && !controls::MacheteSelected() && !controls::MapOpen()
         && !controls::MountedWeapon() && !controls::MenuControls() && g_hudClip >= 0) {
@@ -4951,6 +5191,8 @@ static void ApplyNotebookRenderSettings() {
     if(has(Id::ProtectGlider)) s_protGlider.store(value[Id::ProtectGlider]!=0);
     if(has(Id::ProtectATV)) s_protAtv.store(value[Id::ProtectATV]!=0);
     if(has(Id::Height)) g_cfg.heightOffset=native(Id::Height);
+    if(has(Id::RadioDisplay))g_cfg.radioDisplay=value[Id::RadioDisplay]!=0;
+    if(has(Id::RadioControls))radio::SetControlsEnabled(value[Id::RadioControls]!=0);
     if(has(Id::Cinematic)) g_cfg.cinematicPanels=value[Id::Cinematic];
     if(has(Id::SteadyCamera)) g_cfg.steadyCam=value[Id::SteadyCamera];
     if(has(Id::HudScale)) g_cfg.hudScale=native(Id::HudScale);
@@ -5577,9 +5819,12 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
             reloadPropCount=arms::ReadSpecialReloadProps(reloadProps,5);
             reloadPropCount+=reload_round_draw::ReadRepairProps(reloadProps+reloadPropCount);
         }
+        wrist_ammo::Panel volumePanel{},radioButtonsPanel{},radioTogglePanel{},radioTitlePanel{};
+        const bool volumeActive=drawTrackedGear && g_cfg.radioDisplay && radio::ControlsEnabled() && radio::TrackCount()>0 && controls::VehicleMode()==1;
+        if(!volumeActive)RadioVolumePanel(frame,false,radioButtonsPanel,radioTogglePanel,radioTitlePanel);
         const bool wristVisible=wristPanel.width>0 || grenadePanel.width>0;
         const bool fitRoom=g_fitWorld.load()==FitWorld::Ready;
-        const bool needsGearDepth=reloadPropCount>0 || wristVisible || fitRoom;
+        const bool needsGearDepth=reloadPropCount>0 || wristVisible || volumeActive || fitRoom;
         if(needsGearDepth && afw::Wanted())afw::Invalidate();
         bool afwOn = afw::Wanted() && g_eyeTex && g_eyeLinTex && !g_scopeFrame && !g_upscale && !needsGearDepth;
         bool afwSkip[2] = { false, false }; double afwTarget[2][16];
@@ -5702,7 +5947,8 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
                 if(fitRoom && arms::FitBodyHasWorldDepth(frame.bodyOwner.graphics)
                     && fit_room_walls::Draw(v,rtan[e],g_fitRoomCenter,frame,F<float>(rc,cam::Far)))
                     xr::FitRoomEyeReady(fv.displayTime,e);
-                if(wristVisible) wrist_ammo::Draw(wristPanel,grenadePanel,&F<float>(rc,cam::ViewProj),pos,dir,F<float>(rc,cam::Far));
+                if(e==0 && volumeActive)volumePanel=RadioVolumePanel(frame,true,radioButtonsPanel,radioTogglePanel,radioTitlePanel);
+                if(wristVisible || radioTogglePanel.width>0) wrist_ammo::Draw(wristPanel,grenadePanel,volumePanel,radioButtonsPanel,radioTogglePanel,radioTitlePanel,&F<float>(rc,cam::ViewProj),pos,dir,F<float>(rc,cam::Far));
                 if(reloadPropCount)reload_round_draw::Draw(reloadProps,reloadPropCount,&F<float>(rc,cam::ViewProj),
                     pos,dir,F<float>(rc,cam::Far),g_reloadSun,g_frame);
                 if (afwOn) { float gr[2][6]; GripsGame(frame, gr); afw::Store(g_dev10, e, g_eyeTex, g_eyeLinTex, vpCur, F<float>(rc, cam::Near), F<float>(rc, cam::Far), g_frame, gr); }

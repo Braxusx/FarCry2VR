@@ -10,6 +10,8 @@
 #include <mfreadwrite.h>
 #include <mmdeviceapi.h>
 #include <audioclient.h>
+#include <shobjidl.h>
+#include <propsys.h>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -65,6 +67,30 @@ std::string Utf8(const std::wstring& w) {
 std::wstring Leaf(const std::wstring& path) {
     const size_t slash = path.find_last_of(L"\\/");
     return slash == std::wstring::npos ? path : path.substr(slash + 1);
+}
+
+std::wstring MusicTitle(const std::wstring& path) {
+    // PKEY_Title, queried on the audio thread only when opening a new song.
+    static constexpr PROPERTYKEY titleKey{{0xF29F85E0,0x4FF9,0x1068,
+        {0xAB,0x91,0x08,0x00,0x2B,0x27,0xB3,0xD9}},2};
+    IPropertyStore* properties=nullptr;
+    std::wstring title;
+    if(SUCCEEDED(SHGetPropertyStoreFromParsingName(path.c_str(),nullptr,GPS_DEFAULT,
+                                                    IID_PPV_ARGS(&properties)))) {
+        PROPVARIANT value;
+        PropVariantInit(&value);
+        if(SUCCEEDED(properties->GetValue(titleKey,&value)) && value.vt==VT_LPWSTR && value.pwszVal)
+            title=value.pwszVal;
+        PropVariantClear(&value);
+        properties->Release();
+    }
+    if(title.find_first_not_of(L" \t\r\n")==std::wstring::npos) {
+        title=Leaf(path);
+        const auto extension=title.find_last_of(L'.');
+        if(extension!=std::wstring::npos)title.resize(extension);
+    }
+    for(auto& character:title)if(character==L'\r' || character==L'\n' || character==L'\t')character=L' ';
+    return title;
 }
 
 // ---- library: every music file under Radio (subfolders too), in name order ---------------
@@ -159,10 +185,10 @@ struct Decoder {
     uint64_t frames = 0;
     std::vector<float> buffer;
     size_t at = 0;
-    bool eof = false;
+    bool eof = false, cleanEnd = false;
     void Close() {
         Release(reader);
-        buffer.clear(); at = 0; eof = false; frames = 0; rate = channels = 0; duration = start = 0;
+        buffer.clear(); at = 0; eof = cleanEnd = false; frames = 0; rate = channels = 0; duration = start = 0;
     }
     LONGLONG Position() const { return rate ? start + LONGLONG(frames * 10000000ull / rate) : start; }
     // from < 0: start at that fraction of the track (-0.7 = somewhere in the first 70%, chosen by the caller)
@@ -203,7 +229,8 @@ struct Decoder {
                 Release(sample);
                 return false;
             }
-            if (flags & MF_SOURCE_READERF_ENDOFSTREAM) eof = true;
+            if (flags & MF_SOURCE_READERF_ERROR) { Release(sample); return false; }
+            if (flags & MF_SOURCE_READERF_ENDOFSTREAM) eof = cleanEnd = true;
             if (sample) {
                 IMFMediaBuffer* media = nullptr;
                 if (SUCCEEDED(sample->ConvertToContiguousBuffer(&media))) {
@@ -248,9 +275,35 @@ struct Decoder {
 
 // ---- shared state --------------------------------------------------------------------
 Settings g_settings;
-std::wstring g_root;
-std::atomic<int> g_count{-1}, g_skip{0};
+std::wstring g_root, g_announcementRoot;
+std::atomic<int> g_count{-1};
+SRWLOCK g_titleLock=SRWLOCK_INIT;
+std::wstring g_title;
+void PublishTitle(std::wstring title) {
+    AcquireSRWLockExclusive(&g_titleLock);
+    g_title.swap(title);
+    ReleaseSRWLockExclusive(&g_titleLock);
+}
+
+// Keep the reset even when opposite requests cancel before the audio poll.
+struct TrackChange { int steps = 0; bool requested = false; };
+SRWLOCK g_trackChangeLock = SRWLOCK_INIT;
+TrackChange g_trackChange;
+void RequestTrackChange(int step) {
+    AcquireSRWLockExclusive(&g_trackChangeLock);
+    g_trackChange.steps += step;
+    g_trackChange.requested = true;
+    ReleaseSRWLockExclusive(&g_trackChangeLock);
+}
+TrackChange TakeTrackChange() {
+    AcquireSRWLockExclusive(&g_trackChangeLock);
+    const TrackChange change = g_trackChange;
+    g_trackChange = {};
+    ReleaseSRWLockExclusive(&g_trackChangeLock);
+    return change;
+}
 std::atomic<bool> g_power{false}, g_inVehicle{false}, g_paused{false}, g_quit{false}, g_claimed{false};
+std::atomic<bool> g_controlsEnabled{true}, g_rearmStick{false};
 std::atomic<float> g_volume{.6f};
 std::atomic<uint64_t> g_lastUpdate{0};   // the game stopped polling input (alt-tab, freeze): fall silent
 bool g_started = false;
@@ -268,55 +321,124 @@ DWORD WINAPI Run(LPVOID) {
     if (tracks.empty()) LOG("radio: no music found in %s", Utf8(g_root).c_str());
     else LOG("radio: %u tracks in %s", unsigned(tracks.size()), Utf8(g_root).c_str());
 
+    // Announcements live beside Radio, outside its recursive music scan.
+    std::vector<std::wstring> announcements;
+    if(mf) {
+        Collect(g_announcementRoot, announcements, false);
+        std::sort(announcements.begin(), announcements.end());
+        LOG("radio: %u announcements in %s", unsigned(announcements.size()), Utf8(g_announcementRoot).c_str());
+    }
     const int count = int(tracks.size());
     Output out;
     Decoder dec;
     int index = 0;            // the current track
-    bool loaded = false;      // dec holds tracks[index]
+    bool loaded = false, draining = false, interrupted = false;
+    bool announcementPlaying = false;
+    unsigned completedTracks = 0;
+    size_t announcementIndex = 0;
     ULONGLONG outputRetry = 0;
     std::vector<float> mix(4096 * 2);
     // Opens tracks[index], or the next playable one; false when none can be played.
     auto open = [&]() -> bool {
         for (int tries = 0; tries < count; ++tries) {
             if (dec.Open(tracks[size_t(index)], 0)) {
+                PublishTitle(MusicTitle(tracks[size_t(index)]));
                 LOG("radio: track %d of %d - %s", index + 1, count, Utf8(Leaf(tracks[size_t(index)])).c_str());
                 return true;
             }
             LOG("radio: cannot play %s", Utf8(tracks[size_t(index)]).c_str());
+            completedTracks = 0;
             index = (index + 1) % count;
         }
         return false;
     };
 
+    auto openAnnouncement = [&]() -> bool {
+        if (announcements.empty()) return false;
+        const auto& path = announcements[announcementIndex];
+        if (dec.Open(path, 0)) {
+            PublishTitle({});
+            LOG("radio: announcement %u of %u - %s", unsigned(announcementIndex + 1),
+                unsigned(announcements.size()), Utf8(Leaf(path)).c_str());
+            return true;
+        }
+        LOG("radio: cannot play announcement %s", Utf8(path).c_str());
+        announcementIndex = (announcementIndex + 1) % announcements.size();
+        return false;
+    };
+
     while (!g_quit.load()) {
         if (!count) { Sleep(200); continue; }
-        if (const int skip = g_skip.exchange(0)) {   // next / previous: drop what is queued, start that track
-            index = ((index + skip) % count + count) % count;
+        const TrackChange change = TakeTrackChange();
+        if (change.requested) {
+            completedTracks = 0;
+            index = ((index + change.steps % count) % count + count) % count;
             out.Flush();
-            loaded = open();
+            PublishTitle({});
+            loaded = draining = interrupted = announcementPlaying = false;
         }
-        const bool silent = !g_power.load() || !g_inVehicle.load() || g_paused.load()
-            || GetTickCount64() - g_lastUpdate.load() > 750;
-        if (silent) { out.Pause(); Sleep(30); continue; }   // the track waits where it was
+        // Read the published tick first so a concurrent update cannot make
+        // unsigned subtraction report a stale poll when it just happened.
+        const uint64_t lastUpdate = g_lastUpdate.load();
+        const uint64_t inputAge = GetTickCount64() - lastUpdate;
+        const char* pauseReason = !ControlsEnabled() ? "radio controls disabled" :
+            !g_power.load() ? "power off" :
+            !g_inVehicle.load() ? "outside vehicle" :
+            g_paused.load() ? "menu, loading or cutscene" :
+            inputAge > 750 ? "input poll expired" : nullptr;
+        if (pauseReason) {
+            if (out.running)
+                DLOG("radio: pause (%s, input age %llu ms)", pauseReason,
+                    static_cast<unsigned long long>(inputAge));
+            out.Pause();
+            Sleep(30);
+            continue;
+        }
         if (!loaded) { loaded = open(); if (!loaded) { Sleep(500); continue; } }
         if (out.rate != dec.rate) {
             if (GetTickCount64() < outputRetry) { Sleep(30); continue; }
             if (!out.Open(dec.rate)) { outputRetry = GetTickCount64() + 2000; Sleep(30); continue; }
         }
         const int space = out.Space();
-        if (space < 0) { out.Close(); continue; }        // device gone: reopen on the current default
+        if (space < 0) {
+            DLOG("radio: output device unavailable");
+            interrupted = true;
+            out.Close();
+            continue;
+        }
+        if (!out.running && UINT32(space) < out.frames) {
+            if (FAILED(out.client->Start())) { interrupted = true; out.Close(); continue; }
+            out.running = true;
+        }
+        if (draining) {
+            if (UINT32(space) < out.frames) { Sleep(10); continue; }
+            draining = false;
+            loaded = false;
+            PublishTitle({});
+            if (announcementPlaying) {
+                announcementPlaying = false;
+                announcementIndex = (announcementIndex + 1) % announcements.size();
+            } else {
+                if (dec.cleanEnd && dec.frames && !interrupted) ++completedTracks;
+                else completedTracks = 0;
+                if (completedTracks == 2) {
+                    completedTracks = 0;
+                    announcementPlaying = loaded = openAnnouncement();
+                }
+                if (announcementPlaying) { interrupted = false; continue; }
+            }
+            interrupted = false;
+            index = (index + 1) % count;
+            // A broken or empty file must not spin through the library.
+            if (!dec.frames || !dec.cleanEnd) Sleep(30);
+            continue;
+        }
         UINT32 room = UINT32(space);
         const float volume = g_volume.load();
         while (room >= 256) {
             const UINT32 n = dec.Read(mix.data(), std::min<UINT32>(room, 4096));
-            if (!n) {                                      // end of the track: on to the next
-                const UINT32 rate = dec.rate;
-                index = (index + 1) % count;
-                loaded = open();
-                if (!loaded || dec.rate != rate) break;    // the output reopens at a new rate
-                continue;
-            }
-            if (!out.Write(mix.data(), n, volume)) { out.Close(); break; }
+            if (!n) { draining = true; break; }
+            if (!out.Write(mix.data(), n, volume)) { interrupted = true; out.Close(); break; }
             room -= n;
         }
         Sleep(10);
@@ -341,6 +463,7 @@ void Init(const char* modDir, const Settings& settings) {
     MultiByteToWideChar(CP_ACP, 0, modDir ? modDir : "", -1, wide, MAX_PATH);
     g_root = wide;
     while (!g_root.empty() && (g_root.back() == L'\\' || g_root.back() == L'/')) g_root.pop_back();
+    g_announcementRoot = g_root + L"\\Radio announcements";
     g_root += L"\\Radio";
     CreateDirectoryW(g_root.c_str(), nullptr);   // so players can find where the music goes
     g_started = true;
@@ -352,28 +475,70 @@ void Init(const char* modDir, const Settings& settings) {
 
 void Shutdown() { g_quit.store(true); }
 
+int Activate(Action action) {
+    if(!ControlsEnabled() || g_count.load()<=0)return 0;
+    if(action==Action::Power) {
+        bool wasOn=g_power.load();
+        while(!g_power.compare_exchange_weak(wasOn,!wasOn)) {}
+        LOG("radio: %s",wasOn?"off":"on");
+        return wasOn?3:2;
+    }
+    if(action==Action::Next) {
+        bool wasOff=false;
+        if(g_power.compare_exchange_strong(wasOff,true)) {
+            LOG("radio: on");
+            return 2;
+        }
+        RequestTrackChange(1);
+        return 1;
+    }
+    if(!g_power.load())return 0;
+    RequestTrackChange(-1);
+    return -1;
+}
+bool ControlsEnabled() { return g_controlsEnabled.load(); }
+void SetControlsEnabled(bool enabled) {
+    if(enabled==ControlsEnabled())return;
+    g_rearmStick.store(true);
+    g_controlsEnabled.store(enabled);
+}
+bool Powered() { return ControlsEnabled() && g_power.load(); }
+std::wstring CurrentTrackTitle() {
+    if(!Powered())return {};
+    AcquireSRWLockShared(&g_titleLock);
+    std::wstring title=g_title;
+    ReleaseSRWLockShared(&g_titleLock);
+    return title;
+}
+float Volume() { return g_volume.load(); }
+void SetVolume(float value) { g_volume.store(std::clamp(value,0.f,1.f)); }
 int TrackCount() { return g_count.load(); }
 
-bool StickClaimed() { return g_claimed.load(std::memory_order_relaxed); }
+bool StickClaimed() {
+    return ControlsEnabled() && !g_rearmStick.load() && g_claimed.load(std::memory_order_relaxed);
+}
 
 int Update(int seatMode, bool vehicleSeat, bool paused, bool stickAllowed, float stickX, float stickY, uint64_t nowMs) {
     if (!g_settings.enabled) return 0;
+    // A vehicle transition that ends on foot must stay paused until the next
+    // seat. Only the seat lease ends here; the audio thread keeps its track.
+    if (!vehicleSeat && seatMode == 0 && (paused || g_paused.load())) g_presence = {};
     const bool in = g_presence.Update(seatMode, vehicleSeat, nowMs);
+    if (!ControlsEnabled()) stickAllowed = false;
+    if (g_rearmStick.load()) {
+        g_gestures = {};
+        if (stickAllowed && std::abs(stickX)<.2f && std::abs(stickY)<.2f)
+            g_rearmStick.store(false);
+        stickAllowed = false;
+    }
     const bool any = g_count.load() > 0;
+    if (!stickAllowed || !any) g_gestures = {};  // loss of input is not a stick release
     const auto gesture = g_gestures.Update(stickAllowed && any, stickX, stickY, nowMs, g_settings.holdMs);
     g_claimed.store(g_gestures.hold.dir != 0, std::memory_order_relaxed);
     int event = 0;
-    if (gesture == fc2vr::radio::Power) {
-        const bool on = !g_power.load();
-        g_power.store(on);
-        LOG("radio: %s", on ? "on" : "off");
-        event = on ? 2 : 3;
-    } else if (gesture == fc2vr::radio::Next) {
-        if (!g_power.load()) { g_power.store(true); LOG("radio: on"); event = 2; }   // up on a silent radio resumes it
-        else { g_skip.fetch_add(1); event = 1; }
-    } else if (gesture == fc2vr::radio::Previous && g_power.load()) {
-        g_skip.fetch_sub(1); event = -1;
-    }
+    if(gesture==fc2vr::radio::Power)event=Activate(Action::Power);
+    else if(gesture==fc2vr::radio::Next)event=Activate(Action::Next);
+    else if(gesture==fc2vr::radio::Previous)event=Activate(Action::Previous);
     g_inVehicle.store(in);
     g_paused.store(paused);
     g_lastUpdate.store(nowMs);
