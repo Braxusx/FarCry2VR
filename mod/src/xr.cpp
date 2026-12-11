@@ -113,6 +113,7 @@ static uint32_t g_menuPx[MenuW * MenuH];
 static uint64_t g_menuPixelsRevision=1;
 uint64_t MenuPixelsRevision() {return g_menuPixelsRevision;}
 static int g_menuFooterRows=0;
+static bool g_menuFooterOverPanel=false;
 static uint32_t g_menuFooterRevision=0;
 static Chain g_clk; static ID3D11Texture2D* g_clkTex = nullptr; static bool g_clkDirty = false, g_clkHave = false, g_clkOn = false; static uint32_t g_clkPx[ClockW * ClockH]; static XrPosef g_clkPose{}; static float g_clkWidth = 0.07f;
 static Chain g_hp; static ID3D11Texture2D* g_hpTex = nullptr; static bool g_hpDirty = false, g_hpHave = false, g_hpOn = false; static uint32_t g_hpPx[HealthW * HealthH]; static XrPosef g_hpPose{}; static float g_hpWidth = 0.07f;
@@ -839,22 +840,28 @@ static void RefreshControllerProfiles() {
             && ps.interactionProfile!=XR_NULL_PATH
             && p_xrPathToString(g_inst,ps.interactionProfile,sizeof name,&count,name)==XR_SUCCESS
             && count>1 && count<=sizeof name && name[count-1]=='\0';
-        const XrPath path=known ? ps.interactionProfile : XR_NULL_PATH;
+        if (!known) {
+            // An absent controller can briefly report a null profile while idle.
+            // Retain the last confirmed identity until the runtime can identify it again.
+            g_profilesDirty=true;
+            continue;
+        }
+        const XrPath path=ps.interactionProfile;
         const bool oldQuest=g_controllerDetection.QuestTouch(h,g_forceQuestTouch);
-        g_controllerDetection.Profile(h,known ? name : "",known);
+        g_controllerDetection.Profile(h,name,true);
         if (g_controllerProfile[h]!=path || oldQuest!=g_controllerDetection.QuestTouch(h,g_forceQuestTouch)) {
             changed=true;
+            for (auto& pose : g_poseCache[h]) pose.Clear();
+            g_palmCalibration[h].Reset();
             LOG("XR: controller alignment %s profile=%s family=%s (per-hand profile)",
-                h ? "right" : "left",known ? name : "unknown",
+                h ? "right" : "left",name,
                 g_controllerDetection.QuestTouch(h,g_forceQuestTouch) ? "Quest/Touch" : "OpenXR");
         }
         g_controllerProfile[h]=path;
-        g_fitIdentity[h]=known?FitIdentity(name):0;
-        g_detectedModel[h]=known?IdentifyModel(name):-1;
-        if (!known) g_profilesDirty=true; // bounded retry while controllers are absent/query failed
+        g_fitIdentity[h]=FitIdentity(name);
+        g_detectedModel[h]=IdentifyModel(name);
     }
-    // Drop old controller poses and action leases before publishing new hardware.
-    if (changed) InvalidateInput("controller profile changed",true);
+    if (changed) InvalidateInput("controller profile changed");
 }
 static void SyncInput(XrTime t,FrameViews& views) {
     bool spaceChanged = false;
@@ -1250,7 +1257,7 @@ void SetMenu(const uint32_t* px, const XrPosef& pose, float width) {
     g_menuFooterRows=0;
     g_menuOn = true; g_menuPose = pose; g_menuWidth = width;
 }
-void SetMenuFooter(const uint32_t* pixels,int rows,uint32_t revision) {
+void SetMenuFooter(const uint32_t* pixels,int rows,uint32_t revision,bool overMenu) {
     // A toast or editor already using this texture takes precedence.
     if (g_menuOn || !g_menu.sc || !g_menuTex || !g_hudOn || !g_hudMenu || g_hudBandOn
         || !pixels || !revision || rows<=0 || rows>MenuH) return;
@@ -1259,7 +1266,7 @@ void SetMenuFooter(const uint32_t* pixels,int rows,uint32_t revision) {
         g_menuDirty=true;g_menuFooterRevision=revision;
         ++g_menuPixelsRevision;
     }
-    g_menuFooterRows=rows;g_menuOn=true;
+    g_menuFooterRows=rows;g_menuFooterOverPanel=overMenu;g_menuOn=true;
 }
 void SetDotLayer(const XrPosef& pose, float size) { if (g_dot.sc && g_dotTex) { g_dotOn = true; g_dotPose = pose; g_dotSize = size; } }
 ID3D10Texture2D* ReticleTexture() { return g_shared[4].tex10; }
@@ -1288,7 +1295,8 @@ void PollEvents() {
         if (ev.type == XR_TYPE_EVENT_DATA_INTERACTION_PROFILE_CHANGED) {
             const auto* change=(const XrEventDataInteractionProfileChanged*)&ev;
             if (change->session==g_sess) {
-                ClearControllerProfiles(); InvalidateInput("controller profile event",true);
+                g_profilesDirty=true; g_profileRetryAt=0;
+                InvalidateInput("controller profile event");
             }
         }
         if (ev.type == XR_TYPE_EVENT_DATA_EVENTS_LOST) {
@@ -1909,7 +1917,13 @@ void EndFrame(const FrameViews& fv, bool submittedEyes, bool loadingPanel) {
                     mq.space = g_local; mq.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
                     mq.subImage.swapchain = g_menu.sc; mq.subImage.imageRect.extent = { g_menu.w, g_menu.h };
                     mq.pose = g_menuPose; mq.size = { g_menuWidth, g_menuWidth * (float)MenuH / (float)MenuW };
-                    if (g_menuFooterRows) fc2vr::presentation::PlaceMenuFooter(mq,hq,MenuW,g_menuFooterRows);
+                    if (g_menuFooterRows && g_menuFooterOverPanel) {
+                        mq.space=hq.space;
+                        mq.pose=hq.pose;
+                        mq.size=hq.size;
+                    } else if (g_menuFooterRows) {
+                        fc2vr::presentation::PlaceMenuFooter(mq,hq,MenuW,g_menuFooterRows);
+                    }
                     layers[layerCount++] = (XrCompositionLayerBaseHeader*)&mq;
                 }
             }

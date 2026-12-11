@@ -1,8 +1,26 @@
 #pragma once
 
 #include <openxr/openxr.h>
+#include <algorithm>
+#include <cstdint>
 
 namespace fc2vr::presentation {
+// The retail options pages share the same three button positions in the
+// notebook panel. Draw only the selected button's outline in panel UVs.
+inline void DrawOptionsHighlight(std::uint32_t* pixels,int width,int height,unsigned selected) {
+    std::fill_n(pixels,width*height,0u);
+    if (selected<1 || selected>3) return;
+    const int center=int(width*(.233f+.1865f*float(selected-1)));
+    const int halfWidth=int(width*.083f);
+    const int top=int(height*.922f), bottom=int(height*.967f);
+    constexpr std::uint32_t amber=0xff58c8ff; // RGBA texture, little endian
+    for (int y=top;y<bottom;++y) {
+        for (int x=center-halfWidth;x<=center+halfWidth;++x) {
+            if (y<top+2 || y>=bottom-2 || x<center-halfWidth+2 || x>center+halfWidth-2)
+                pixels[y*width+x]=amber;
+        }
+    }
+}
 // Copy the native menu's plane and reference space. The gap is measured
 // below its lower edge so the guide cannot cover native buttons or details.
 inline void PlaceMenuFooter(XrCompositionLayerQuad& footer,const XrCompositionLayerQuad& menu,

@@ -65,10 +65,14 @@ template<class Pose> class PoseCache {
     bool have = false;
 public:
     PoseResult<Pose> Resolve(const Pose& raw, const PoseEvidence& evidence, bool hold) {
-        if (evidence.Valid()) { saved = raw; have = true; return {raw,true,false}; }
-        if (!hold || !have) return {};
-        if (evidence.active && evidence.orientationValid) saved.orientation = raw.orientation;
-        return {saved,true,true};
+        if (evidence.Tracked()) {
+            saved = raw;
+            have = true;
+        } else if (hold && have) {
+            // Runtimes can report an estimated pose as valid after optical tracking drops.
+            return {saved,true,true};
+        }
+        return evidence.Valid() ? PoseResult<Pose>{raw,true,false} : PoseResult<Pose>{};
     }
     void Clear() { have = false; saved = {}; }
 };

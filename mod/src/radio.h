@@ -9,6 +9,7 @@ namespace radio {
 struct Settings {
     bool enabled = true;
     float volume = .6f;         // 0..1
+    uint32_t announceEvery = 2; // zero disables both built-in and player announcements
     uint32_t holdMs = 1000;     // right stick held straight up/down this long: next / previous track
 };
 void Init(const char* modDir, const Settings&);   // starts the audio thread (no-op when disabled)
@@ -18,6 +19,10 @@ int Activate(Action action);
 bool ControlsEnabled();
 void SetControlsEnabled(bool enabled);
 bool Powered();
+// The worker requests priority only after it has audio buffered. The game
+// thread acknowledges that the native music gain has been lowered.
+bool MusicPriorityRequested();
+void SetMusicPriorityStatus(bool available, bool suppressed);
 std::wstring CurrentTrackTitle();
 float Volume();
 void SetVolume(float value);

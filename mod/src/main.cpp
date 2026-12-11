@@ -2000,10 +2000,12 @@ void Present(const char* iniDir) {   // render thread, each present
 typedef void (__fastcall *TimerUpdate_t)(uint8_t*, void*);
 static TimerUpdate_t o_TimerUpdate = nullptr;
 static int g_framePacing = 1; static fc2vr::frame_pacing::Clock g_paceClock; static long g_paceFrames = 0, g_paceSkipped = 0;
+#include "radio_music_mix.inl"
 static void __fastcall Hook_TimerUpdate(uint8_t* t, void* edx) {
     o_TimerUpdate(t, edx);
     uintptr_t gp = A(0x11606360);
     if (!gp || t != *(uint8_t**)gp) return;
+    radio_music_mix::Tick();
     TickFitWorld();
     if (!g_framePacing || t[0x60]) { g_paceClock={}; return; }
     double P = xr::DisplayPeriod();
@@ -6692,6 +6694,7 @@ static void Install() {
     InitNativeLoading();
     if(g_diagLog) fc2vr::audio_diag::Install(dunia);
     InstallFramePacing();
+    if (o_TimerUpdate) radio_music_mix::Install(g_base,&PatchJmpN);
     const auto quickSave=gameaddr::LocalAddress(g_base,0x10728a50);
     const uint8_t quickSaveEntry[]={0x81,0xec,0xcc,0x00,0x00,0x00};
     g_fitWorldAvailable=o_TimerUpdate && quickSave && PatchJmpN(quickSave,quickSaveEntry,sizeof quickSaveEntry,
@@ -6756,6 +6759,9 @@ static void Install() {
         controls::Install(dunia, cc,&PatchJmpN);
         { radio::Settings rs; rs.enabled=IniF("Radio",1)!=0; rs.volume=IniF("RadioVolume",.6f);
           const float hold=IniF("RadioHoldMs",1000); rs.holdMs=uint32_t(hold>=300 && hold<=5000 ? hold : 1000);
+          const float every=IniF("RadioAnnounceEvery",2);
+          rs.announceEvery=IniF("RadioAnnouncements",1)==0 ? 0 :
+              every>=0 && double(every)<=UINT32_MAX ? uint32_t(every) : 2;
           radio::Init(g_dir,rs); }
         arms::Config ac;
         ac.weaponTestingReserve=cc.weaponTesting&&IniF("WeaponTestingUnlimitedReserve",0)!=0;

@@ -186,6 +186,21 @@ PageFn g_originalMenuClear = nullptr, g_originalMenuDestroy = nullptr;
 SRWLOCK g_captureLock = SRWLOCK_INIT;
 capture::Menus g_captureMenus{};
 bool g_captureReady = false;
+bool g_optionsFooterReady = false;
+constexpr uint32_t kPageTickRva=0x00107de0, kFooterActivateRva=0x00187990;
+constexpr uint8_t kPageTickPrefix[]={0x56,0x8b,0xf1,0x83,0x7e,0x58,0x00};
+constexpr uint8_t kFooterActivateGuard[]={0x56,0x8b,0xf1,0x8b,0x4e,0x04,0x85,0xc9,0x74,0x4f,
+    0x8b,0x01,0x8b,0x15,0xa0,0xbf,0xe5,0x10,0x8b,0x40,0x08,0x52,0xff,0xd0,0x85,
+    0xc0,0x74,0x3d,0x8b,0x10,0x8b,0xc8,0x8b,0x42,0x44,0xff,0xd0,0x84,0xc0};
+PageFn g_originalPageTick=nullptr;
+SRWLOCK g_optionsFooterLock=SRWLOCK_INIT;
+struct OptionsFooterInput {
+    uint32_t page=0;
+    unsigned selected=0, pending=0;
+    ULONGLONG requestedAt=0;
+    bool gripArmed=false, acceptDown=false, stickArmed=false, leaving=false;
+};
+OptionsFooterInput g_optionsFooter;
 void* g_vtable[kVtableSlots]{};
 static const char* const fitActors[]={"Warren_Clyde","Andre_Hyppolite","Frank_Bilders","Hakim_Echebbi",
     "Josip_Idromeno","Marty_Alencar","Paul_Ferenc","Quarbani_Singh","Xianyong_Bai"};
@@ -881,7 +896,73 @@ void __fastcall OptionsSetup(void* options, void*) {
     LOG("notebook: VR Settings added to native Options page %p", options);
 }
 
+uint32_t VisibleMenuOwner();
+
+struct NativeFooter {
+    uint32_t page=0;
+    uint32_t buttons[4]{};
+    unsigned mask=0;
+};
+
+NativeFooter ReadOptionsFooter() {
+    if (!g_optionsFooterReady) return {};
+    const auto owner=VisibleMenuOwner();
+    uint32_t page=0, widget=0, state=0, nameLength=0;
+    char name[64]{};
+    if (!owner || !Read(owner+0x40,&page,4) || !page ||
+        !Read(page+0x14,&widget,4) || !widget ||
+        capture::TopMagmaPage(g_magmaEngineSlot.load(std::memory_order_relaxed),Read)!=widget ||
+        !Read(page+0x6c,&state,4) || state!=0 ||
+        !Read(page+0x3c,&nameLength,4) || nameLength<19 || nameLength>=sizeof(name)) return {};
+    uint32_t text=0;
+    if (!Read(page+0x2c,&text,4) || !text || !Read(text,name,nameLength) ||
+        std::strncmp(name,"MAINMENU_OPTION",15) || !std::strstr(name,"_PAGE") ||
+        !std::strcmp(name,"MAINMENU_OPTION_PAGE")) return {};
+
+    // CMenuPage contains its NavBar module at +10c on both retail editions.
+    // The native slots run Apply, Default, Back. Controller selection runs left to right.
+    uint32_t layout=0, slots[2]{};
+    if (!Read(page+0x118,&layout,4) || !layout || !Read(layout+4,slots,sizeof slots) ||
+        !slots[0] || slots[1]<2 || slots[1]>12) return {};
+    const bool steam=gameaddr::Detect()==gameaddr::Steam;
+    const unsigned stride=steam?0x54:0x3c, visible=steam?0x44:0x2c;
+    const unsigned callback=steam?0x48:0x30, attached=steam?0x51:0x39;
+    NativeFooter footer{};
+    for (unsigned i=1;i<=3;++i) {
+        const unsigned nativeSlot=4-i;
+        if (nativeSlot>=slots[1]) continue;
+        const uint32_t button=slots[0]+nativeSlot*stride;
+        uint32_t object=0, handler=0;
+        uint8_t shown=0, bound=0;
+        if (Read(button+4,&object,4) && object && Read(button+callback,&handler,4) && handler &&
+            Read(button+visible,&shown,1) && shown==1 && Read(button+attached,&bound,1) && bound==1) {
+            footer.buttons[i]=button;
+            footer.mask|=1u<<i;
+        }
+    }
+    if (!(footer.mask&2u) || !(footer.mask&12u)) return {};
+    footer.page=page;
+    return footer;
+}
+
+void __fastcall PageTick(void* page,void*) {
+    g_originalPageTick(page);
+    AcquireSRWLockExclusive(&g_optionsFooterLock);
+    auto& input=g_optionsFooter;
+    const unsigned action=input.page==reinterpret_cast<uint32_t>(page) ? input.pending : 0;
+    const auto requestedAt=input.requestedAt;
+    if (action) input.pending=0;
+    ReleaseSRWLockExclusive(&g_optionsFooterLock);
+    if (!action || GetTickCount64()-requestedAt>200) return;
+    const auto footer=ReadOptionsFooter();
+    if (footer.page!=reinterpret_cast<uint32_t>(page) || !(footer.mask&(1u<<action))) return;
+    using ActivateFn=bool (__thiscall*)(void*);
+    const bool invoked=Native<ActivateFn>(kFooterActivateRva)(reinterpret_cast<void*>(footer.buttons[action]));
+    LOG("notebook: options footer action %u invoked=%d",action,invoked);
+}
+
 void ForgetMenu(void* menu) {
+    ResetOptionsFooter();
     if(g_ready && At<void*>(Root().object,0x140)==menu) g_setup.Close();
     AcquireSRWLockExclusive(&g_captureLock);
     g_captureMenus.Remove(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(menu)));
@@ -936,11 +1017,17 @@ bool Install(uintptr_t duniaBase, PatchFn patch, Callbacks callbacks) {
             reinterpret_cast<void*>(&ShowForSetup),reinterpret_cast<void**>(&g_originalShow));
         LOG("notebook: first-run title navigation switch=%d show=%d",switched,shown);
     }
+    if (g_captureReady && gameaddr::LocalMatch(duniaBase,kFooterActivateRva,kFooterActivateGuard,sizeof kFooterActivateGuard) &&
+        gameaddr::LocalMatch(duniaBase,kPageTickRva,kPageTickPrefix,sizeof kPageTickPrefix)) {
+        g_optionsFooterReady=patch(duniaBase+gameaddr::LocalRva(kPageTickRva),kPageTickPrefix,sizeof kPageTickPrefix,
+            reinterpret_cast<void*>(&PageTick),reinterpret_cast<void**>(&g_originalPageTick));
+    }
+    LOG("notebook: options footer navigation %s",g_optionsFooterReady?"installed":"unavailable");
     LOG("capture-menu-109: native notebook observation %s", g_captureReady ? "installed" : "unavailable");
     return g_installed;
 }
 
-static uint32_t VisibleMenuOwner() {
+namespace { uint32_t VisibleMenuOwner() {
     if (!g_captureReady) return 0;
     AcquireSRWLockShared(&g_captureLock);
     const uint32_t owner = g_captureMenus.VisibleOwner([](uint32_t address, void* out, size_t count) {
@@ -948,6 +1035,73 @@ static uint32_t VisibleMenuOwner() {
     });
     ReleaseSRWLockShared(&g_captureLock);
     return owner;
+}
+
+} // namespace
+
+void ResetOptionsFooter() {
+    if (!g_optionsFooterReady) return;
+    AcquireSRWLockExclusive(&g_optionsFooterLock);
+    g_optionsFooter={};
+    ReleaseSRWLockExclusive(&g_optionsFooterLock);
+}
+
+bool RouteOptionsFooter(float grip,float horizontal,float vertical,bool accept,bool back) {
+    if (!g_optionsFooterReady) return false;
+    const auto footer=ReadOptionsFooter();
+    AcquireSRWLockExclusive(&g_optionsFooterLock);
+    auto& input=g_optionsFooter;
+    if (input.page!=footer.page) {
+        input={};
+        input.page=footer.page;
+        input.acceptDown=accept;
+    }
+    const bool gripPressed=input.gripArmed && grip>.6f;
+    if (grip<.35f) input.gripArmed=true;
+    if (gripPressed) input.gripArmed=false;
+    const bool confirm=accept && !input.acceptDown;
+    input.acceptDown=accept;
+    bool consumes=false;
+    if (footer.page) {
+        const bool neutral=std::abs(horizontal)<.3f && std::abs(vertical)<.3f;
+        if (input.leaving && neutral && !accept && !back) input.leaving=false;
+        if (input.selected && !(footer.mask&(1u<<input.selected))) input.selected=1;
+        if (!input.selected && gripPressed && !input.leaving) {
+            input.selected=1;
+            input.stickArmed=neutral;
+            LOG("notebook: options footer focused mask=%u",footer.mask);
+        } else if (input.selected) {
+            if (back || (input.stickArmed && vertical>.65f && std::abs(horizontal)<.35f)) {
+                input.selected=0;
+                input.pending=0;
+                input.leaving=true;
+            } else if (input.stickArmed && std::abs(horizontal)>.65f && std::abs(vertical)<.35f) {
+                const int direction=horizontal>0 ? 1 : -1;
+                for (int next=int(input.selected)+direction;next>=1 && next<=3;next+=direction) {
+                    if (footer.mask&(1u<<next)) { input.selected=unsigned(next); break; }
+                }
+                input.stickArmed=false;
+            } else if (confirm && neutral) {
+                input.pending=input.selected;
+                input.requestedAt=GetTickCount64();
+            }
+            if (neutral) input.stickArmed=true;
+        }
+        consumes=input.selected || input.leaving;
+    }
+    ReleaseSRWLockExclusive(&g_optionsFooterLock);
+    return consumes;
+}
+
+unsigned OptionsFooterSelection() {
+    if (!g_optionsFooterReady) return 0;
+    AcquireSRWLockShared(&g_optionsFooterLock);
+    const auto page=g_optionsFooter.page;
+    const auto selected=g_optionsFooter.selected;
+    ReleaseSRWLockShared(&g_optionsFooterLock);
+    if (!selected) return 0;
+    const auto footer=ReadOptionsFooter();
+    return footer.page==page && (footer.mask&(1u<<selected)) ? selected : 0;
 }
 
 void StartFitWorld(bool returnToTitle) {

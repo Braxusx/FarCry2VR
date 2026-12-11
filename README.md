@@ -36,9 +36,11 @@ To play without weapon jams, open **Cheats** in the desktop launcher, enable **N
   - **VR HUD** shows ammo beside your weapon and the grenade or Molotov count at the wrist that holds it. Native warnings, tutorials, objectives and subtitles still appear in view.
   - **Monocular:** open the map, hold your right hand in front of you, and squeeze the right grip clear of the holsters. Bring the monocular to your eye, then use the right trigger to tag points of interest. In Hold mode, release the grip to go back to the map. In Sticky mode, squeeze again.
   - **Mounted guns,** aimed with either stick.
+  - **Steady hands when idle:** with **Hands and interaction > Hold hand on tracking loss** (on by default), a controller that briefly loses tracking stays where it was instead of drifting, and it can't trigger anything until tracking returns.
   - **Optional flashlight:** raise the left hand to your left temple and pull the trigger.
-- **Menus and game messages** appear on floating panels. The aiming dot follows the gun. Wrist and map counters are the default. Incoming hits briefly light the edge of the headset toward the attacker. You can select the original floating status HUD in settings.
+- **Menus and game messages** appear on floating panels. On the stock options pages, squeeze either grip to jump to the **Back / Default / Apply** buttons, move between them with the left stick and press **A**; **B** or stick up returns to the list. The aiming dot follows the gun. Wrist and map counters are the default. Incoming hits briefly light the edge of the headset toward the attacker. You can select the original floating status HUD in settings.
 - **DLSS / DLAA** (NVIDIA RTX) through a small 64-bit helper process, with per-eye history.
+- **Vehicle radio:** your own music in any vehicle, with dashboard controls by the GPS and the game's Liberation Radio DJ between songs. See [Vehicle radio](#vehicle-radio).
 - **Smooth or snap turning,** with an adjustable smooth-turn speed (Home key, then Left / Right arrows).
 - **Optional graphics fixes:**
   - remove the brown colour filter;
@@ -124,6 +126,39 @@ At the weapon shop near Mike's Bar, face the computer and press your **Use** but
 
 Mission conversations and folders still use the normal **Use** action. If a mission asks whether to replace an existing job, use the **left stick** to highlight your choice, **A** to confirm or **B** to cancel.
 
+## Vehicle radio
+
+Play your own music while you drive. The mod ships no music: you add your own files, and Far Cry 2's own **Liberation Radio** DJ breaks in between songs.
+
+**Add music:** put audio files in the `Radio` folder in Far Cry 2's `bin` folder (for example `...\Far Cry 2\bin\Radio`). The mod creates the folder the first time the game starts, or you can make it yourself. Subfolders are fine. Everything plays as one playlist in file-name order, so number the files if you want a set order. Supported formats are MP3, M4A (AAC or ALAC), AAC, FLAC and WAV. Looking for music you're allowed to use? See the [radio music guide](docs/RADIO_MUSIC_GUIDE.md).
+
+| In the driver's seat | Action |
+|---|---|
+| Flick the right stick straight down twice | Radio on / off |
+| Hold the right stick straight up for 1 second | Next track (turns the radio on if it's off) |
+| Hold the right stick straight down for 1 second | Previous track |
+
+The right stick's up/down does nothing else while driving, and diagonal or half pushes are ignored, so steering never changes the track. A short controller pulse confirms each change.
+
+**Dashboard controls:** next to the vehicle's GPS you'll find a volume slider (touch the amber marker with your thumb and slide it), previous and next buttons, and a power button (green on, red off). The amber **R** below the GPS antenna folds the controls and the song title away, or brings them back. The song title shows above the GPS, taken from the file's title tag or its file name.
+
+**While the radio plays:**
+- the game's own soundtrack is muted, and comes back when the radio stops or you leave the vehicle;
+- getting out pauses the song, and getting into any vehicle carries on where you left off;
+- menus, loading screens and cutscenes pause it too;
+- passengers and the vehicle's mounted gun hear the radio, but only the driver can change tracks with the stick.
+
+**Liberation Radio announcements:** after every two complete songs, one of five original Liberation Radio DJ lines plays, in turn. The mod reads them straight from your installed game files and decodes them in memory; no game audio is included with the mod or written to disk. Changing tracks yourself restarts the two-song count. To add your own clips after the five, create `bin\Radio announcements` and put audio files in it.
+
+**Settings:** **Options > VR Settings > Radio** has **Radio controls** (turns the radio, its controls and its dashboard off entirely) and **Radio display** (hides the dashboard but keeps the stick controls). Both are on by default. In `bin\fc2vr.ini`:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `RadioAnnouncements` | 1 | 0 turns the Liberation Radio announcements off |
+| `RadioAnnounceEvery` | 2 | Songs between announcements (0 = off) |
+| `RadioVolume` | 0.6 | Starting volume, 0 to 1 |
+| `RadioHoldMs` | 1000 | How long to hold the stick for next / previous track, in milliseconds |
+
 ## Controls (Quest controllers, on foot)
 
 | Control | Action |
@@ -160,6 +195,8 @@ Point at a loose gun to see its name and the weapon it will replace. Press **Use
 | Y | Open the map. |
 | B | Toggle headlights or change the scale of the open map. |
 | Right stick click | Heal. |
+| Right stick straight up / down, held 1 s | Next / previous radio track (see [Vehicle radio](#vehicle-radio)). |
+| Right stick straight down twice, quickly | Radio on / off. |
 
 The launcher's controls guide shows the handbrake and seat-change bindings for your steering layout.
 

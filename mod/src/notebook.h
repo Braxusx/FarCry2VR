@@ -35,6 +35,11 @@ bool Install(uintptr_t duniaBase, PatchFn patch, Callbacks callbacks);
 // The title notebook shares an action map with loading screens. Its active
 // native page must be attached to the menu input owner.
 bool MenuOwnsInput();
+// Either grip focuses the stock options navbar. The left stick moves, A activates,
+// and B or stick up returns to the options list.
+bool RouteOptionsFooter(float grip, float horizontal, float vertical, bool accept, bool back);
+void ResetOptionsFooter();
+unsigned OptionsFooterSelection();
 bool FitPageVisible();
 bool TitlePageVisible();
 void StartFitWorld(bool returnToTitle);

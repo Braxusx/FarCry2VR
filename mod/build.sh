@@ -11,7 +11,7 @@ TEST_FLAGS=""
 if [ "$BODY_YAW_TESTING" = 1 ]; then TEST_FLAGS="-DFC2VR_BODY_YAW_TESTING=1"; fi
 $CXX $TEST_FLAGS -std=c++17 -O2 -Wall -Wno-unused-function -Wno-missing-braces \
   -I third_party/openxr_include -I "$NOTEBOOK_ASSETS" \
-  -shared -o build/dinput8.dll src/main.cpp src/xr.cpp src/perf.cpp src/hang.cpp src/controls.cpp src/arms.cpp src/dlss_fc2.cpp src/dlss_client.cpp src/dlss_publication.cpp src/afw_fc2.cpp src/gameaddr.cpp src/diag.cpp src/notebook.cpp src/notebook_package.cpp src/radio.cpp \
+  -shared -o build/dinput8.dll src/main.cpp src/xr.cpp src/perf.cpp src/hang.cpp src/controls.cpp src/arms.cpp src/dlss_fc2.cpp src/dlss_client.cpp src/dlss_publication.cpp src/afw_fc2.cpp src/gameaddr.cpp src/diag.cpp src/notebook.cpp src/notebook_package.cpp src/radio.cpp src/radio_archives.cpp ../launcher/third_party/lzokay/lzokay.cpp \
   -static -static-libgcc -static-libstdc++ \
   -s -Wl,--kill-at -Wl,--enable-stdcall-fixup \
   -ld3d11 -ldxgi -ldxguid -lwinmm -luuid -lgdi32 -lole32 -lshell32 -lmfuuid

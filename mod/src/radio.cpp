@@ -1,6 +1,7 @@
 // Vehicle radio (see radio.h). The input side (Update) runs on the controls poll and only
 // stores atomics; the audio thread owns the library, decoder and output device.
 #include "radio.h"
+#include "radio_archives.h"
 #include "log.h"
 #include "common/radio_dial.h"
 #include <windows.h>
@@ -169,9 +170,7 @@ struct Output {
         if (FAILED(render->GetBuffer(n, &p))) return false;
         float* out = reinterpret_cast<float*>(p);
         for (UINT32 i = 0; i < n * 2; ++i) out[i] = data[i] * volume;
-        if (FAILED(render->ReleaseBuffer(n, 0))) return false;
-        if (!running) { if (FAILED(client->Start())) return false; running = true; }
-        return true;
+        return SUCCEEDED(render->ReleaseBuffer(n, 0));
     }
     void Pause() { if (client && running) { client->Stop(); running = false; } }
     void Flush() { if (client) { Pause(); client->Reset(); } }
@@ -180,6 +179,7 @@ struct Output {
 // ---- decoder: Media Foundation source reader, any channel layout to stereo float ----------
 struct Decoder {
     IMFSourceReader* reader = nullptr;
+    const ArchivedAnnouncement* archived = nullptr;
     UINT32 rate = 0, channels = 0;
     LONGLONG duration = 0, start = 0;
     uint64_t frames = 0;
@@ -188,6 +188,7 @@ struct Decoder {
     bool eof = false, cleanEnd = false;
     void Close() {
         Release(reader);
+        archived = nullptr;
         buffer.clear(); at = 0; eof = cleanEnd = false; frames = 0; rate = channels = 0; duration = start = 0;
     }
     LONGLONG Position() const { return rate ? start + LONGLONG(frames * 10000000ull / rate) : start; }
@@ -220,6 +221,12 @@ struct Decoder {
             if (SUCCEEDED(reader->SetCurrentPosition(GUID_NULL, seek))) start = from;
         }
         return true;
+    }
+    void Open(const ArchivedAnnouncement& clip) {
+        Close();
+        archived = &clip;
+        rate = clip.rate;
+        channels = 1;
     }
     bool Pull() {
         for (int empty = 0; empty < 64; ++empty) {
@@ -256,6 +263,16 @@ struct Decoder {
         return false;
     }
     UINT32 Read(float* out, UINT32 n) {
+        if(archived) {
+            const auto& samples=archived->mono;
+            const auto position=static_cast<size_t>(frames);
+            const auto take=static_cast<UINT32>(std::min<size_t>(n,samples.size()-position));
+            for(UINT32 i=0;i<take;++i)
+                out[i*2]=out[i*2+1]=float(samples[position+i])/32768.f;
+            frames+=take;
+            cleanEnd=frames==samples.size();
+            return take;
+        }
         UINT32 done = 0;
         while (done < n) {
             if (at >= buffer.size()) {
@@ -275,7 +292,7 @@ struct Decoder {
 
 // ---- shared state --------------------------------------------------------------------
 Settings g_settings;
-std::wstring g_root, g_announcementRoot;
+std::wstring g_root, g_bin, g_announcementRoot;
 std::atomic<int> g_count{-1};
 SRWLOCK g_titleLock=SRWLOCK_INIT;
 std::wstring g_title;
@@ -305,6 +322,8 @@ TrackChange TakeTrackChange() {
 std::atomic<bool> g_power{false}, g_inVehicle{false}, g_paused{false}, g_quit{false}, g_claimed{false};
 std::atomic<bool> g_controlsEnabled{true}, g_rearmStick{false};
 std::atomic<float> g_volume{.6f};
+std::atomic<bool> g_musicPriority{false};
+std::atomic<bool> g_nativeMusicWaiting{false};
 std::atomic<uint64_t> g_lastUpdate{0};   // the game stopped polling input (alt-tab, freeze): fall silent
 bool g_started = false;
 // input-thread state
@@ -321,13 +340,23 @@ DWORD WINAPI Run(LPVOID) {
     if (tracks.empty()) LOG("radio: no music found in %s", Utf8(g_root).c_str());
     else LOG("radio: %u tracks in %s", unsigned(tracks.size()), Utf8(g_root).c_str());
 
-    // Announcements live beside Radio, outside its recursive music scan.
-    std::vector<std::wstring> announcements;
-    if(mf) {
-        Collect(g_announcementRoot, announcements, false);
-        std::sort(announcements.begin(), announcements.end());
-        LOG("radio: %u announcements in %s", unsigned(announcements.size()), Utf8(g_announcementRoot).c_str());
+    std::vector<ArchivedAnnouncement> gameAnnouncements;
+    std::vector<std::wstring> extraAnnouncements;
+    if (!g_settings.announceEvery) {
+        LOG("radio: announcements disabled by configuration");
+    } else if (mf) {
+        try {
+            gameAnnouncements = LoadGameAnnouncements(g_bin);
+        } catch (const std::exception& error) {
+            LOG("radio: game announcements unavailable: %s", error.what());
+        }
+        // The optional player folder sits outside the recursive music scan.
+        Collect(g_announcementRoot, extraAnnouncements, false);
+        std::sort(extraAnnouncements.begin(), extraAnnouncements.end());
+        LOG("radio: %u optional announcement files in %s", unsigned(extraAnnouncements.size()),
+            Utf8(g_announcementRoot).c_str());
     }
+    const size_t announcementCount=gameAnnouncements.size()+extraAnnouncements.size();
     const int count = int(tracks.size());
     Output out;
     Decoder dec;
@@ -354,16 +383,27 @@ DWORD WINAPI Run(LPVOID) {
     };
 
     auto openAnnouncement = [&]() -> bool {
-        if (announcements.empty()) return false;
-        const auto& path = announcements[announcementIndex];
-        if (dec.Open(path, 0)) {
+        for(size_t tries=0;tries<announcementCount;++tries) {
+            const bool fromGame=announcementIndex<gameAnnouncements.size();
+            std::string name;
+            if(fromGame) {
+                const auto& clip=gameAnnouncements[announcementIndex];
+                dec.Open(clip);
+                name=clip.name;
+            } else {
+                const auto& path=extraAnnouncements[announcementIndex-gameAnnouncements.size()];
+                name=Utf8(Leaf(path));
+                if(!dec.Open(path,0)) {
+                    LOG("radio: cannot play optional announcement %s",name.c_str());
+                    announcementIndex=(announcementIndex+1)%announcementCount;
+                    continue;
+                }
+            }
             PublishTitle({});
-            LOG("radio: announcement %u of %u - %s", unsigned(announcementIndex + 1),
-                unsigned(announcements.size()), Utf8(Leaf(path)).c_str());
+            LOG("radio: announcement %u of %u - %s (%s)", unsigned(announcementIndex+1),
+                unsigned(announcementCount),name.c_str(),fromGame?"game archive":"player file");
             return true;
         }
-        LOG("radio: cannot play announcement %s", Utf8(path).c_str());
-        announcementIndex = (announcementIndex + 1) % announcements.size();
         return false;
     };
 
@@ -391,23 +431,40 @@ DWORD WINAPI Run(LPVOID) {
                 DLOG("radio: pause (%s, input age %llu ms)", pauseReason,
                     static_cast<unsigned long long>(inputAge));
             out.Pause();
+            g_musicPriority.store(false);
             Sleep(30);
             continue;
         }
-        if (!loaded) { loaded = open(); if (!loaded) { Sleep(500); continue; } }
+        if (!loaded) {
+            loaded = open();
+            if (!loaded) { g_musicPriority.store(false); Sleep(500); continue; }
+        }
         if (out.rate != dec.rate) {
             if (GetTickCount64() < outputRetry) { Sleep(30); continue; }
-            if (!out.Open(dec.rate)) { outputRetry = GetTickCount64() + 2000; Sleep(30); continue; }
+            if (!out.Open(dec.rate)) {
+                g_musicPriority.store(false);
+                outputRetry = GetTickCount64() + 2000;
+                Sleep(30);
+                continue;
+            }
         }
         const int space = out.Space();
         if (space < 0) {
             DLOG("radio: output device unavailable");
             interrupted = true;
             out.Close();
+            g_musicPriority.store(false);
             continue;
         }
         if (!out.running && UINT32(space) < out.frames) {
-            if (FAILED(out.client->Start())) { interrupted = true; out.Close(); continue; }
+            g_musicPriority.store(true);
+            if (g_nativeMusicWaiting.load()) { Sleep(5); continue; }
+            if (FAILED(out.client->Start())) {
+                interrupted = true;
+                out.Close();
+                g_musicPriority.store(false);
+                continue;
+            }
             out.running = true;
         }
         if (draining) {
@@ -417,11 +474,11 @@ DWORD WINAPI Run(LPVOID) {
             PublishTitle({});
             if (announcementPlaying) {
                 announcementPlaying = false;
-                announcementIndex = (announcementIndex + 1) % announcements.size();
+                announcementIndex = (announcementIndex + 1) % announcementCount;
             } else {
-                if (dec.cleanEnd && dec.frames && !interrupted) ++completedTracks;
+                if (announcementCount && dec.cleanEnd && dec.frames && !interrupted) ++completedTracks;
                 else completedTracks = 0;
-                if (completedTracks == 2) {
+                if (announcementCount && completedTracks >= g_settings.announceEvery) {
                     completedTracks = 0;
                     announcementPlaying = loaded = openAnnouncement();
                 }
@@ -438,13 +495,19 @@ DWORD WINAPI Run(LPVOID) {
         while (room >= 256) {
             const UINT32 n = dec.Read(mix.data(), std::min<UINT32>(room, 4096));
             if (!n) { draining = true; break; }
-            if (!out.Write(mix.data(), n, volume)) { interrupted = true; out.Close(); break; }
+            if (!out.Write(mix.data(), n, volume)) {
+                interrupted = true;
+                out.Close();
+                g_musicPriority.store(false);
+                break;
+            }
             room -= n;
         }
         Sleep(10);
     }
     dec.Close();
     out.Close();
+    g_musicPriority.store(false);
     Release(out.devices);
     if (mf) g_mf.shutdown();
     CoUninitialize();
@@ -463,7 +526,8 @@ void Init(const char* modDir, const Settings& settings) {
     MultiByteToWideChar(CP_ACP, 0, modDir ? modDir : "", -1, wide, MAX_PATH);
     g_root = wide;
     while (!g_root.empty() && (g_root.back() == L'\\' || g_root.back() == L'/')) g_root.pop_back();
-    g_announcementRoot = g_root + L"\\Radio announcements";
+    g_bin = g_root;
+    g_announcementRoot = g_bin + L"\\Radio announcements";
     g_root += L"\\Radio";
     CreateDirectoryW(g_root.c_str(), nullptr);   // so players can find where the music goes
     g_started = true;
@@ -503,6 +567,10 @@ void SetControlsEnabled(bool enabled) {
     g_controlsEnabled.store(enabled);
 }
 bool Powered() { return ControlsEnabled() && g_power.load(); }
+bool MusicPriorityRequested() { return g_musicPriority.load(); }
+void SetMusicPriorityStatus(bool available, bool suppressed) {
+    g_nativeMusicWaiting.store(available && !suppressed);
+}
 std::wstring CurrentTrackTitle() {
     if(!Powered())return {};
     AcquireSRWLockShared(&g_titleLock);

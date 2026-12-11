@@ -1,7 +1,23 @@
 // Included by main.cpp after the native Oasis lookup and before frame submission.
 #include "dealer_legend_draw.h"
+#include "common/menu_footer.h"
 
 static void DealerLegendTick(bool menu,bool loading) {
+    if (menu && controls::Active() && xr::InputCurrent()) {
+        const auto selected=notebook::OptionsFooterSelection();
+        if (selected) {
+            static uint32_t outline[xr::MenuW*xr::MenuH]{};
+            static unsigned previous=0;
+            static uint32_t revision=0x40000000;
+            if (selected!=previous) {
+                fc2vr::presentation::DrawOptionsHighlight(outline,xr::MenuW,xr::MenuH,selected);
+                previous=selected;
+                ++revision;
+            }
+            xr::SetMenuFooter(outline,xr::MenuH,revision,true);
+            return;
+        }
+    }
     using namespace fc2vr::dealer;
     static_assert(LegendWidth==xr::MenuW && LegendMaxHeight<=xr::MenuH);
     if (!menu || loading || !controls::MenuControls() || !controls::Active() || !xr::InputCurrent()) return;

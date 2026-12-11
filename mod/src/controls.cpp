@@ -1308,9 +1308,11 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
     if(g_menuMap || missionPrompt || (g_actionMapId==kLoadingActionMap && notebook::MenuOwnsInput())) {
         g_chargingRoute.Retire();g_chargingTriggerOwner.store(nullptr);
         if(dealerPage!=fc2vr::dealer::Page::None || missionPrompt) {
+            notebook::ResetOptionsFooter();
             g=fc2vr::dealer::Pad(g_dealer,L,R);
             return;
         }
+        if (!g_menuMode && notebook::RouteOptionsFooter(std::max(L.squeeze,R.squeeze),L.stick.x,L.stick.y,R.btn1,R.btn2)) return;
         g.sThumbLX=Axis(L.stick.x);g.sThumbLY=Axis(L.stick.y);
         g.sThumbRX=Axis(R.stick.x);g.sThumbRY=Axis(R.stick.y);
         if(R.btn1) g.wButtons|=XINPUT_GAMEPAD_A;
@@ -1320,6 +1322,7 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
         if(L.menu) g.wButtons|=XINPUT_GAMEPAD_START;
         return;
     }
+    notebook::ResetOptionsFooter();
     const bool chargingContext=holdContext && g_normalMap && !g_mapOpen && !g_mortarMap && !g_mono
         && !g_rightFree && !repairing && g_aimHand<0 && !AmmoPouchAdjusting()
         && !PhysicalThrowClaimed(0) && L.poseAuthority && L.gripValid && xr::InputCurrent(stamp,0);
@@ -1977,6 +1980,7 @@ static DWORD WINAPI Hook_GetState(DWORD idx, XINPUT_STATE* st) {
     if(!have || g_mappingGeneration!=stamp.generation || g_mappingPublicationGaps!=stamp.publicationGaps)
         g_dealer.LostInput(g_notebookRearm);
     if (!have) {
+        notebook::ResetOptionsFooter();
         g_steamPause.Reset();
         if(g_c.enable && g_active && g_mappingGeneration==stamp.generation
             && fc2vr::authority::BriefPublicationGap(stamp,GetTickCount64())) {
