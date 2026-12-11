@@ -1,6 +1,6 @@
 # Far Cry 2 VR 1.1.5.4
 
-Adds a vehicle radio for your own music, with Liberation Radio between songs. Also keeps your hands steady when a controller sits idle, adds grip navigation to the options buttons and smooths the switch between the game's music and the radio.
+Adds a vehicle radio for your own music, with Liberation Radio between two songs. Also keeps your hands steady when a controller sits idle, adds grip navigation to the options buttons and smooths the switch between the game's music and the radio.
 
 ## Vehicle radio
 
