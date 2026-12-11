@@ -36,10 +36,11 @@ static void Tick(uint8_t* pawn) {
     ReleaseSRWLockExclusive(&mutex);
     if(nextGrant.index>=0) {
         if(!grantValid)Report("Test request cancelled: loaded, changed owner, or timed out");
-        else if(nextGrant.vehicle) {
-            if(const char* failure=SpawnTestVehicle(nextGrant.index,pawn)) Report(failure);
+        else if(nextGrant.vehicle || Weapons[nextGrant.index].pickup) {
+            const auto& model=nextGrant.vehicle?Vehicles[nextGrant.index]:*Weapons[nextGrant.index].pickup;
+            if(const char* failure=SpawnTestEntity(model,pawn)) Report(failure);
             else {
-                char text[160];snprintf(text,sizeof text,"Spawned %s ahead",Vehicles[nextGrant.index].name);Report(text);
+                char text[160];snprintf(text,sizeof text,nextGrant.vehicle?"Spawned %s ahead":"Pick up %s in front of you",model.name);Report(text);
             }
         }
         else {

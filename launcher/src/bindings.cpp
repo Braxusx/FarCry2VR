@@ -3,6 +3,7 @@
 #include "theme.h"
 #include "imgui.h"
 #include <cmath>
+#include <utility>
 #include <cstddef>
 #include <cstdio>
 #include <initializer_list>
@@ -86,8 +87,8 @@ static void Card(const char* title, const char* const (&lines)[N], float w) {
     ImGui::EndGroup();
 }
 
-void Bindings(float uiScale, const char* turnText, bool motionSteering, bool handbrakeA, bool armSprint) {
-    PageHeader("Bindings", "Quest 3 controllers in Far Cry 2 VR, on foot. Vehicles and keyboard keys are below.");
+void Bindings(float uiScale, const char* turnText, bool motionSteering, bool handbrakeA, bool armSprint, bool leftHanded) {
+    PageHeader("Controls guide", "Quest 3 controllers in Far Cry 2 VR, on foot. Vehicles and keyboard keys are below.");
     ImDrawList* dl = ImGui::GetWindowDrawList();
     float avail = ImGui::GetContentRegionAvail().x;
     ImVec2 o = ImGui::GetCursorScreenPos();
@@ -107,7 +108,7 @@ void Bindings(float uiScale, const char* turnText, bool motionSteering, bool han
     struct C { ImVec2 a; const char* n; const char* t; };
     static char rstick[192]; snprintf(rstick, sizeof rstick, "%s Push up to jump or down to crouch. Hold the click on a loose gun to swap. Tap to cycle a drawn Sticky weapon or use shoulder cycling.", turnText);
     C left[] = {
-        { LP(32, -87), "LEFT TRIGGER", "Switch between IED and remote. In button-throw mode, throw. At your left temple, toggle the flashlight when enabled." },
+        { LP(32, -87), "LEFT TRIGGER", "Switch between IED and remote. In button-throw mode, throw. At your support-hand temple, toggle the flashlight when enabled." },
         { LP(-30, -12), "LEFT STICK", "Move. Click to sprint." },
         { LP(30, -26), "Y", "Map / GPS or answer the phone. With manual mortar reloads, change the shell in your hand." },
         { LP(16, 16), "X", "Tap: syrette (heal). Hold: change throwable type." },
@@ -122,43 +123,46 @@ void Bindings(float uiScale, const char* turnText, bool motionSteering, bool han
         { RP(-14, 40), "META", "Quest system menu. Hold to recenter." },
         { RP(37, 131), "RIGHT GRIP", "At a holster spot: draw that weapon (below). Gun up to your eye: sights / scope." },
     };
+    if(leftHanded) {
+        std::swap(left[0].t,right[0].t);
+        std::swap(left[5].t,right[5].t);
+    }
     float gap = 10 * uiScale, yl = top, yr = top, lx = o.x, rx = o.x + avail - textW;
     for (auto& c : left)  yl += DrawCallout(dl, c.a, lx, yl, textW, false, c.n, c.t, cs, false) + gap;
     for (auto& c : right) yr += DrawCallout(dl, c.a, rx, yr, textW, true, c.n, c.t, cs, false) + gap;
     float bottom = yl > yr ? yl : yr; float ctl = lc.y + 230 * cs; if (ctl > bottom) bottom = ctl;
     ImGui::Dummy(ImVec2(avail, bottom - o.y + 8 * uiScale));
     theme::Wrapped("These are the default on-foot bindings. Change them in the notebook's VR Settings > Button mapping page. Menus keep A confirm / B back; vehicle controls are separate.",theme::Faded());
-    theme::Wrapped("With a free left grip held: tap right-stick click to put the weapon away / back, or hold for 1 second to re-take its hold. This shortcut is inactive while supporting the gun or grabbing something.",theme::Faded());
+    theme::Wrapped("With your free support grip held: tap right-stick click to put the weapon away / back, or hold for 1 second to re-take its hold. This shortcut is inactive while supporting the gun or grabbing something.",theme::Faded());
 
     // cards
     float cg = 16 * uiScale, cw = (avail - cg) * 0.5f;
-    static const char* holsters[] = {
+    const char* holsters[] = {
         "Point your right hand or held gun at a nearby loose weapon. The preview names the gun it replaces in its inventory slot. Hold the right-stick click to confirm. With grip interaction on, either empty grip opens doors.",
         "With physical jam clearing on a supported pistol or the Ithaca, tap the gun with your open support hand or grip with both hands and shake. Repeat until it clears.",
         "Draw the IED from the right hip. Touch the charge to a surface and press the right trigger to attach it. In open space the trigger tosses it. Use the left trigger to switch to the remote and the right trigger to activate it.",
-        "Right shoulder: primary. Left shoulder: special. Shoulder cycling remains an option.",
-        "Right hip: secondary. Left hip: machete. Reach size and hip height: notebook Weapons page.",
+        leftHanded ? "Left shoulder: primary. Right shoulder: special. Shoulder cycling remains an option." : "Right shoulder: primary. Left shoulder: special. Shoulder cycling remains an option.",
+        leftHanded ? "Left hip: secondary. Right hip: machete. Reach size and hip height: notebook Weapons page." : "Right hip: secondary. Left hip: machete. Reach size and hip height: notebook Weapons page.",
         "Weapon grip: Sticky or Hold to grab. Soft buzz near holsters, stronger buzz on draw or return.",
-        "With the map out, press Reload (B by default) to change scale. Squeeze right grip clear of the holsters, then raise the monocular to your eye and use the right trigger to tag. Release in Hold mode or squeeze again in Sticky mode to return to the map.",
+        "With the map out, press Reload (B by default) to change scale. Squeeze the weapon-hand grip clear of the holsters, then raise the monocular to your eye and use the weapon trigger to tag. Release in Hold mode or squeeze again in Sticky mode to return to the map.",
     };
     static const char* motion[] = {
-        "For physical machete attacks, swing the blade. With trigger attacks enabled, press the right trigger. Choose the attack style in play setup.",
+        "For physical machete attacks, swing the blade. With trigger attacks enabled, press the weapon trigger. Choose the attack style in play setup.",
         "Grip a ledge or wall and pull yourself up (Optional page: VR Climbing).",
         "Grab people with a free hand: drag, shove, or pull them down (Optional page: NPC Grabbing).",
-        "Grenades: free hand grips left chest, move and release to throw; release at chest to put back. Grip + trigger arc remains optional. Notebook: Hands and interaction.",
+        "Grenades: grip the pouch on the support side of your chest, move and release to throw; release at chest to put back. Grip + trigger arc remains optional. Notebook: Hands and interaction.",
     };
     const char* vehicles[] = {
-        "Right trigger: accelerate. Left trigger: brake / reverse. Left stick (or right): steer.",
+        "Weapon trigger: accelerate. Support trigger: brake / reverse. Left stick (or right): steer.",
         handbrakeA ? "Hold A: handbrake. Left-stick click: change seat. X: get out."
             : motionSteering ? "Left-stick click: handbrake. A: change seat. X: get out."
-            : "Left grip: handbrake. Right grip or A: change seat. X: get out.",
+            : "Support grip: handbrake. Weapon grip or A: change seat. X: get out.",
         "Y opens the map. B changes map scale while it is open and controls headlights when it is closed. Right stick click uses a syrette.",
         motionSteering ? "Grip with both hands to acquire the wheel; turn your hands to steer. Release the grips to let go."
             : "Motion steering is off. Enable it in Settings > Controls to steer with your hands.",
     };
     static const char* keys[] = {
         "F8 recenters the view. On non-Meta controllers, hold both upper face buttons for two seconds.",
-        "Weapon alignment: pause > VR Settings > Weapons. F1 also opens live alignment.",
         "Home: smooth turning speed (Left / Right arrows).",
         "F9: stereo on/off. DLSS, AFW, shadows: Settings page.",
     };

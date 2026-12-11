@@ -10,6 +10,37 @@ using tracking::Add;
 using tracking::Subtract;
 using tracking::Scale;
 using tracking::DotProduct;
+struct Rim {
+    Vec3 center{},right{},up{},normal{};
+    float radius=0;
+    float nativePhase[2]{};
+};
+inline Vec3 RimCross(Vec3 a,Vec3 b) {
+    return {a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x};
+}
+inline Vec3 RimUnit(Vec3 v) {
+    const float length=std::sqrt(DotProduct(v,v));
+    return std::isfinite(length) && length>.001f?Scale(v,1.f/length):Vec3{};
+}
+inline Vec3 RimPlane(const Rim& rim,Vec3 v) {
+    return {DotProduct(v,rim.right),DotProduct(v,rim.up),0};
+}
+inline bool DriverRim(Vec3 left,Vec3 right,Vec3 cabinRight,Vec3 cabinUp,Vec3 cabinForward,Rim& rim) {
+    // The opposed native steering grips bound the wheel. Its upper rim rakes
+    // toward the dashboard. Keep the basis tied to the seat, away from head yaw.
+    const auto across=RimUnit(cabinRight);
+    const auto upright=RimUnit(Add(Scale(cabinUp,.89f),Scale(cabinForward,.46f)));
+    const auto normal=RimUnit(RimCross(across,upright));
+    if(DotProduct(normal,normal)<.9f) return false;
+    Rim r;
+    r.center=Scale(Add(left,right),.5f);r.right=across;r.up=RimCross(normal,across);r.normal=normal;
+    const auto vector=RimPlane(r,Subtract(right,left));
+    r.radius=std::hypot(vector.x,vector.y)*.5f;
+    if(!(r.radius>=.10f && r.radius<=.34f)) return false;
+    r.nativePhase[1]=std::atan2(vector.y,vector.x);
+    r.nativePhase[0]=std::remainder(r.nativePhase[1]+3.14159265f,6.28318531f);
+    rim=r;return true;
+}
 struct Input {
     bool allowed=false, headTracked=false, tracked[2]{};
     double seconds=0; // pose-sample clock; caller checks physical input freshness separately
@@ -17,8 +48,15 @@ struct Input {
     Vec3 head{},hand[2]{},forward{0,0,-1}; // raw XR LOCAL metres, Y up
     float squeeze[2]{};
     float fullLockDegrees=90;
+    bool useRim=false;
+    Rim rim{};
 };
-struct Output { bool engaged=false,held[2]{}; float axis=0,degrees=0; };
+struct Output {
+    bool engaged=false,held[2]{};
+    float axis=0,degrees=0;
+    bool rimGrip=false;
+    float contactOffset[2]{};
+};
 enum class SteeringReason : unsigned {
     Holding,Acquired,GripRelease,NotAllowed,HeadTracking,HandTracking,InvalidPose,
     Generation,Clock,Stale,Replay,FrozenGeometry,FrozenRate,Rebased,Count
@@ -81,6 +119,8 @@ class Steering {
     bool armed[2]{},down[2]{},held[2]{},active=false,rebase=false;
     Vec3 center{},right{1,0,0},normal{0,0,1},previous[2]{},pair{};
     float radius=.2f,angle=0;
+    bool rimGrip=false;
+    float contactOffset[2]{};
     double last=0;
     uint64_t sequence=0,generation=0,handGeneration[2]{};
     SteeringDiagnostics diagnostic{};
@@ -93,6 +133,7 @@ class Steering {
     Output Result(float lock) const {
         Output o;o.engaged=active;o.held[0]=held[0];o.held[1]=held[1];
         if(active) {
+            o.rimGrip=rimGrip;o.contactOffset[0]=contactOffset[0];o.contactOffset[1]=contactOffset[1];
             const float degrees=angle*57.2957795f;
             o.degrees=degrees; // unscaled physical angle for bounded response diagnostics
             const float full=std::isfinite(lock)?std::clamp(lock,30.f,180.f):90.f;
@@ -108,6 +149,56 @@ class Steering {
         // inject a compensating turn after an ignored spike.
         rebase=true;diagnostic.reason=reason;return Result(lock);
     }
+    Output UpdateRim(const Input& in,const bool (&wasHeld)[2],double dt) {
+        rimGrip=true;
+        const auto& rim=in.rim;
+        if(!(rim.radius>0)) return active?Freeze(SteeringReason::FrozenGeometry,in.fullLockDegrees):Output{};
+        Vec3 radial[2]{};
+        bool onArc[2]{},acquired=false;
+        for(int i=0;i<2;++i) {
+            if(!in.tracked[i] || !Finite(in.hand[i])) continue;
+            const auto offset=Subtract(in.hand[i],rim.center);
+            radial[i]=RimPlane(rim,offset);
+            const float distance=Length(radial[i]);
+            const float depth=std::fabs(DotProduct(offset,rim.normal));
+            onArc[i]=distance>.045f && std::fabs(distance-rim.radius)<.19f && depth<.23f;
+            if(!held[i] && armed[i] && down[i] && distance>.055f
+                && std::fabs(distance-rim.radius)<.083f && depth<.105f) {
+                held[i]=true;armed[i]=false;
+                contactOffset[i]=std::remainder(std::atan2(radial[i].y,radial[i].x)-rim.nativePhase[i],6.28318531f);
+                acquired=true;
+            }
+        }
+        active=held[0] || held[1];
+        if(!active) return {};
+        float delta=0;
+        if(held[0] && held[1]) {
+            const auto chord=Subtract(radial[1],radial[0]);
+            if(Length(chord)<.064f || !onArc[0] || !onArc[1])
+                return Freeze(SteeringReason::FrozenGeometry,in.fullLockDegrees);
+            if(!rebase && wasHeld[0] && wasHeld[1]) delta=Delta(pair,chord);
+            else if(!rebase && (wasHeld[0] || wasHeld[1])) {
+                // Anchor the joining hand at its new contact. The hand already
+                // holding the rim still turns it during this sample.
+                const int side=wasHeld[0]?0:1;
+                delta=Delta(previous[side],radial[side]);
+            }
+            pair=chord;
+        } else {
+            const int side=held[1]?1:0;
+            if(!onArc[side]) return Freeze(SteeringReason::FrozenGeometry,in.fullLockDegrees);
+            if(!rebase && wasHeld[side]) delta=Delta(previous[side],radial[side]);
+        }
+        diagnostic.deltaDegrees=delta*57.2957795f;
+        if(!std::isfinite(delta) || std::fabs(delta)>float(dt)*12.f+.03f)
+            return Freeze(SteeringReason::FrozenRate,in.fullLockDegrees);
+        if(acquired) diagnostic.reason=SteeringReason::Acquired;
+        else if(rebase) diagnostic.reason=SteeringReason::Rebased;
+        rebase=false;
+        previous[0]=radial[0];previous[1]=radial[1];
+        angle=std::clamp(angle+delta,-4.712389f,4.712389f);
+        return Result(in.fullLockDegrees);
+    }
 public:
     void Reset() { *this=Steering{}; }
     void Pause() { if(active) rebase=true; else Reset(); }
@@ -120,14 +211,16 @@ public:
             return Cancel(SteeringReason::InvalidPose);
         if(sequence && in.sequence<sequence) return Cancel(SteeringReason::Replay);
         for(int i=0;i<2;++i) if(held[i]) {
-            if(!in.tracked[i]) return Cancel(SteeringReason::HandTracking);
-            if(!Finite(in.hand[i]) || !std::isfinite(in.squeeze[i])) return Cancel(SteeringReason::InvalidPose);
+            if(in.tracked[i] && Finite(in.hand[i]) && std::isfinite(in.squeeze[i])) continue;
+            if(!in.useRim) return Cancel(in.tracked[i]?SteeringReason::InvalidPose:SteeringReason::HandTracking);
+            held[i]=down[i]=armed[i]=false;
+            rebase=true;
         }
         auto resetReason=SteeringReason::Holding;
         if(sequence) {
             const double step=in.seconds-last;
-            if(generation!=in.generation || handGeneration[0]!=in.handGeneration[0]
-                || handGeneration[1]!=in.handGeneration[1]) resetReason=SteeringReason::Generation;
+            if(generation!=in.generation || (!in.useRim && (handGeneration[0]!=in.handGeneration[0]
+                || handGeneration[1]!=in.handGeneration[1]))) resetReason=SteeringReason::Generation;
             else if(step<0) resetReason=SteeringReason::Clock;
             else if(step>ResumablePoseStep
                 || (step>ContinuousPoseStep && (!active || in.sequence==sequence))) resetReason=SteeringReason::Stale;
@@ -137,6 +230,12 @@ public:
             else if(step>ContinuousPoseStep) rebase=true;
         }
         if(resetReason!=SteeringReason::Holding) { Reset();diagnostic.reason=resetReason; }
+        if(sequence && in.useRim) for(int i=0;i<2;++i) {
+            if(handGeneration[i]!=in.handGeneration[i]) {
+                held[i]=down[i]=armed[i]=false;
+                rebase=true;
+            }
+        }
         const bool wasHeld[2]={held[0],held[1]};
         // A real button release remains authoritative even if the pose clock
         // or sequence is tied. Only integration is skipped for duplicate poses.
@@ -159,6 +258,7 @@ public:
             else if(in.squeeze[i]>.6f) down[i]=true;
         }
         if(active && !held[0] && !held[1]) { active=false;angle=0; }
+        if(in.useRim) return UpdateRim(in,wasHeld,dt);
         if(!active) {
             if(!down[0] || !down[1] || !armed[0] || !armed[1]) return {};
             const float len=std::hypot(in.forward.x,in.forward.z);

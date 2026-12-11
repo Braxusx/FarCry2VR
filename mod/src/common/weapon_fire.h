@@ -34,6 +34,11 @@ bool ReadFireField(std::uintptr_t base,std::uint32_t offset,T& out,Reader& read)
         && read(base+offset,&out,sizeof out);
 }
 template<class Reader>
+bool ReadBulletPattern(std::uintptr_t strategy,std::uint32_t& properties,std::int32_t& pellets,Reader& read) {
+    return ReadFireField(strategy,0x50,properties,read) && properties
+        && ReadFireField(properties,0x214,pellets,read) && pellets>0;
+}
+template<class Reader>
 bool ReadFireSnapshot(std::uintptr_t strategy,std::uintptr_t pawn,std::uintptr_t expectedVtable,
                       const FireContext& context,Reader& read,FireSnapshot& out) {
     out={};
@@ -46,8 +51,7 @@ bool ReadFireSnapshot(std::uintptr_t strategy,std::uintptr_t pawn,std::uintptr_t
         && ReadFireField(out.controller,0x54,currentStrategy,read) && currentStrategy==strategy
         && ReadFireField(out.controller,0x18,out.jam,read)
         && ReadFireField(out.controller,0x20,out.clip,read)
-        && ReadFireField(strategy,0x50,out.properties,read) && out.properties
-        && ReadFireField(out.properties,0x214,out.pellets,read) && out.pellets>0;
+        && ReadBulletPattern(strategy,out.properties,out.pellets,read);
 }
 
 // Observation only: native fire, ammo, damage, animation and script callbacks

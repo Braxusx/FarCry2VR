@@ -10,6 +10,13 @@ inline bool IedMap(const char* name) {return name && !std::strcmp(name,"ied");}
 inline bool WalkingBriefing(const char* name) {
     return name && (!std::strcmp(name,"briefing") || !std::strcmp(name,"briefing_no_map"));
 }
+// Free-camera eligibility follows playable world control, not weapon authority.
+// Safehouses, mission rooms and shop interiors use the peaceful walking maps.
+// Gadget screens, dialogue without movement, scripted camera sequences and
+// unknown maps remain outside this policy; they can own the native viewpoint.
+inline bool FreecamWorld(const char* name) {
+    return name && (!std::strcmp(name,"default") || !std::strcmp(name,"gameplay") || WalkingBriefing(name));
+}
 // Verified against Config\InputActionMapSingle.xml and Common.xml (GOG 1.03).
 // Briefing imports use/look/move, but not weapons. Keep this distinct from
 // NormalControls: treating all scripted maps as ordinary gameplay enables fire,

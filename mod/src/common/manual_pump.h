@@ -25,7 +25,7 @@ inline bool IthacaSlideHandTravel(const float* root,const float* attachment,floa
 }
 struct PumpSample {
     std::uintptr_t owner=0;
-    std::uint64_t cycle=0,nowMs=0;
+    std::uint64_t cycle=0,nowMs=0; // Zero means the fore-end is locked closed.
     fc2vr::authority::Stamp source{},current{};
     bool enabled=false,allowed=false,leftTracked=false,rightTracked=false,grip=false;
     // Shortening of the steered two-hand span, in metres. Positive pulls
@@ -41,15 +41,17 @@ class PumpStroke {
     std::uintptr_t owner=0;
     std::uint64_t cycle=0;
     fc2vr::authority::Stamp previous{};
-    bool haveSource=false,armed=false,held=false,rear=false,cycleRear=false,done=false;
+    bool haveSource=false,armed=false,held=false,rear=false,done=false;
     float fraction=0,lastPull=0;
-    void LoseReference() {armed=held=rear=cycleRear=false;}
+    void LoseReference() {armed=held=rear=false;}
     PumpOutput Output() const {PumpOutput out;out.gripping=held;out.atRear=rear;out.fraction=fraction;return out;}
 public:
     void Clear() {*this={};}
     PumpOutput Update(const PumpSample& input) {
         if(input.owner && input.owner!=owner) {Clear();owner=input.owner;cycle=input.cycle;}
-        if(owner && input.owner==owner && input.cycle!=cycle) {cycle=input.cycle;cycleRear=done=false;}
+        if(owner && input.owner==owner && input.cycle!=cycle) {
+            cycle=input.cycle;held=rear=done=false;fraction=lastPull=0;
+        }
         const bool fresh=input.owner && input.owner==owner && input.enabled && input.allowed
             && input.leftTracked && input.rightTracked
             && fc2vr::authority::Fresh(input.source,input.current,input.nowMs,0)
@@ -75,7 +77,7 @@ public:
         if(!input.grip) {
             out.rearmed=!armed;armed=true;held=false;out.gripping=false;return out;
         }
-        if(!armed) return out;
+        if(!armed || !cycle || done) return out;
         if(!held) {
             held=true;lastPull=fraction*kPumpTravel;
             out.gripping=true;out.captureReference=true;return out;
@@ -88,14 +90,10 @@ public:
         }
         lastPull=input.pullbackMeters;
         fraction=(std::max)(0.f,(std::min)(1.f,input.pullbackMeters/kPumpTravel));
-        // Mechanical detents occur on every full stroke, including an empty
-        // idle rack and further strokes after a shot is already chambered.
-        // Gameplay completion still consumes each native-shot token once.
-        if(!rear && input.pullbackMeters>=kPumpRear) {rear=cycleRear=true;out.reachedRear=true;}
+        if(!rear && input.pullbackMeters>=kPumpRear) {rear=true;out.reachedRear=true;}
         if(rear && input.pullbackMeters<=kPumpFront) {
-            rear=false;out.returnedFront=true;
-            if(cycle && cycleRear && !done) {done=true;out.completed=true;}
-            cycleRear=false;
+            rear=held=false;done=true;fraction=0;
+            out.returnedFront=out.completed=true;
         }
         out.gripping=held;out.atRear=rear;out.fraction=fraction;return out;
     }

@@ -1,0 +1,71 @@
+GOG Fortune's Edition outpost trial, 2026-12-08
+
+The donor references 58 groups / 229 placements (228 distinct IDs). The trial
+retains 30 groups / 120 placements, 16 groups in world1 and 14 in world2.
+Grouping comes from the contribution. The native files independently identify
+individual placements, locations, factions and layers. They do not establish a
+formal assignment of every possible reinforcement or roaming NPC to a post.
+
+Offline data checks
+
+* Read the GOG Data_Win32 FAT v5 indices and stored/LZO payloads of worlds,
+  patch, common, dlc1, dominos, entitylibrary, menus, dlc_jungle and jungle
+  menus. A scan for the donor identities as raw little-endian uint64s and
+  contiguous ASCII decimal numbers found 229 occurrences, all in binary
+  sector entity definitions. This search does not identify indirect scripts,
+  names, spatial triggers or other encodings.
+* For every placement, require the exact sector resource path, calculated as
+  levels\<w1/w2 map tile>\generated\worldsectors\worldsector<sector>.data.fcb,
+  lowercase CRC32 in worlds.fat. Decode its nbCF v2 object/value tree, including
+  object and value backreferences. Check the root sector and grid coordinates
+  (sector = x + 80*y), containing layer hash and path, actor name and uint64 ID.
+  All 229 donor guard rows resolved, including one ID reused between districts.
+* Reject an entire proposed post if any guard is outside layer "main"
+  (0xbf28cd64). Nineteen posts included 51 placements on ten mission-owned
+  layers, including story, library, convoy, UBIDAYS and disable-for-mission
+  layers. Remaining population was 39 proposed posts with 158 placements.
+* Inspect all stock tiles for the member sectors and their eight adjacent
+  sectors (one 64-metre cell in each direction). Exclude the post if any
+  unlisted enemy archetype or faction actor is in one of its member sectors or
+  within 64 metres of any listed guard. Match on every layer. This spatial
+  rule is deliberately conservative and intentionally includes a corpse
+  archetype. It is separate from the native spawn decision.
+* Nine more proposed posts fail that rule:
+  w1_d_3/clpkjJF (BSQ11 target, 8.3 m)
+  w2_c_3/QFeNtMA (assassination target 05, 11.9 m)
+  w2_d_2/acwNyDn (stock corpse archetype, 52.0 m)
+  w2_c_4/nTlqDww (A2LM11 guard, 12.1 m)
+  w2_c_2/bAnXKQC (mission-controlled crossroads guard, 7.4 m)
+  w1_b_4/OrPyUpp (three additional main-layer guards, 32.8 to 58.2 m)
+  w2_d_2/cUPiDVq (A2LM07 wager guard, 4.1 m)
+  w2_b_4/zvuTgwO (mission-controlled guard, 41.7 m)
+  w2_d_3/ElWiNLv (additional main-layer guard, 42.1 m).
+* The 3-guard northern w1_d_4/HXSSlOb post in sector 2216 passed. Its sector
+  contains junction signs toward Mokuba, OGC and the Undertaker. Use this
+  as the positive headset case. Runtime instancing and story progression
+  still require actual play.
+* SHA-256 of the retained logical roster encoding (see outpost_catalog.h):
+  7b3d47da10266d58742ee93c5dc0f70c066057dbaebd365a9d0e8417701125ea.
+
+Native checks
+
+GOG Dunia SHA-256:
+7b82f20088e5c046a99fcaed65dc8bbb8202fd622a69737be83e00686b172d53.
+The only direct native filter call at RVA 0x531481 passes the same sector
+argument inspected by its previous call (RVA 0x5312aa sector grid calculation,
+0x5312ea comparison), then forwards the resulting vector to native spawners.
+RVA 0x55a480 runs the original limiter first. Trial lookup then requires the
+exact campaign world, sector and guard ID. The stock vector erase operation
+retains native node ownership/destruction. RVA 0x68fd90 is the final Die
+event; read the cross-linked owner identity before calling the original and
+notify only after its return in the same world. Streaming and downing alone
+do not call the trial's death policy. Steam/unrecognized images and partial
+native installations remain pass-through.
+
+The mapped-image native fixture checks 4,096 eligibility/ownership combinations
+per normal, relocated and partially installed adapter. It also tests unknown
+worlds, an excluded mission ID, other-sector guards, unrelated IDs, OFF, Steam
+and changed native signatures. The stock content fixture verifies the actual
+GOG calibration assets; adding a loose file in a separate disposable clone
+invalidates a running trial and rejects a subsequent verification. No in-game
+actions or player save writes are involved in these checks.

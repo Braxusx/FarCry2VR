@@ -21,17 +21,8 @@ static void KeepFreeLeftFingers(Bone* bones,int n,int hand,M4* world,bool captur
     static FreeFingers cache;
     static Bone* owner=nullptr;static int count=0,wrist=-1,ids[15]{};static bool known=false;
     if(owner!=bones || count!=n || wrist!=hand) {
-        owner=bones;count=n;wrist=hand;cache={};known=true;
-        static const uint32_t hashes[]={0x708401f6,0xe98d504c,0x9e8a60da,
-            0x07e83889,0x9ee16933,0xe9e659a5,0x1930e6cb,0x8039b771,0xf73e87e7,
-            0x346aedf6,0xad63bc4c,0xda648cda,0x2951af9e,0xb058fe24,0xc75fceb2};
-        for(int f=0;f<15;++f) {
-            ids[f]=-1;
-            for(int b=0;b<n;++b) if(bones[b].hash==hashes[f]) {
-                if(ids[f]>=0) known=false;ids[f]=b;
-            }
-            if(ids[f]<0 || bones[ids[f]].parent!=(f%3?ids[f-1]:hand)) known=false;
-        }
+        owner=bones;count=n;wrist=hand;cache={};
+        known=MatchPlayerFingers(bones,n,hand,0,ids);
     }
     if(!known) return; // unknown rigs retain all native finger animation
     auto read=[&](const float* p) { Matrix m;memcpy(m.data(),p,64);m[3]=m[7]=m[11]=0;m[15]=1;return m; };
@@ -48,4 +39,76 @@ static void KeepFreeLeftFingers(Bone* bones,int n,int hand,M4* world,bool captur
     }
     static Bone* logged=nullptr;
     if(logged!=bones) { logged=bones;LOG("motion-111: free left fingers retain settled native pose across equipment switches"); }
+}
+
+static inline void PresentFingerGestures(const Bone* bones,int n,const uint8_t* skeleton,M4* world,
+    const Frame& f,unsigned freeHands,unsigned drivingHands) {
+    using namespace fc2vr::presentation;
+    struct Hand {
+        FingerGestures gestures;
+        FreeFingers driving;
+        int ids[15]{};
+        uint64_t generation=0,handGeneration=0;
+        bool matched=false,native=false,footRest=false,reported=false;
+    };
+    // Apply is serialized for the local skeleton; the two eyes use this same
+    // posed hierarchy and never consume buttons independently.
+    static Hand hands[2];
+    static const Bone* owner=nullptr;
+    static const uint8_t* rig=nullptr;
+    static int count=0;
+    const int wrists[]{g_slot[20],g_slot[12]};
+    if(owner!=bones || rig!=skeleton || count!=n) {
+        owner=bones;rig=skeleton;count=n;
+        for(int side=0;side<2;++side) {
+            hands[side]={};
+            hands[side].matched=MatchPlayerFingers(bones,n,wrists[side],side,hands[side].ids);
+        }
+    }
+    const double now=QpcSec();
+    auto read=[](const float* ptr) {
+        Matrix m;memcpy(m.data(),ptr,64);m[3]=m[7]=m[11]=0;m[15]=1;return m;
+    };
+    for(int side=0;side<2;++side) {
+        auto& h=hands[side];
+        const unsigned bit=1u<<side;
+        const bool free=freeHands&bit;
+        if(!free || h.generation!=f.source.generation || h.handGeneration!=f.source.handGeneration[side])h.gestures.Release();
+        h.generation=f.source.generation;h.handGeneration=f.source.handGeneration[side];
+        if(!h.matched)continue;
+        const bool seated=drivingHands&bit;
+        const bool learn=seated && !h.native;
+        const bool learnRest=free && (!h.gestures.Ready() || (!seated && !h.footRest));
+        if(learn || learnRest) {
+            Matrix inverse;
+            if(!Inverse(read(bones[wrists[side]].model),inverse))continue;
+            FingerPose sample;
+            for(unsigned i=0;i<sample.size();++i)sample[i]=Multiply(read(bones[h.ids[i]].model),inverse);
+            if(learn) {
+                FingerPose steady;
+                if(h.driving.Update(reinterpret_cast<uintptr_t>(skeleton),now,true,sample,steady)) {
+                    h.native=h.gestures.SetNativeFist(steady);
+                    if(h.native)LOG("finger gestures: native driving fist captured for %s hand",side?"right":"left");
+                    else h.driving={};
+                }
+            } else if(!h.native)h.driving={};
+            if(learnRest) {
+                FingerPose relaxed;
+                if(seated && !RelaxMonocularFingers(sample,relaxed))continue;
+                if(!h.gestures.SetRest(seated?relaxed:sample))continue;
+                h.footRest=!seated;
+            }
+        } else if(!h.native)h.driving={};
+        FingerPose posed;
+        if(!free || !h.gestures.Apply(now,side?f.rSqueeze:f.lSqueeze,side?f.rTrigger:f.lTrigger,posed,seated))continue;
+        const auto wrist=read(&world[wrists[side]].m[0][0]);
+        for(unsigned i=0;i<posed.size();++i) {
+            const auto placed=Multiply(posed[i],wrist);
+            memcpy(world[h.ids[i]].m,placed.data(),64);
+        }
+        if(!h.reported) {
+            h.reported=true;
+            LOG("finger gestures: active on %s hand",side?"right":"left");
+        }
+    }
 }

@@ -8,7 +8,7 @@ static volatile LONG g_pumpEnabled=1,g_pumpRequest=-1,g_pumpSupported=0;
 struct PumpOwner {
     fc2vr::weapons::AttachmentOwner owner{};
     uint64_t identity=0,cycle=0,updated=0;
-    bool pending=false,releaseTrigger=true,reference=false;
+    bool pending=false,completed=false,releaseTrigger=true;
     int clipAfterShot=-1;
     float closedSpan=0;
     uint64_t casingCycle=0;
@@ -128,12 +128,46 @@ static bool PumpOwnerCurrent(const fc2vr::weapons::AttachmentOwner& owner) {
         && owner.graphics==reinterpret_cast<uintptr_t>(g_wGfx)
         && g_typeKey==fc2vr::weapons::IthacaWeaponKey;
 }
+// Gameplay and the fore-end can use the live attached rig immediately.
+struct PumpDraw {
+    fc2vr::weapons::AttachmentOwner owner{};
+    uint64_t published=0;
+    float root[16]{},offset[16]{};
+    bool haveHandBasis=false;
+};
+static PumpDraw g_firstPump;
+static std::atomic<Bone*> g_firstPumpBones{nullptr};
+// A first draw can go straight to ADS before the settled hand pose exists.
+static PumpDraw FirstDrawPump(uint8_t* ent,uint8_t* attachment) {
+    PumpDraw draw{};
+    if(!g_pumpEnabled || !g_pumpSupported || g_typeKey!=fc2vr::weapons::IthacaWeaponKey
+        || !ent || !attachment || !WeaponAttachmentAllowed() || IsBadReadPtr(attachment,0xc0))return draw;
+    auto* sk=g_wSkel;
+    if(!sk || IsBadReadPtr(sk+0x20,16) || *(int*)(sk+0x2c)!=fc2vr::weapons::IthacaBoneCount)return draw;
+    auto* bones=*(Bone**)(sk+0x20);
+    fc2vr::weapons::AttachmentOwner owner{uintptr_t(g_curWeapon),uintptr_t(ent),uintptr_t(attachment),
+        uintptr_t(g_playerEntR),uintptr_t(g_wGfx),uintptr_t(sk),uintptr_t(bones),g_slot[12],g_slot[0],uintptr_t(g_playerSkel)};
+    const int bone=*(int*)(attachment+0x1c);
+    if((bone!=owner.hand && bone!=owner.camera) || !PumpSlideNativeOwner(owner)
+        || IsBadReadPtr(bones,fc2vr::weapons::IthacaBoneCount*sizeof(Bone))
+        || !fc2vr::weapons::IsIthacaRig(bones,fc2vr::weapons::IthacaBoneCount))return draw;
+    draw.owner=owner;draw.published=GetTickCount64();
+    if(bone==owner.hand) {
+        memcpy(draw.root,bones[0].model,sizeof draw.root);
+        memcpy(draw.offset,attachment+0x80,sizeof draw.offset);
+        draw.haveHandBasis=true;
+    }
+    return draw;
+}
 static bool PumpOwnerSnapshot(fc2vr::weapons::AttachmentOwner& owner,uint64_t now) {
     uint64_t published=0;int count=0;
     AcquireSRWLockShared(&g_attachmentRestLock);
     owner=g_attachmentRest.owner;published=g_attachmentRest.published;count=g_attachmentRest.count;
+    if(!count && g_firstPump.published) {
+        owner=g_firstPump.owner;published=g_firstPump.published;count=fc2vr::weapons::IthacaBoneCount;
+    }
     ReleaseSRWLockShared(&g_attachmentRestLock);
-    if(!int(g_c.freezeReload) || !g_pumpSupported || !g_pumpEnabled || !WeaponPresentationAllowed() || !PumpOwnerCurrent(owner)
+    if(!g_pumpSupported || !g_pumpEnabled || !WeaponPresentationAllowed() || !PumpOwnerCurrent(owner)
         || !fc2vr::weapons::SameAttachment(owner,owner) || now<published || now-published>250
         || count!=fc2vr::weapons::IthacaBoneCount) return false;
     Bone bones[fc2vr::weapons::IthacaBoneCount]{};
@@ -193,9 +227,9 @@ static void PumpSubmitFrame(const Frame& frame) {
         // gun with constant hand spacing must neither pump nor cancel a stroke.
         float span=0;
         const bool spanValid=allowed && fc2vr::weapons::PumpHandSpan(frame.gripO,frame.lgripO,frame.worldScale,span);
-        const float pull=state.reference?state.closedSpan-span:0;
+        const float pull=state.closedSpan-span;
         fc2vr::weapons::PumpSample sample;
-        sample.owner=state.identity;sample.cycle=state.cycle;sample.nowMs=now;
+        sample.owner=state.identity;sample.cycle=state.pending?state.cycle:0;sample.nowMs=now;
         sample.source=frame.source;sample.current=current;
         sample.enabled=g_pumpEnabled!=0;sample.allowed=allowed && spanValid;
         sample.leftTracked=frame.pumpTracked[0];sample.rightTracked=frame.pumpTracked[1];
@@ -205,27 +239,24 @@ static void PumpSubmitFrame(const Frame& frame) {
         // the current fraction on its next valid grip, never jump it closed.
         if(!sample.grip || !state.output.gripping) sample.pullbackMeters=state.output.fraction*fc2vr::weapons::kPumpTravel,sample.lateralMeters=0;
         state.output=state.stroke.Update(sample);
-        if(state.output.captureReference) {
-            state.reference=spanValid;
+        if(state.output.captureReference)
             state.closedSpan=span+state.output.fraction*fc2vr::weapons::kPumpTravel;
-        }
         rear=state.output.reachedRear;
         front=state.output.returnedFront;
         if(rear) QueuePumpCue(state.identity,now,true);
         if(rear) state.casing.Rear(state.identity,state.casingCycle);
         if(front) QueuePumpCue(state.identity,now,false);
         if(state.output.completed && state.pending) {
-            state.pending=false;state.releaseTrigger=true;
+            state.pending=false;state.completed=true;state.releaseTrigger=true;
         }
     }
     ReleaseSRWLockExclusive(&g_pumpLock);
-    if(rear) manual_shotgun::QueuePump(owner.weapon,owner.bones,true,now);
-    if(front) manual_shotgun::QueuePump(owner.weapon,owner.bones,false,now);
+    if(rear || front) DLOG("Ithaca pump: rear=%d closed=%d",rear,front);
     if(rear) xr::Haptic(0,.3f,.025f);
     if(front) xr::Haptic(0,.5f,.035f);
 }
 static bool PumpFrameMode(const Frame& frame) {
-    if(!int(g_c.freezeReload) || !g_pumpEnabled || !g_pumpSupported || !WeaponPresentationAllowed() || ReloadActive()) return false;
+    if(!g_pumpEnabled || !g_pumpSupported || !WeaponPresentationAllowed() || ReloadActive()) return false;
     const auto now=GetTickCount64();bool result=false;
     AcquireSRWLockShared(&g_pumpLock);
     if(g_pumpCurrent>=0) {
@@ -236,7 +267,7 @@ static bool PumpFrameMode(const Frame& frame) {
     ReleaseSRWLockShared(&g_pumpLock);return result;
 }
 static bool ManualPumpAudioActive() {
-    if(!int(g_c.freezeReload) || !g_pumpEnabled || !g_pumpSupported || !WeaponPresentationAllowed() || ReloadActive()) return false;
+    if(!g_pumpEnabled || !g_pumpSupported || !WeaponPresentationAllowed() || ReloadActive()) return false;
     const auto now=GetTickCount64();bool active=false;
     AcquireSRWLockShared(&g_pumpLock);
     if(!g_pumpLoading && g_pumpCurrent>=0) {
@@ -300,26 +331,44 @@ static bool PumpHandTravel(const Frame& frame,float* travel) {
     AcquireSRWLockShared(&g_pumpLock);
     if(g_pumpCurrent>=0) {
         const auto& state=g_pumpOwners[g_pumpCurrent];
-        if(fc2vr::weapons::SameAttachment(state.owner,g_attachmentRest.owner)
-            && PumpOwnerCurrent(state.owner) && frame.weapon==reinterpret_cast<void*>(state.owner.weapon)) {
-            result=fc2vr::weapons::IthacaSlideHandTravel(g_attachmentRest.bones[0],g_attachmentRest.offset,state.output.fraction,travel);
+        if(PumpOwnerCurrent(state.owner) && frame.weapon==reinterpret_cast<void*>(state.owner.weapon)) {
+            if(fc2vr::weapons::SameAttachment(state.owner,g_attachmentRest.owner))
+                result=fc2vr::weapons::IthacaSlideHandTravel(g_attachmentRest.bones[0],g_attachmentRest.offset,state.output.fraction,travel);
+            else if(g_firstPump.haveHandBasis && fc2vr::weapons::SameAttachment(state.owner,g_firstPump.owner))
+                result=fc2vr::weapons::IthacaSlideHandTravel(g_firstPump.root,g_firstPump.offset,state.output.fraction,travel);
         }
     }
     ReleaseSRWLockShared(&g_pumpLock);
     ReleaseSRWLockShared(&g_attachmentRestLock);return result;
 }
 uint8_t FilterManualPumpTrigger(uint8_t trigger,bool trackedRelease) {
-    if(!int(g_c.freezeReload) || !g_pumpEnabled || !g_pumpSupported || !WeaponPresentationAllowed()) return trigger;
+    if(!g_pumpEnabled || !g_pumpSupported || !WeaponPresentationAllowed()) return trigger;
     AcquireSRWLockExclusive(&g_pumpLock);
     if(!g_pumpLoading) for(auto& state:g_pumpOwners) {
         if(state.identity && PumpOwnerCurrent(state.owner)) {
             if(trackedRelease) state.releaseTrigger=false;
-            if(state.output.fraction*fc2vr::weapons::kPumpTravel>fc2vr::weapons::kPumpFront)
-                state.releaseTrigger=true;
             if(state.pending || state.releaseTrigger) trigger=0;
         }
     }
     ReleaseSRWLockExclusive(&g_pumpLock);return trigger;
+}
+// Hand off a finished stroke once, even if the gameplay tick was paused
+// during its final tracking sample. An empty partial reload uses this same
+// stroke without starting a spent-casing event.
+static bool UpdateShotgunChamber(uintptr_t weapon,uintptr_t bones,bool needsPump) {
+    bool completed=false;
+    AcquireSRWLockExclusive(&g_pumpLock);
+    if(!g_pumpLoading && g_pumpEnabled) for(auto& state:g_pumpOwners) {
+        if(state.owner.weapon!=weapon || state.owner.bones!=bones || !PumpOwnerCurrent(state.owner))continue;
+        completed=state.completed;
+        state.completed=false;
+        if(!completed && needsPump && !state.pending) {
+            state.pending=true;state.releaseTrigger=true;++state.cycle;
+        }
+        break;
+    }
+    ReleaseSRWLockExclusive(&g_pumpLock);
+    return completed;
 }
 static void PumpReloaded() {
     if(ManualShotgunReloadActive()||ShotgunOwnsReload(nullptr))return; // Shell insertion never chambers or clears a pending physical pump.
@@ -332,7 +381,7 @@ static void PumpReloaded() {
     AcquireSRWLockExclusive(&g_pumpLock);
     for(auto& state:g_pumpOwners) if(PumpOwnerCurrent(state.owner) && state.pending
         && state.clipAfterShot>=0 && clip>state.clipAfterShot) {
-        state.pending=false;state.releaseTrigger=true;state.stroke.Clear();state.output={};state.reference=false;
+        state.pending=state.completed=false;state.releaseTrigger=true;state.stroke.Clear();state.output={};
         state.casing.Reset();state.casingCycle=0;
     }
     ReleaseSRWLockExclusive(&g_pumpLock);
@@ -341,11 +390,12 @@ static fc2vr::weapons::FireContext CurrentPumpFireContext() {
     fc2vr::weapons::AttachmentOwner owner;fc2vr::weapons::FireContext result;
     const auto now=GetTickCount64();
     if(!PumpOwnerSnapshot(owner,now)) return result;
-    AcquireSRWLockShared(&g_pumpLock);
-    const int index=FindPumpOwner(owner,false);
-    if(index>=0 && !g_pumpLoading && PumpOwnerCurrent(owner)) result={reinterpret_cast<uintptr_t>(g_pawn),owner.weapon,owner.bones,
-        g_pumpOwners[index].identity,true,true};
-    ReleaseSRWLockShared(&g_pumpLock);return result;
+    AcquireSRWLockExclusive(&g_pumpLock);
+    if(!g_pumpLoading && g_pumpPawn==reinterpret_cast<uintptr_t>(g_pawn) && PumpOwnerCurrent(owner)) {
+        const int index=FindPumpOwner(owner,true);
+        result={g_pumpPawn,owner.weapon,owner.bones,g_pumpOwners[index].identity,true,true};
+    }
+    ReleaseSRWLockExclusive(&g_pumpLock);return result;
 }
 static void __fastcall Hook_BulletFire(void* strategy,void* edx,void* pawn) {
     if(!manual_pistol::BeforeFire(strategy,pawn)||!manual_shotgun::BeforeFire(strategy,pawn))return;
@@ -371,6 +421,13 @@ static void __fastcall Hook_BulletFire(void* strategy,void* edx,void* pawn) {
     fc2vr::weapons::ObserveBulletFire(reinterpret_cast<uintptr_t>(strategy),reinterpret_cast<uintptr_t>(pawn),
         g_bulletFireVtable,PumpRead,CurrentPumpFireContext,[=]{
             o_BulletFire(strategy,edx,pawn);
+            int clip=-1;
+            if(pawn && pawn==g_pawn && pw==(uintptr_t)g_curWeapon && pistolBefore>0
+                && fc2vr::weapons::ReadFireField(pc,0x20,clip,PumpRead) && clip==pistolBefore-1) {
+                uint32_t properties=0;int pellets=1;
+                fc2vr::weapons::ReadBulletPattern((uintptr_t)strategy,properties,pellets,PumpRead);
+                RecordWeaponRecoil(pw,pawn,"bullet",pellets);
+            }
             manual_pistol::AfterFire(strategy,pawn,pistolBefore);
             manual_shotgun::AfterFire(strategy,pawn,pistolBefore);
             special_reload::AfterFire(pw,pc,pawn,pistolBefore);
@@ -381,8 +438,9 @@ static void __fastcall Hook_BulletFire(void* strategy,void* edx,void* pawn) {
             fc2vr::weapons::ReadFireField(controller,0x20,clip,PumpRead);
             AcquireSRWLockExclusive(&g_pumpLock);
             for(auto& state:g_pumpOwners) if(state.identity==context.generation && PumpOwnerCurrent(state.owner)) {
-                state.pending=true;state.releaseTrigger=true;state.clipAfterShot=clip;++state.cycle;
+                state.pending=true;state.completed=false;state.releaseTrigger=true;state.clipAfterShot=clip;++state.cycle;
                 state.casing.ConfirmShot(state.identity,state.cycle);
+                DLOG("Ithaca pump: native shot clip=%d",clip);
             }
             ReleaseSRWLockExclusive(&g_pumpLock);
         });
@@ -393,10 +451,10 @@ static void __fastcall Hook_BulletFire(void* strategy,void* edx,void* pawn) {
         ReleaseSRWLockExclusive(&g_pumpLock);
     }
 }
-static void DriveCurrentPumpSlide(const AttachmentRest& saved,const fc2vr::weapons::AttachmentOwner& current,
+static bool DriveCurrentPumpSlide(const fc2vr::weapons::AttachmentOwner& saved,uint64_t published,const fc2vr::weapons::AttachmentOwner& current,
                                   uint64_t now,int bone,const float* offset,Bone* bones,int count) {
-    if(!int(g_c.freezeReload) || !g_pumpEnabled || !g_pumpSupported || ReloadActive()) return;
-    float fraction=0;bool allowed=false;
+    if(!g_pumpEnabled || !g_pumpSupported || ReloadActive()) return false;
+    float fraction=0;bool allowed=false,applied=false;
     AcquireSRWLockExclusive(&g_pumpLock);
     const int index=FindPumpOwner(current,false);
     if(index>=0) {
@@ -408,15 +466,26 @@ static void DriveCurrentPumpSlide(const AttachmentRest& saved,const fc2vr::weapo
         const int lease=FindPumpSlide(current);
         if(lease>=0) {
             auto& slide=g_pumpSlides[lease];
-            if(slide.lease.Apply(saved.owner,current,now,saved.published,true,true,bone,offset,bones,count,fraction)) {
+            if(slide.lease.Apply(saved,current,now,published,true,true,bone,offset,bones,count,fraction)) {
                 slide.owner=current;
                 PumpPublishSlide(current);
+                applied=true;
+                static unsigned strokes=0;
+                if(fraction>.5f && strokes<4) {
+                    ++strokes;
+                    DLOG("Ithaca: native slide pose published (%.2f)",fraction);
+                }
             }
         }
     }
     LONG active=0;for(const auto& slide:g_pumpSlides) if(slide.lease.Active()) ++active;
     InterlockedExchange(&g_pumpSlideCount,active);
     ReleaseSRWLockExclusive(&g_pumpLock);
+    return applied;
+}
+static bool DriveCurrentPumpSlide(const AttachmentRest& saved,const fc2vr::weapons::AttachmentOwner& current,
+                                  uint64_t now,int bone,const float* offset,Bone* bones,int count) {
+    return DriveCurrentPumpSlide(saved.owner,saved.published,current,now,bone,offset,bones,count);
 }
 static void InstallManualPump(uintptr_t base,bool knownImage,bool attachment,PatchFn patch) {
     InterlockedExchange(&g_pumpEnabled,g_c.manualShotgunPump!=0);

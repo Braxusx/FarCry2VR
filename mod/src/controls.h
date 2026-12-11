@@ -10,6 +10,8 @@
 #include "common/weapon_swap.h"
 #include "common/pose_authority.h"
 
+namespace fc2vr::wheel { struct Rim; }
+
 namespace controls {
 void CancelPendingInput(bool suspendHeldWeapon=false,bool keepTurretGesture=false);
 void PublishWeaponSwap(fc2vr::weapon_swap::Offer);
@@ -20,7 +22,6 @@ struct Config {
     int weaponTesting = 0; // Temporary: hold right stick 2 s for weapon/wear testing
     int   enable = 1;          // MotionControls
     fc2vr::LiveValue<int> motionSteering = 1;  // Also read by the native physics callback
-    fc2vr::LiveValue<int> steeringDirect = 1;
     float steeringLock = 45;   // SteeringFullLockDegrees: hand rotation per direction at full steering
     fc2vr::LiveValue<int> armSwingSprint = 1;  // Also read by the native sprint gate
     int   handbrakeA = 1;      // DrivingHandbrakeOnA: A handbrake, left-stick click changes seats
@@ -29,7 +30,7 @@ struct Config {
     float rumble = 1.0f;       // ControllerRumble: scale of the game's rumble on the controllers (0 = off)
     int   stickPitch = 0;      // TurnStickPitch: 1 = right stick up/down also pitches the view
     int   turnFull = 1;        // TurnFullSpeed: any left/right push of the right stick turns at full speed
-    float snapTurn = 45.0f;    // SnapTurn: degrees per right-stick push (0 = smooth turning)
+    float snapTurn = 0.0f;    // SnapTurn: degrees per right-stick push (0 = smooth turning)
     int   holdMs = 400;        // ButtonHoldMs: hold threshold for throwable selection and a pointed weapon swap
     fc2vr::gameplay_bindings::Bindings bindings = fc2vr::gameplay_bindings::Defaults();
     // holster zones, metres relative to the head (head-yaw frame)
@@ -62,8 +63,24 @@ void Install(HMODULE dunia, const Config& c,PatchFn patch);
 bool Active();   // VR controllers currently drive the game's gamepad
 uint8_t WheelHands(bool presentation=false); // bit0 left, bit1 right; zero outside driving
 uintptr_t BoatDriver();
+uintptr_t WheelDriver();
+void SetDriverSidearmGraphReady(bool verified);
+bool DriverSidearmAvailable();
+void SetDriverSidearmEnabled(bool enabled);
+bool DrivingSidearm();
+uintptr_t DriverSidearmSeat();
+unsigned DriverSidearmInput(void* localPawn,uintptr_t& vehicle);
+struct DirectWheelPose {
+    uintptr_t vehicle=0;
+    uint64_t hold=0;
+    float degrees=0;
+};
+bool ReadDirectWheel(DirectWheelPose& pose);
+void PublishWheelRim(uintptr_t vehicle,const fc2vr::authority::Stamp& source,const fc2vr::wheel::Rim& rim);
+uint8_t WheelContacts(uintptr_t vehicle,float (&offset)[2]);
 void PublishBoatLeverReach(uintptr_t vehicle,const fc2vr::authority::Stamp& source,bool withinReach);
 bool WheelTraceInput(float& degrees,float& axis,uint64_t& holdGeneration); // read-only, trace-enabled coherent held-wheel sample
+bool OwnsSprintStickTurn(const void* pawn,float horizontal);
 bool MotionSprintCurrent(); // fresh arm-swing request, head-directed on-foot movement only
 void SetBodyForward(float x, float z, bool valid,bool anatomical=false); // horizontal recenter forward in XR LOCAL
 float LastMoveStick();           // v231: magnitude of the last on-foot left stick (0..1)
@@ -83,13 +100,11 @@ bool FlashlightOn();
 bool TakeShadowTestToggle();     // render thread: consume a fresh request before drawing either eye
 bool TakeRecenterRequest();      // Once per completed controller recenter chord
 bool MonocularAtFace();           // ... and held at the eye: scope view, the trigger tags       // the right controller's trigger (0..1), last frame
-void CaptureAlignmentInput(bool on);
 void SetMenuMode(bool on);
 void SetMountedCamera(float yaw, float pitch);
 bool TurretGripped();   // v234 test 91: a grip aims the mounted gun - the hands stay on its handles (the game's pose)   // v234 test 88: the game camera's heading on a mounted gun (radians; render thread)
 bool TurretMountViewPending();
 bool TurretMountGripPending();
-void SetRightClickBlocked(bool on);
 bool MapOpen();
 bool LocalMapControls(); // confirmed native map or its monocular, excluding the phone
 bool MapPresentation(); // includes the native map putaway transition
@@ -108,7 +123,10 @@ float TurnExtra();               // v224: extra turn the mod adds (stick directi
 void SetWatchActive();           // the safehouse watch is in its time-setting mode (call every frame it is)
 bool WatchActive();
 void* MountedVehicleHandle(void* pawn); // borrowed, native game thread only
+bool PlayerVehicleTrackingAvailable();
+void PublishPlayerVehicle(void* pawn,bool allowed); // native camera tick only
 bool MountedWeapon();             // on a mounted gun / turret
+void MountedShotHaptics();         // observed native player discharge
 bool MenuControls();              // the game's pause menu (in-game menu) action map is active
 bool CinematicControls();         // native cinematic/lyingdown control maps, not inferred from speed
 bool ItemControls();              // the game's own item / menu / cut-scene controls (watch, map, phone, menus, cinematic)
@@ -118,6 +136,7 @@ bool NormalControls();            // the game's normal on-foot action map is act
 bool IedControls();               // confirmed on-foot IED held in a tracked right hand
 bool MortarControls();
 bool HandPresentationControls();  // visual alignment, including peaceful on-foot areas; never input authority
+bool FreecamControls();
 bool WalkingBriefing();          // peaceful on-foot interiors with native movement and Use
 bool OwnsPhysicalCrouch(uintptr_t pawnData);
 void ApplyPhysicalCrouch(void* pawn,uint8_t* playerData,bool tracked,float drop);
@@ -137,6 +156,7 @@ bool ThrowNeedsInventory();      // bounded request/launch window, consumed only
 void ThrowComputed();            // the local native Launch reached ComputeThrowParams
 void PublishThrowable(uintptr_t item,int kind,unsigned busyHands,int count=-1); // native owner; kind 1 grenade, 2 molotov, 0 empty
 bool TakePhysicalThrow(fc2vr::throwing::Release& release);
+unsigned WorldGripHands(); // currently occupied by world objects, NPCs or climbing
 int PhysicalThrowHand();
 int PhysicalThrowKind();
 bool ReadHeldThrowableHud(int& hand,int& count);

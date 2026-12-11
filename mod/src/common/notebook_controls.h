@@ -9,9 +9,9 @@ using notebook::Id;
 constexpr notebook::Mask kMask = Bit(Id::Turning) | Bit(Id::SmoothSpeed) | Bit(Id::MovementDirection)
     | Bit(Id::FullTurn) | Bit(Id::StickPitch) | Bit(Id::ScopeNeedsGrip) | Bit(Id::ThrowArc)
     | Bit(Id::WeaponGrip) | Bit(Id::HolsterLayout) | Bit(Id::HolsterReach) | Bit(Id::HolsterHipDepth) | Bit(Id::HolsterHaptics)
-    | Bit(Id::MacheteTrigger) | Bit(Id::ThrowArcRight) | Bit(Id::PhysicalGrenades) | Bit(Id::Flashlight) | Bit(Id::Rumble)
+    | Bit(Id::MacheteTrigger) | Bit(Id::PhysicalGrenades) | Bit(Id::Flashlight) | Bit(Id::Rumble)
     | Bit(Id::BindReload) | Bit(Id::BindUse) | Bit(Id::BindWeaponCycle) | Bit(Id::BindMap)
-    | Bit(Id::MotionSteering) | Bit(Id::SteeringDirect) | Bit(Id::SteeringLock) | Bit(Id::ArmSwingSprint)
+    | Bit(Id::MotionSteering) | Bit(Id::SteeringLock) | Bit(Id::ArmSwingSprint)
     | Bit(Id::HandbrakeA) | Bit(Id::TurretMotion) | Bit(Id::TurretInvert)
     | Bit(Id::BindGrenade) | Bit(Id::BindJump) | Bit(Id::BindCrouch) | Bit(Id::BindHeal);
 

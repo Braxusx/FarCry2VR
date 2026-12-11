@@ -9,7 +9,7 @@ Run the same native scenarios with the Valve Index profile and the Quest 3 Touch
 | Title calibration | Start with an empty save list. Enter the room, move past its original boundary, align each hand independently, save both fits and return to the title. Review both eye captures for the native player and the correct controller meshes. |
 | Physical crouch | On foot, start upright, lower the headset by 48 cm, hold for 16 seconds, and stand. Check both the game's requested and effective stance and the eye height relative to the player. |
 | Boat gun | Use the parked boat save and hold the headset still. Enter the native mounted action map, hold both grips, change elevation, shift both handles sideways with fixed wrist orientation, measure the signed native heading in both directions, and dismount. The horizontal camera positions after the mount settles must fit within a world-space bounding box with a diagonal of 2.5 cm. Compare stationary scenery in both eyes at the ends of the sweep. |
-| Wall release | Start beside an authored exterior wall. Grip it, lower the tracked hand enough to lift the character, and release while keeping the movement stick centered. Check for a native descent after the configured grace period. |
+| Wall release | Start beside an authored exterior wall. Grip it, lower the tracked hand enough to lift the character, and release while keeping the movement stick centered. Check that native descent starts when the last hand lets go. |
 | Holster and map | Draw the sidearm from the right hip, bring the tracked hand forward, stow it, open the native map, and close it on foot. Capture the drawn weapon and the open map in stereo. |
 | Desktop input | Keep the headset still on foot. Return focus to the game several times while moving the desktop pointer and record the native pose before and after. Check cursor use in the pause menu separately. |
 
@@ -21,7 +21,23 @@ For a full two-profile run, use the same launcher and deployed DLL for each repl
 
 For a stationary gun with no identified carrier, repeat the same left/right sweep and run the `mounted-no-support` scenario. This requires the run to record a missing carrier, checks both directions and horizontal camera travel, and verifies dismount. On a moving vehicle, use its translation and rotation as the reference; the stationary world-space limit applies only to the parked fixture.
 
-Run the whole matrix with one command. The manifest has two top-level keys, index and quest3. Each maps the names wall, boat, room, and equipment to run directories relative to the manifest. Each run contains fc2vr.log, fc2vr.ini, the deployed hash receipt, and the simulator state under sim/state.json (state.json at the run root for a title room). Archive the room configuration after fitting as final-fc2vr.ini and start the equipment replay with those two saved fits. Archive the simulator log xrsim.log alongside state.json so the runtime and game instance timestamps can be cross-checked. The JSON result lists every failure and retains the measurements for passing cases.
+### Mounted gun coverage
+
+The stock libraries on GOG and Steam contain 38 mounted-gun definitions across the two campaign districts, map editor, multiplayer maps and DLC. They use six meshes. The twelve fishing-boat and swamp-boat definitions share one tripod mesh. Six ground tripods and twelve sandbag definitions use the ground tripod and the three faction sandbag meshes. The remaining eight use the HummerMount rail, including the DLC M2 Unimog mount. The weapon name alone cannot determine traverse direction.
+
+| Fixture | Single-run scenario | Motion and eye-height checks |
+| --- | --- | --- |
+| Armed Rover and DLC Unimog | `mounted-rail` | Sweep left, right and left again. The muzzle follows lateral hand travel. The seated operator recovers their standing eye height, including entry directly from the driver seat. |
+| Fishing boat and swamp boat | `mounted` | A sweep moves the muzzle opposite the rear grips. Repeat on a parked hull to measure the view against the deck. |
+| Tripod and sandbags | `mounted-emplacement` | Repeat the pivot sweep with and without an identified collision support. The parked headset basis stays stable. |
+
+Keep the two-grip acquisition heading through the lateral sweep. If the operator turns around, sample displacement along the original handle axis in tracking space. For a rail run, record the same PID and the native yaw samples `left`, `right` and `left_again` in `rail-handle.json`. Pivot runs use `rear-handle.json`. Use a fresh log for each case. Exercise the M249, M2 and Mk19 wherever the stock library offers that combination, then dismount and enter a different mount. Keep player-triggered firing, stick aiming, one-hand tracking loss, pausing, and vehicle travel in the test pass. Record which fixtures ran in-game and which were checked from assets only.
+
+For the Act 1 checkpoint behind the armed Unimog, approach from the rear and enter the truck's gunner seat through normal gameplay. Record the player's standing eye height on foot, the eye height above the gunner's feet after entry, both lateral sweeps, and a full up/down barrel sweep. In the 1.1.5.3 reproduction the eye settled 29 cm low and both sweeps were reversed.
+
+Run the six mounted fixtures together with `--matrix mounted-runs.json --mounted-matrix`. For each controller profile the manifest keys are `rover`, `unimog`, `fishing-boat`, `swamp-boat`, `tripod`, and `sandbags`. Each points to its own run directory. Missing cases, reused recordings and mismatched carrier rigs fail the check.
+
+Run the controller matrix with one command. The manifest has two top-level keys, index and quest3. Each maps the names wall, boat, room, and equipment to run directories relative to the manifest. Each run contains fc2vr.log, fc2vr.ini, the deployed hash receipt, and the simulator state under sim/state.json (state.json at the run root for a title room). Archive the room configuration after fitting as final-fc2vr.ini and start the equipment replay with those two saved fits. Archive the simulator log xrsim.log alongside state.json so the runtime and game instance timestamps can be cross-checked. The JSON result lists every failure and retains the measurements for passing cases.
 
     python tools/check_controller_replay.py --launcher candidate.exe --dll staged/dinput8.dll --matrix runs/matrix.json
 

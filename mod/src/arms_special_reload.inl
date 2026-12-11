@@ -4,6 +4,7 @@ using manual_pistol::Owner;
 using fc2vr::presentation::Matrix;
 using fc2vr::presentation::NativePistolPose;
 static fc2vr::presentation::NativePistolPoses poses;
+static NativePistolPose crossbowGrip;
 static fc2vr::mortar::AuthoredPose mortarPose;
 static std::atomic<bool> manualSpasPump{true};
 static SRWLOCK lock=SRWLOCK_INIT;
@@ -35,8 +36,13 @@ struct Entry {
     std::uint64_t mortarSettleAt=0,mortarSeatAt=0;
     std::uint64_t lastInput=0,mortarTraceAt=0;
     bool spentCase=false;
+    fc2vr::crossbow_loading::Seating bolt;
+    fc2vr::authority::Stamp boltSample{};
+    std::uint64_t boltRoom=0;
+    uint64_t boltGrabAt=0;
+    bool manuallySeatedBolt=false;
 };
-static Entry entries[8];
+static Entry entries[9];
 static Entry* current=nullptr;
 static struct Visual {
     Owner owner;
@@ -63,6 +69,8 @@ static struct Visual {
     uint8_t* roundAttachment=nullptr;
     bool roundSeating=false;
     M4 roundWorld{};
+    uint64_t boltGrabAt=0;
+    float boltDraw=0;
 } visual;
 static struct Lease {
     Owner owner;
@@ -116,8 +124,9 @@ static bool Inspect(Owner& o,const Rig*& rig) {
     o.bones=*(Bone**)(o.sk+0x20);o.count=*(int*)(o.sk+0x2C);
     if(o.count<7||o.count>18||!manual_pistol::Readable(o.bones,o.count*sizeof(Bone)))return false;
     rig=Match(o.bones,o.count);
+    if(rig && rig->kind==Kind::Crossbow && !crossbow_reload::Active())return false;
     if(!rig || (rig->kind!=Kind::Mortar && !poses.Find(rig->ammoPose)) || (rig->actionPose&&!poses.Find(rig->actionPose)))return false;
-    const bool enabled=rig->kind==Kind::Flare?g_c.manualPistolReload:rig->kind==Kind::Spas?g_c.manualShotgunReload:g_c.manualRifleReload;
+    const bool enabled=rig->kind==Kind::Crossbow || (rig->kind==Kind::Flare?g_c.manualPistolReload:rig->kind==Kind::Spas?g_c.manualShotgunReload:g_c.manualRifleReload);
     auto wh=*(uint8_t**)(o.weapon+8);
     if(!enabled||!manual_pistol::Readable(wh,16))return false;
     o.entity=*(uint8_t**)(wh+12);
@@ -544,7 +553,7 @@ static void MortarPlacementPose(const Entry& entry,Visual& next,std::uint64_t no
     if(!started || now<started || now-started>=settleMs)return;
     const float weight=GripEase(float(now-started)/settleMs);
     auto blend=[weight](const M4& from,const M4& to) {
-        return AsM4(hold_detail::Blend(AsMatrix(from),AsMatrix(to),weight));
+        return AsM4(fc2vr::presentation::hold_detail::Blend(AsMatrix(from),AsMatrix(to),weight));
     };
     next.mortarModel.world=blend(entry.carriedMortar,next.mortarModel.world);
     for(int i=0;i<MortarBones;++i)
@@ -634,7 +643,7 @@ static M4 MortarSeatPose(const M4& from,const M4& mouth,float progress) {
     constexpr float alignTime=.4f;
     Put3(aligned.m[3],Add(lip,Scale(axis,entryDepth)));
     if(progress<=alignTime)
-        return AsM4(hold_detail::Blend(AsMatrix(from),AsMatrix(aligned),GripEase(progress/alignTime)));
+        return AsM4(fc2vr::presentation::hold_detail::Blend(AsMatrix(from),AsMatrix(aligned),GripEase(progress/alignTime)));
     const float slide=GripEase((progress-alignTime)/(1.f-alignTime));
     Put3(aligned.m[3],Add(lip,Scale(axis,entryDepth+(seatedDepth-entryDepth)*slide)));
     return aligned;
@@ -652,6 +661,11 @@ static M4 Moving(const Owner& o,const Motion& motion,float fraction) {
 }
 static M4 Seat(const Owner& o,const Rig& rig,int slot,float fraction) {
     auto seat=Part(o,rig.seatBone+slot);
+    if(rig.kind==Kind::Crossbow) {
+        // Use the real projectile socket's orientation as well as its origin.
+        // The local mesh was centered 22 cm along the original bolt shaft.
+        Put3(seat.m[3],Add(Read3(seat.m[3]),Scale(Read3(seat.m[1]),.22f)));
+    }
     if(rig.kind==Kind::Flare && fraction>0) {
         M4 inverse;
         if(Inv(Part(o,rig.action.bone),inverse))seat=Mul(Mul(seat,inverse),Moving(o,rig.action,fraction));
@@ -734,6 +748,15 @@ static void Pose(Bone* bones) {
         if(rig.kind==Kind::Mortar && v.mortar.requested) {
             for(int i=0;i<MortarBones;++i)Write(o,i,v.mortarBones[i]);
         }
+        if(rig.kind==Kind::Crossbow) {
+            const auto root=Part(o,0);
+            int bone=2;
+            for(const auto& bind:fc2vr::crossbow_attachment::StringBinds) {
+                M4 part;memcpy(part.m,bind.model,sizeof part.m);
+                part.m[3][1]+=bind.slide*fc2vr::crossbow_loading::DrawTravel*(1.f-v.boltDraw);
+                Write(o,bone++,Mul(part,root));
+            }
+        }
         if(rig.action.bone>=0 && v.fraction>0) {
             if(rig.kind==Kind::Flare)Write(o,rig.seatBone,Seat(o,rig,0,v.fraction));
             Write(o,rig.action.bone,Moving(o,rig.action,v.fraction));
@@ -788,6 +811,7 @@ static void Reset(bool restore) {
     mortarDrop={};
     visual={};presentedBones=nullptr;
     if(current)current->cycle.Cancel();
+    if(current){current->bolt.CancelContact();current->boltGrabAt=0;}
     if(current)current->flick={};
     if(current){current->mortar={};current->mortarGripSample={};current->mortarCycleAt=0;}
     current=nullptr;
@@ -808,7 +832,8 @@ static bool NearAction(const Visual& v,Vec3 position,float scale) {
     return Distance(position,Add(v.actionPivot,Scale(span,along)))<reach;
 }
 static bool Active(const Visual& v,const Frame& f,int hand) {
-    return v.rig && v.owner.weapon==g_curWeapon && v.owner.weapon==f.weapon
+    return v.rig && (v.rig->kind!=Kind::Crossbow || crossbow_reload::Active())
+        && v.owner.weapon==g_curWeapon && v.owner.weapon==f.weapon
         && fc2vr::authority::Fresh(v.stamp,f.source,GetTickCount64(),hand) && xr::InputCurrent(f.source,hand);
 }
 static const NativePistolPose* PlantedWrist(const Frame& f,const float* origin,M4& wrist,bool* trackHands=nullptr) {
@@ -838,10 +863,14 @@ static bool Wrist(const Frame& f,const M4& right,const float* origin,M4& left) {
     const auto tracked=Subtract(f.game.Position(Read3(f.lgripO)),Read3(origin));
     return Distance(tracked,Read3(left.m[3]))<.29f*std::clamp(f.worldScale,.7f,1.4f);
 }
-static const NativePistolPose* HandPose(const Frame& f) {
+static const NativePistolPose* HandPose(const Frame& f,float* amount=nullptr) {
     if(f.lSqueeze<=.35f || !f.leftAuthority || f.leftSynth)return nullptr;
     AcquireSRWLockShared(&lock);const auto v=visual;ReleaseSRWLockShared(&lock);
-    if(!Active(v,f,0)||v.grip==Grip::Free||(f.twoHand&&!Pumping(v)))return nullptr;
+    if(!Active(v,f,0)||v.grip==Grip::Free||(f.twoHand&&!Pumping(v)&&v.rig->kind!=Kind::Crossbow))return nullptr;
+    if(v.rig->kind==Kind::Crossbow) {
+        if(amount)*amount=v.boltGrabAt?fc2vr::presentation::ChargingGripBlend(GetTickCount64()-v.boltGrabAt):1.f;
+        return &crossbowGrip;
+    }
     if(v.grip==Grip::Ammo && v.rig->kind==Kind::Spas)
         if(const auto* shell=NativeShellPose())return shell;
     if(v.rig->kind==Kind::Mortar)return &mortarPose.shell;
@@ -856,7 +885,7 @@ static bool Claims(const Frame& f) {
     return v.grip!=Grip::Free || NearAction(v,hand,scale)
         || (v.boxAvailable && Distance(v.boxContact,hand)<BoxGrabReach*scale)
         || (v.beltAvailable && Distance(v.beltContact,hand)<BeltGrabReach*scale)
-        || (v.rack && fc2vr::launchers::BehindNeck(hand,fc2vr::launchers::BackRoundPose(f),f.worldScale,v.rig->kind==Kind::Mortar));
+        || (v.rack && fc2vr::launchers::BehindNeck(hand,fc2vr::launchers::BackRoundPose(f,f.leftHanded),f.worldScale,v.rig->kind==Kind::Mortar,f.leftHanded));
 }
 static bool Busy(bool retainForegrip=false) {
     AcquireSRWLockShared(&lock);
@@ -878,6 +907,9 @@ static bool NativeButton(const Owner& o) {
 static bool Owns(void* controller) {
     Owner o;const Rig* rig=nullptr;
     if(!Inspect(o,rig)||(controller&&controller!=o.controller))return false;
+    // A stock animation can finish a refill independently of the automatic
+    // empty-clip query. The explicit reload button still owns its requested cycle.
+    if(rig->kind==Kind::Crossbow)return controller && crossbow_reload::ManualOnly(o.weapon) && !NativeButton(o);
     auto props=*(uint8_t**)(o.controller+4);
     return manual_pistol::Readable(props,0xA8) && *(int*)(props+0x8C)>0 && *(int*)(props+0x8C)<=1000
         && !NativeButton(o);
@@ -909,11 +941,12 @@ static bool PresentationPart(uint8_t* gfx,int bone,fc2vr::presentation::ReloadAm
     ReleaseSRWLockShared(&lock);
     return beltBox || shell;
 }
-static void AddProp(Visual& next,const M4& world,int kind=-1) {
+static void AddProp(Visual& next,const M4& world,int kind=-1,bool seatedBolt=false) {
     if(next.count>=5||!native_throw::Rigid(world))return;
     auto& prop=next.props[next.count++];
     memcpy(prop.matrix,world.m,64);
-    prop.kind=kind>=0?kind:(next.rig->kind==Kind::Mortar && next.mortarType==1?9:int(next.rig->kind));
+    prop.seatedBolt=seatedBolt;
+    prop.kind=kind>=0?kind:(next.rig->kind==Kind::Crossbow?12:next.rig->kind==Kind::Mortar && next.mortarType==1?9:int(next.rig->kind));
 }
 static void DrawBlueSeat(Visual& next,const M4& pose) {
     // The packaged mesh stores retail (x,y,z) as (x,z,-y). Undo that basis
@@ -972,10 +1005,17 @@ static bool InteractionBasis(const M4& root) {
 }
 static void Tick(const Frame& f) {
     Owner o;const Rig* rig=nullptr;uint8_t* props=nullptr;int clip=0,capacity=0,reserve=0;
-    if(!Inspect(o,rig) || o.weapon!=f.weapon || !ReadAmmo(o,props,clip,capacity,reserve)) {
+    if(!Inspect(o,rig) || o.weapon!=f.weapon || !ReadAmmo(o,props,clip,capacity,reserve)
+        || (rig->kind==Kind::Crossbow && capacity!=1)) {
         Reset(!controls::LoadingControls());return;
     }
-    if(NativeButton(o)) {Reset(true);return;}
+    if(NativeButton(o)) {
+        if(rig->kind==Kind::Crossbow && clip>=capacity) {
+            AcquireSRWLockExclusive(&lock);
+            if(manual_pistol::Same(nativeButtonOwner,o))nativeButtonUntil=0;
+            ReleaseSRWLockExclusive(&lock);
+        } else {Reset(true);return;}
+    }
     Restore();
     auto& entry=entries[int(rig->kind)-1];
     if(current!=&entry&&current) {
@@ -988,6 +1028,8 @@ static void Tick(const Frame& f) {
         LOG("reload-191: rig=%d ready clip=%d capacity=%d reserve=%d",int(rig->kind),clip,capacity,reserve);
     }
     auto& cycle=entry.cycle;
+    if(rig->kind==Kind::Crossbow && !clip)entry.manuallySeatedBolt=false;
+    if(rig->kind==Kind::Crossbow && clip>0){entry.bolt.CancelContact();if(cycle.grip==Grip::Ammo)cycle.Suspend();}
     if(rig->kind==Kind::Spas && !manualSpasPump.load()) {
         entry.spentCase=false;
         if(!cycle.emptyCharge)cycle.CancelCharge();
@@ -1020,6 +1062,7 @@ static void Tick(const Frame& f) {
             entry.mortarCycleAt=0;
         }
         entry.flick={};entry.mortarSeatAt=0;entry.previousRoundAt=0;
+        entry.bolt.CancelContact();entry.boltGrabAt=0;
         entry.mortar.Update(false,false,false,false,1,{},false,0,now);
         mortarRoundAttachment=nullptr;
         heldMortarRoundGraphics=nullptr;
@@ -1042,11 +1085,22 @@ static void Tick(const Frame& f) {
     const bool jammed=WeaponJammed();
     if(jammed)cycle.Cancel();
     const bool pumpGrip=rig->kind==Kind::Spas && cycle.CanGrabAction(rig->kind,clip,capacity-clip,reserve);
-    const bool free=SupportFree(f,pumpGrip) && !jammed
+    const bool free=SupportFree(f,pumpGrip || (rig->kind==Kind::Crossbow && cycle.grip==Grip::Ammo)) && !jammed
         && (!mortar || entry.mortar.requested);
     const bool squeeze=f.lSqueeze>(cycle.down?.35f:.60f);
     const bool waitForHand=retainGrip && !currentLeft && entry.mortar.requested && !jammed && !f.twoHand
         && !g_climbWas && !g_npc[0].on && !g_held[0].active && !controls::PhysicalThrowClaimed(0) && !controls::AmmoPouchAdjusting();
+    if(rig->kind==Kind::Crossbow) {
+        if(cycle.grip==Grip::Ammo && (!free || entry.boltRoom!=f.roomEpoch
+            || !fc2vr::authority::SameContext(entry.boltSample,f.source,0)
+            || !fc2vr::authority::SameContext(entry.boltSample,f.source,1)
+            || entry.boltSample.supportSqueeze!=f.source.supportSqueeze)) {
+            cycle.Suspend();
+            entry.bolt.CancelContact();
+            entry.boltGrabAt=0;
+        }
+        if(free) {entry.boltSample=f.source;entry.boltRoom=f.roomEpoch;}
+    }
     if(mortar && free) {entry.mortarGripSample=f.source;entry.mortarRoom=f.roomEpoch;}
     if(mortar && clip>0 && cycle.grip==Grip::Ammo)cycle.Suspend();
     bool roundReady=mortar && ResolveMortarRound(strategy,roundType);
@@ -1087,7 +1141,7 @@ static void Tick(const Frame& f) {
     fc2vr::body_gear::Pouch pouch{};bool nearPouch=false;
     const bool hasPouch=!rig->shoulder && controls::PistolMagazinePouch(pouch,nearPouch);
     next.pouchPose=pouch;
-    auto pickup=rig->shoulder?fc2vr::launchers::BackRoundPose(f):pouch.world;
+    auto pickup=rig->shoulder?fc2vr::launchers::BackRoundPose(f,f.leftHanded):pouch.world;
     const bool available=cycle.CanTakeAmmo(rig->kind,missing-int(cycle.CountSlots()),reserve-int(cycle.CountSlots()));
     const bool ammoReach=armsAllowed && !f.twoHand && available && (rig->shoulder
         ?fc2vr::launchers::BehindNeck(position,pickup,f.worldScale,mortar):hasPouch&&nearPouch);
@@ -1104,15 +1158,42 @@ static void Tick(const Frame& f) {
     const bool haveHeld=(cycle.grip==Grip::Ammo||cycle.grip==Grip::OldBox||(rig->ammoBone<0&&ammoReach))
         && native_throw::BoneWorld(g_slot[20],held);
     if(haveHeld) {
-        const auto& grip=mortar?mortarPose.shell.wrist:poses.Find(rig->ammoPose)->wrist;
+        const auto& grip=rig->kind==Kind::Crossbow?crossbowGrip.wrist:mortar?mortarPose.shell.wrist:poses.Find(rig->ammoPose)->wrist;
         held=Mul(AsM4(grip),held);
+    }
+    M4 guidedBolt=haveHeld?held:M4{};
+    if(rig->kind==Kind::Crossbow) {
+        const bool holding=free && squeeze && cycle.grip==Grip::Ammo && haveHeld;
+        auto contact=fc2vr::crossbow_loading::Contact{};
+        const auto seat=Mul(Seat(o,*rig,0,0),world);
+        if(holding)contact=fc2vr::crossbow_loading::RailContact(AsMatrix(held),AsMatrix(seat),scale);
+        if(g_c.useDiag) {
+            static uint64_t last=0;
+            if(now-last>450) {
+                last=now;
+                const auto rail=f.game.ReferencePosition(Read3(seat.m[3]));
+                const auto axis=f.game.ReferenceDirection(Read3(seat.m[1]));
+                const auto bolt=haveHeld?f.game.ReferencePosition(Read3(held.m[3])):fc2vr::tracking::Vec3{};
+                const auto nose=haveHeld?f.game.ReferenceDirection(Read3(held.m[1])):fc2vr::tracking::Vec3{};
+                const auto pocket=f.game.ReferencePosition({pickup[12],pickup[13],pickup[14]});
+                LOG("bolt gesture: clip=%d reserve=%d held=%d dock=%d rail=%.3f %.3f %.3f axis=%.3f %.3f %.3f bolt=%.3f %.3f %.3f nose=%.3f %.3f %.3f pouch=%.3f %.3f %.3f",
+                    clip,reserve,holding,entry.bolt.docked,rail.x,rail.y,rail.z,axis.x,axis.y,axis.z,
+                    bolt.x,bolt.y,bolt.z,nose.x,nose.y,nose.z,pocket.x,pocket.y,pocket.z);
+            }
+        }
+        if(entry.bolt.Sample(holding,contact,f.source.sequence,now))slot=0;
+        if(entry.bolt.docked) {
+            guidedBolt=seat;
+            const float along=fc2vr::crossbow_loading::DrawTravel*(1.f-entry.bolt.progress)*scale;
+            Put3(guidedBolt.m[3],Add(Read3(seat.m[3]),Scale(Read3(seat.m[1]),along)));
+        } else if(holding)guidedBolt=AsM4(fc2vr::crossbow_loading::GuidePose(AsMatrix(held),AsMatrix(seat),contact.guide));
     }
     if(mortar) {
         // The current model may still be visible while the requested type is streaming.
         if(roundReady && !entry.mortarCycleAt && entry.mortar.planted && free && cycle.grip==Grip::Ammo && haveHeld) {
             if(NearMortarMouth(entry,held,next.mortarModel.mouth,scale,!squeeze,f.source.receivedMs))slot=0;
         } else entry.previousRoundAt=0;
-    } else if(haveHeld) {
+    } else if(haveHeld && rig->kind!=Kind::Crossbow) {
         const auto center=Read3(held.m[3]);
         float best=rig->seatReach*scale;
         const int count=rig->kind==Kind::Mgl?4:1;
@@ -1152,6 +1233,7 @@ static void Tick(const Frame& f) {
         if(Inv(world,inv))next.beltOffset=Subtract(fc2vr::presentation::PosePoint(AsMatrix(inv),lead),Read3(last.m[3]));
     }
     const auto result=waitForHand?Result{}:cycle.Step(rig->kind,input);
+    if(rig->kind==Kind::Crossbow && result.pickup)entry.boltGrabAt=now;
     if(mortar && cycle.grip!=Grip::Ammo)entry.mortarCycleAt=0;
     if(BeltFed(rig->kind)) {
         next.hideAmmo=cycle.boxRemoved && !cycle.staged && cycle.grip!=Grip::OldBox && cycle.grip!=Grip::Ammo;
@@ -1159,12 +1241,15 @@ static void Tick(const Frame& f) {
         if(cycle.stage!=Stage::Seated)next.beltAvailable=false;
     }
     bool droppedMortar=false;
-    if(result.transfer>0 && manual_pistol::Graph(o)) {
+    if(result.transfer>0 && manual_pistol::Graph(o)
+        && (rig->kind!=Kind::Crossbow || (crossbow_reload::ManualOnly(o.weapon) && !NativeButton(o)
+            && ReadAmmo(o,props,clip,capacity,reserve) && capacity==1 && clip==0))) {
         const int moved=Transfer(clip,capacity,reserve,result.transfer,
             [&](int amount){return manual_pistol::debit(o.controller+8,nullptr,props+0x88,amount);},
             [&](int loaded){manual_pistol::setClip(o.weapon,nullptr,loaded);});
         if(moved) {
             clip+=moved;reserve-=moved;ReplanNativeJam(reinterpret_cast<uintptr_t>(o.weapon));
+            if(rig->kind==Kind::Crossbow){entry.bolt.CancelContact();entry.manuallySeatedBolt=true;}
             if(mortar && haveHeld && roundReady) {
                 // The stock post-shot view timer also locks input. Once another tracked
                 // drop has paid for a round, let the next game tick finish that view.
@@ -1191,6 +1276,8 @@ static void Tick(const Frame& f) {
         xr::Haptic(flicking?1:0,.68f,.05f);
     }
     next.grip=cycle.grip;next.fraction=cycle.fraction;next.staged=cycle.staged;
+    next.boltGrabAt=entry.boltGrabAt;
+    next.boltDraw=clip>0?1.f:entry.bolt.progress;
     const bool mortarCooling=strategy && *(const float*)(strategy+0x98)>0.f;
     const bool seating=mortar && roundReady && next.mortar.requested && clip>0
         && entry.mortarSeatAttachment==mortarRound.attachment && entry.mortarSeatAt
@@ -1225,17 +1312,19 @@ static void Tick(const Frame& f) {
         }
     } else if((cycle.grip==Grip::Ammo||cycle.grip==Grip::OldBox) && haveHeld) {
         if(rig->ammoBone>=0){next.target=held;next.showNative=true;next.hideAmmo=false;}
-        else AddProp(next,held);
+        else AddProp(next,rig->kind==Kind::Crossbow?guidedBolt:held);
     } else if(cycle.grip==Grip::Free && free && !controls::AmmoPouchAdjusting()
         && cycle.CanTakeAmmo(rig->kind,capacity-clip-int(cycle.CountSlots()),reserve-int(cycle.CountSlots()))
         && (rig->shoulder||hasPouch) && (!Bulk(rig->kind)||BeltFed(rig->kind)||clip==0)) {
         if(rig->ammoBone>=0){next.target=AsM4(pickup);next.showNative=true;next.hideAmmo=false;}
         else AddProp(next,AsM4(pickup));
     }
+    if(rig->kind==Kind::Crossbow && clip==1 && entry.manuallySeatedBolt && !VisibleCrossbowRound(o.entity))
+        AddProp(next,Mul(Seat(o,*rig,0,0),world),12,true);
     if(rig->ammoBone<0)for(int i=0;i<4;++i)
         if(cycle.staged&(1u<<i))AddProp(next,Mul(Seat(o,*rig,i,cycle.fraction),world));
     AcquireSRWLockExclusive(&lock);
-    const bool posed=next.showNative||next.hideAmmo||next.beltAvailable||next.fraction>0
+    const bool posed=rig->kind==Kind::Crossbow || next.showNative||next.hideAmmo||next.beltAvailable||next.fraction>0
         || next.mortar.requested;
     if(droppedMortar) mortarDrop={f.source,f.roomEpoch,0};
     else if(mortarDrop.source.sequence && (!next.mortar.planted || !clip || jammed || !controls::MortarControls()
@@ -1291,12 +1380,12 @@ void RequestSpecialNativeReload() {
     Owner o;const Rig* rig=nullptr;
     if(!Inspect(o,rig)||WeaponJammed())return;
     if(rig->kind!=Kind::Pkm&&rig->kind!=Kind::M249&&rig->kind!=Kind::Mgl
-        &&rig->kind!=Kind::Flare&&rig->kind!=Kind::Flame)return;
+        &&rig->kind!=Kind::Flare&&rig->kind!=Kind::Flame&&rig->kind!=Kind::Crossbow)return;
     const auto* props=*(uint8_t**)(o.controller+4);
     const int clip=*(int*)(o.controller+0x20);
     if(!manual_pistol::Readable(props,0xA8)||clip<0||clip>=*(const int*)(props+0x8C))return;
     AcquireSRWLockExclusive(&lock);
-    if(visual.owner.weapon==o.weapon && visual.grip!=Grip::Free) {
+    if(rig->kind!=Kind::Crossbow && visual.owner.weapon==o.weapon && visual.grip!=Grip::Free) {
         ReleaseSRWLockExclusive(&lock);return;
     }
     nativeButtonOwner=o;nativeButtonUntil=GetTickCount64()+5500;
@@ -1307,7 +1396,8 @@ uint8_t FilterSpecialReloadTrigger(uint8_t trigger) {
     if(!trigger)return trigger;
     AcquireSRWLockShared(&special_reload::lock);
     const auto& view=special_reload::visual;
-    const bool blocked=view.rig && view.owner.weapon==g_curWeapon
+    const bool blocked=view.rig && (view.rig->kind!=fc2vr::special_reload::Kind::Crossbow || crossbow_reload::Active())
+        && view.owner.weapon==g_curWeapon
         && (view.rig->kind==fc2vr::special_reload::Kind::Mortar
             ?view.blocked || !xr::InputCurrent(view.stamp,1)
             :view.blocked && xr::InputCurrent(view.stamp,1));
@@ -1318,7 +1408,8 @@ unsigned ReadSpecialReloadProps(ReloadRoundVisual* out,unsigned capacity) {
     if(!out||!capacity||!WeaponPresentationAllowed())return 0;
     AcquireSRWLockShared(&special_reload::lock);
     const auto& view=special_reload::visual;
-    const unsigned count=view.owner.weapon==g_curWeapon && xr::InputCurrent(view.stamp,1)
+    const unsigned count=view.rig && (view.rig->kind!=fc2vr::special_reload::Kind::Crossbow || crossbow_reload::Active())
+        && view.owner.weapon==g_curWeapon && xr::InputCurrent(view.stamp,1)
         ?std::min(capacity,view.count):0;
     memcpy(out,view.props,count*sizeof(*out));
     ReleaseSRWLockShared(&special_reload::lock);
@@ -1409,4 +1500,8 @@ bool MortarAimPoint(fc2vr::tracking::Vec3& point) {
     if(ready)point=v.mortarAimPoint;
     ReleaseSRWLockShared(&lock);
     return ready;
+}
+bool CrossbowReloadInputReady(void* weapon) {
+    return weapon && weapon==g_curWeapon && crossbow_reload::Active() && manual_pistol::Mode() && WeaponPresentationAllowed()
+        && xr::InputCurrent(xr::CurrentInputStamp(),1);
 }

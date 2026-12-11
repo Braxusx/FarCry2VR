@@ -1,8 +1,8 @@
 # Native VR notebook layouts
 
-These XML files author twelve native Magma pages: VR Settings, Comfort, Hands,
-HUD, Shadows, Button mapping, Movement, Vehicles, Weapons, Picture, Gameplay,
-and Button guide. They contain widget declarations, layout, links, and texture **paths**.
+These XML files author thirteen native Magma pages: VR Settings, Comfort, Hands,
+HUD and notebook, Reloading, Button mapping, Movement, Vehicles, Weapons and holsters, Picture and capture, Gameplay modifiers,
+Button guide, and Sights and scopes. They contain widget declarations, layout, links, and texture **paths**.
 They do not contain extracted game textures, fonts, packages, or executable code.
 The native page adapter supplies the title, row labels, values, and callbacks.
 
@@ -21,15 +21,15 @@ this does not imply endorsement by FCSE's author.
   This is needed for the game's UI-relative texture paths to resolve.
 - Package UserData and GenericObjectTable name: `fc2vr`.
 - Page registries: `FC2VR_PAGE` (root), `FC2VR_COMFORT`, `FC2VR_CONTROLS`,
-  `FC2VR_HUD`, `FC2VR_SHADOWS`, `FC2VR_BINDINGS`, `FC2VR_MOVEMENT`,
+  `FC2VR_HUD`, `FC2VR_RELOAD`, `FC2VR_BINDINGS`, `FC2VR_MOVEMENT`,
   `FC2VR_VEHICLES`, `FC2VR_WEAPONS`, `FC2VR_PICTURE`, `FC2VR_GAMEPLAY`,
-  and `FC2VR_BTNHELP`. The legacy `MAINMENU_FC2VR_PAGE_PC` registry
-  remains an alias for the root only. All twelve names fit in 15 bytes.
+  `FC2VR_BTNHELP`, and `FC2VR_SIGHTS`. The legacy `MAINMENU_FC2VR_PAGE_PC` registry
+  remains an alias for the root only. All thirteen names fit in 15 bytes.
 - Each page has its own authored elements, label-list FullLink, and value/slider
   FullLinks. Control instances duplicate their `common.mgb` templates rather
   than sharing live controls with another page. This gives each submenu its own
   native widget storage; the runtime adapter still owns navigation and values.
-- Pool reservations scale with the twelve authored pages to preserve the original
+- Pool reservations scale with the thirteen authored pages to preserve the original
   per-page allocation headroom during native package construction.
 - Each page also owns a plain `FCVR_NOTE` text element. It uses the installed notebook font and sits outside the focus list for instructions and the button guide.
 - Label list: `SETTING_LABEL_LIST`, resolving through `p_menu_nav` to the game's
@@ -73,14 +73,14 @@ stay outside this Git working tree:
 - `fc2vr.mgb`, `fc2vr_widescreen.mgb`: encoded native packages.
 - `notebook_assets_generated.h`: embedded byte arrays and
   `notebook_assets::GetPackage(bool wide)`, returning `{data, size}`.
-- `manifest.json`: compiler revision, all twelve page names, and source/output SHA-256 hashes, without
+- `manifest.json`: compiler revision, all thirteen page names, and source/output SHA-256 hashes, without
   timestamps or machine-specific absolute paths.
 
 Add the generated directory to the native mod's include search path. The header
 uses C++17 inline constants; nothing is loaded from disk when opening the page.
 
 Validation covers the authored widget ABI on every page, independent page-local
-control links, both layout variants, all twelve page registries, local link
+control links, both layout variants, all thirteen page registries, local link
 resolution, format parsing, and byte-identical binary/XML/binary
 roundtrips. This establishes package integrity, **not** actual in-headset layout,
 native Back behavior, slider/controller navigation, or compatibility with every

@@ -7,9 +7,14 @@
 #include "notebook.h"
 #include "dealer_controls.h"
 #include "arms.h"
+#include "common/optic_trials.h"
 #include "xr.h"
 #include "log.h"
 #include "gameaddr.h"
+#include "vehicle_player.h"
+#include "freecam.h"
+#include "freecam_desktop_input.h"
+#include "common/freecam_input.h"
 #include "common/diagnostic_hold.h"
 #include "common/action_context.h"
 #include "common/arm_swing.h"
@@ -21,6 +26,7 @@
 #include "common/native_steering_response.h"
 #include "common/native_gog_address.h"
 #include "common/driving_controls.h"
+#include "common/driving_sidearm.h"
 #include "common/vehicle_grip_use.h"
 #include "common/notebook_controls.h"
 #include "common/gameplay_input.h"
@@ -150,7 +156,10 @@ static std::atomic<int> g_physicalHand{-1};
 static std::atomic<unsigned> g_physicalClaim{0};
 static std::atomic<uint64_t> g_physicalUntil{0};
 static volatile bool g_rightFree = false;
-static fc2vr::notebook_controls::HandRearm g_notebookRearm[2],g_alignmentRearm[2];
+static uint8_t g_titleConsumed[2]{};
+static fc2vr::notebook_controls::HandRearm g_notebookRearm[2];
+static bool g_vehicleWalkHandoff=false;
+static uint64_t g_vehicleWalkHandGeneration=0;
 static fc2vr::dealer::Navigation g_dealer;
 static std::atomic<uint64_t> g_holdPublication{0}; // packed tick and intent: one coherent read
 static bool g_holsterArmed=false;
@@ -208,7 +217,7 @@ static bool BodyPoint(const xr::HandState& r,const XrPosef& head,holsters::Point
     }
     V d{ r.grip.position.x-anchor.x,r.grip.position.y-anchor.y,r.grip.position.z-anchor.z };
     float f = d.x * fwd.x + d.z * fwd.z, rt = d.x * right.x + d.z * right.z, up = d.y;
-    point={rt,up,f};return true;
+    point={xr::LeftHanded()?-rt:rt,up,f};return true;
 }
 static Zone RightHandZone(const xr::HandState& r, const XrPosef& head) {
     holsters::Point p{};if(!BodyPoint(r,head,p))return Z_NONE;
@@ -244,6 +253,7 @@ static volatile bool g_interactionMap=false, g_locomotionMap=false;
 static volatile bool g_handPresentation=false,g_walkingBriefing=false;
 static std::atomic<uint64_t> g_briefingCrouchAt{0};
 static bool g_briefingCrouchArmed=false;
+static std::atomic<bool> g_freecamMap{false};
 static volatile bool g_mortarMap=false,g_iedMap=false,g_buddyMap=false;
 static constexpr uint32_t kLoadingActionMap=0x405707AEu;
 static volatile uint32_t g_actionMapId=0;
@@ -293,6 +303,7 @@ static void UpdateVehicleMode() {
     g_interactionMap=context.interaction; g_locomotionMap=context.locomotion;
     g_handPresentation=fc2vr::input::HandPresentation(nm);
     g_walkingBriefing=fc2vr::input::WalkingBriefing(nm);
+    if (freecam::Enabled()) g_freecamMap=fc2vr::input::FreecamWorld(nm);
     g_menuMap = nm && (!strcmp(nm, "pausemenu") || !strcmp(nm, "menus"));
     g_cinematicMap = nm && (!strcmp(nm,"cinematic") || !strcmp(nm,"lyingdown") || !strcmp(nm,"vehicle_transitions"));
     g_mounted = nm && !strcmp(nm, "using_mounted_weapon");
@@ -329,6 +340,12 @@ void PublishThrowable(uintptr_t item,int kind,unsigned busyHands,int count) {
     AcquireSRWLockExclusive(&g_physicalLock);
     g_throwInventory={kind?item:0,kind,count,busyHands,GetTickCount64()};
     ReleaseSRWLockExclusive(&g_physicalLock);
+}
+unsigned WorldGripHands() {
+    AcquireSRWLockShared(&g_physicalLock);
+    const auto hands=g_throwInventory.Current(GetTickCount64())?g_throwInventory.busyHands:0u;
+    ReleaseSRWLockShared(&g_physicalLock);
+    return hands;
 }
 int PhysicalThrowHand() {return xr::InputCurrent()?g_physicalHand.load():-1;}
 int PhysicalThrowKind() {
@@ -368,6 +385,7 @@ static holsters::Point g_magazineCenter{};
 static fc2vr::tracking::BodyOwner g_magazineOwner{};
 static xr::InputStamp g_magazineSource{};
 static bool g_magazineNear=false;
+static uintptr_t g_magazineSeat=0;
 static uint64_t g_magazineTick=0,g_magazineEpoch=0;
 static fc2vr::ammo_pouch::State g_ammoPouch;
 static std::atomic<bool> g_ammoPouchClaim{false};
@@ -403,10 +421,11 @@ bool PistolMagazinePouch(fc2vr::body_gear::Pouch& pose,bool& isNear) {
     const auto source=g_magazineSource;
     const auto owner=g_magazineOwner;
     const auto epoch=g_magazineEpoch;
+    const auto seat=g_magazineSeat;
     const bool handNearPouch=g_magazineNear;
     ReleaseSRWLockShared(&g_physicalLock);
     fc2vr::body_gear::Space chest;
-    if(!valid || !xr::InputCurrent(source) || !arms::ReadBodyGearSpace(xr::CurrentInputStamp(),chest)
+    if(!valid || !xr::InputCurrent(source) || !arms::ReadBodyGearSpace(xr::CurrentInputStamp(),chest,seat)
         || !chest.owner.Matches(owner.skeleton,owner.graphics) || chest.roomEpoch!=epoch) return false;
     pose=chest.Place(center);isNear=handNearPouch;return true;
 }
@@ -416,7 +435,8 @@ static void HolsterCue(int hand,float strength,float seconds) {
 static void UpdatePhysicalThrow(const xr::HandState* hands,bool allowed,const xr::InputStamp& stamp,uint64_t now) {
     fc2vr::throwing::Input in;in.source=stamp;
     fc2vr::body_gear::Space gear;
-    const bool haveChest=allowed && arms::ReadBodyGearSpace(stamp,gear);
+    const auto seat=arms::ManualPistolReloadActive() && DrivingSidearm() ? DriverSidearmSeat() : 0;
+    const bool haveChest=(allowed || seat) && arms::ReadBodyGearSpace(stamp,gear,seat);
     auto contact=[&](const xr::HandState& h,holsters::Point& p) {
         const auto& pos=h.grip.position;
         return haveChest && h.gripValid && gear.Point({pos.x,pos.y,pos.z},p);
@@ -434,7 +454,7 @@ static void UpdatePhysicalThrow(const xr::HandState* hands,bool allowed,const xr
     // A grip-first pickup still belongs to the ammo pouch until the hand
     // leaves it. Claiming the chord returns that unspent ammo through the
     // reload owner's normal cancellation path, without an inventory transfer.
-    pouchInput.allowed=haveChest&&(arms::ManualAmmoPouchAvailable()||heldAmmo)
+    pouchInput.allowed=allowed&&haveChest&&(arms::ManualAmmoPouchAvailable()||heldAmmo)
         &&(!g_leftClaimed||g_ammoPouch.Claimed()||pistolPouchClaim||(heldAmmo&&!arms::PhysicalUnjamActive()))
         &&g_aimHand<0&&!PhysicalThrowClaimed(0);
     pouchInput.tracked=leftValid;pouchInput.hand=left;pouchInput.grip=hands[0].squeeze;pouchInput.trigger=hands[0].trigger;
@@ -447,7 +467,7 @@ static void UpdatePhysicalThrow(const xr::HandState* hands,bool allowed,const xr
     }
     const auto center=pouchEvent.position;
     AcquireSRWLockExclusive(&g_physicalLock);
-    g_magazineCenter=center;g_magazineOwner=gear.owner;g_magazineEpoch=gear.roomEpoch;g_magazineSource=stamp;
+    g_magazineSeat=seat;g_magazineCenter=center;g_magazineOwner=gear.owner;g_magazineEpoch=gear.roomEpoch;g_magazineSource=stamp;
     g_magazineNear=leftValid && !pouchEvent.claimed && fc2vr::ammo_pouch::Near(left,center);
     g_magazineTick=haveChest?now:0;
     // The native thread can refresh the same item after this input poll starts.
@@ -513,8 +533,9 @@ static void UpdatePhysicalThrow(const xr::HandState* hands,bool allowed,const xr
 }
 bool NormalControls() { return g_normalMap; }
 bool MortarControls() { return g_mortarMap; }
+bool FreecamControls() { return g_freecamMap && !g_loadingMap; }
 bool WalkingBriefing() { return g_walkingBriefing && !g_loadingMap; }
-bool HandPresentationControls() { return g_handPresentation && !g_loadingMap; }
+bool HandPresentationControls() { return (g_handPresentation || DrivingSidearm()) && !g_loadingMap; }
 bool InteractionControls() { return g_interactionMap && !g_loadingMap; }
 bool LocomotionControls() { return g_locomotionMap && !g_loadingMap; }
 uint32_t ActionMapId() { return g_actionMapId; }
@@ -545,6 +566,7 @@ bool WeaponSelectionPending() {
 }
 int TakeWeaponSelect() { return (int)InterlockedExchange(&g_selectReq, 0); }
 int WeaponHoldIntent() {
+    if(DrivingSidearm()) return int(holsters::Intent::Held);
     const uint64_t state=g_holdPublication.load();
     return int(holsters::Current(holsters::Intent(int(state&7)-2),state>>3,GetTickCount64(),xr::InputCurrent()));
 }
@@ -574,15 +596,7 @@ void SetRightHandFree(bool f) { g_rightFree = f; }
 static volatile bool g_handsAway = false; static volatile LONG g_mapLiftReq = 0;
 void SetHandsAway(bool a) { g_handsAway = a; }
 int TakeMapLift() { return (int)InterlockedExchange(&g_mapLiftReq, 0); }
-// The render thread can close alignment on B before the gameplay thread polls
-// that press. Keep its XR sample number so even a queued older neutral sample
-// cannot give the closing button back to reload.
-static constexpr uint64_t AlignmentOpen=UINT64_MAX;
-static std::atomic<uint64_t> g_alignmentCapture{0};
-void CaptureAlignmentInput(bool on) {
-    g_alignmentCapture.store(on ? AlignmentOpen : xr::CurrentInputStamp().sequence);
-}
-static volatile bool g_menuMode = false; static volatile bool g_rClickBlocked = false;
+static volatile bool g_menuMode = false;
 static SRWLOCK g_weaponTestLock=SRWLOCK_INIT;
 static fc2vr::weapon_test::Menu g_weaponTestMenu;
 static std::atomic<bool> g_weaponTestBlocked{false};
@@ -605,12 +619,11 @@ static notebook::Values g_notebookControlsPending;
 static notebook::Mask g_notebookControlsChanged=0;
 static std::atomic<float> g_liveRumble{1.f};
 static std::atomic<bool> g_notebookInputReady{false},g_notebookRumbleReady{false};
-static std::atomic<bool> g_notebookAxisReady{false},g_notebookSprintReady{false},g_notebookSteeringReady{false};
+static std::atomic<bool> g_notebookAxisReady{false},g_notebookSprintReady{false};
 bool NotebookSettingAvailable(notebook::Id id) {
     using notebook::Id;
     if(id==Id::ArmSwingSprint && !(g_notebookAxisReady && g_notebookSprintReady)) return false;
     if((id==Id::MotionSteering || id==Id::SteeringLock) && !g_notebookAxisReady) return false;
-    if(id==Id::SteeringDirect && !g_notebookSteeringReady) return false;
     if(!(fc2vr::notebook_controls::kMask&notebook::Bit(id))) return true;
     return g_notebookInputReady.load() && (id!=notebook::Id::Rumble || g_notebookRumbleReady.load());
 }
@@ -644,14 +657,12 @@ void ReadNotebookControls(notebook::Values& values) {
     values[Id::HolsterReach]=notebook::DisplayValue(Id::HolsterReach,g_c.holsterReach);
     values[Id::HolsterHipDepth]=notebook::DisplayValue(Id::HolsterHipDepth,g_c.holsterHipDepth);
     values[Id::HolsterHaptics]=g_c.holsterHaptics;
-    values[Id::ThrowArc]=g_c.throwArc!=0;
-    values[Id::ThrowArcRight]=g_c.throwArcRight!=0;
+    values[Id::ThrowArc]=notebook::ArcThrowHands(g_c.throwArc!=0,g_c.throwArcRight!=0);
     values[Id::MacheteTrigger]=g_c.macheteTrigger!=0;
     values[Id::PhysicalGrenades]=g_c.physicalGrenades!=0;
     values[Id::Flashlight]=g_c.flashlight!=0;
     values[Id::Rumble]=notebook::DisplayValue(Id::Rumble,g_liveRumble.load());
     values[Id::MotionSteering]=notebook::DisplayValue(Id::MotionSteering,float(g_c.motionSteering));
-    values[Id::SteeringDirect]=notebook::DisplayValue(Id::SteeringDirect,float(g_c.steeringDirect));
     values[Id::SteeringLock]=notebook::DisplayValue(Id::SteeringLock,float(g_c.steeringLock));
     values[Id::ArmSwingSprint]=notebook::DisplayValue(Id::ArmSwingSprint,float(g_c.armSwingSprint));
     values[Id::HandbrakeA]=notebook::DisplayValue(Id::HandbrakeA,float(g_c.handbrakeA));
@@ -703,7 +714,6 @@ void SetMountedCamera(float yaw,float pitch) {
     g_mcYaw=yaw;g_mcPitch=pitch;g_mcTick=GetTickCount();
     ReleaseSRWLockExclusive(&g_mountedCameraLock);
 }
-void SetRightClickBlocked(bool on) { g_rClickBlocked = on; }   // v234 test 83: the alignment menu ticks with the right stick click
 struct MappingHistory {
     bindings::RecenterChord recenterChord{};
     xr::InputStamp recenterStamp{};
@@ -713,16 +723,22 @@ struct MappingHistory {
     bool mapZoomHeld = false, mapReloadClaimed = false;
     bool mapDown = false, mortarMapClaimed = false;
     uint32_t mortarPitchClaim=0;
+    unsigned wheelGripMask=0;
     bool driverB = false, driverMapZoom = false;
+    bool repairUseClaimed=false;
     int lastMap = -1, turnDir = 0, snapDir = 0;
     bool aPrev = false, aCombo = false, rThrow = false, lThrow = false, trigFlash = false, bCombo = false, usePrev = false;
 };
 static MappingHistory g_history;
 static struct TurretAimHistory {
     unsigned mask=0;
+    bool rail=false,rebase=false;
+    uint64_t mountGeneration=0;
+    uint32_t rigRoot=0;
+    double lastSample=0;
     float c0y=0,c0p=0,g0y=0,g0p=0;
     V center{},right{},forward{};
-    fc2vr::turret::GripYaw yaw{};
+    fc2vr::turret::GripAim yaw{},pitch{true};
     DWORD log=0;
     unsigned reports=0;
 } g_turretAim;
@@ -771,19 +787,66 @@ static bool g_swingSprintOn=false,g_wheelOn=false;
 static uint8_t g_motionAxes=0,g_lastMotionAxes=0;
 static SRWLOCK g_wheelHoldLock=SRWLOCK_INIT;
 static xr::InputStamp g_wheelHoldSource;
+static std::atomic<uintptr_t> g_wheelDriver{0};
+struct WheelRimSample {
+    uintptr_t vehicle=0;
+    xr::InputStamp source;
+    fc2vr::wheel::Rim rim;
+};
+static WheelRimSample g_wheelRim,g_previousWheelRim;
+static uintptr_t g_wheelContactVehicle=0;
+static float g_wheelContactOffset[2]{};
 static xr::InputStamp g_sprintSource;
 static bool g_sprintRequest=false;
 static uint64_t g_sprintReleaseUntil=0;
 static uint8_t g_wheelHoldMask=0;
 struct NativeSteeringOwner { uintptr_t pawn=0,vehicle=0,physics=0,havok=0,component=0,analog=0; };
 #include "controls_vehicle_owner.inl"
+#include "controls_driver_sidearm.inl"
+
+bool PlayerVehicleTrackingAvailable() {
+    // NotebookWeaponGripAvailable reports the installed local camera hook.
+    return g_nativeSteeringOwnerReady && arms::NotebookWeaponGripAvailable();
+}
+void PublishPlayerVehicle(void* pawn,bool allowed) {
+    if(!vehicle_player::Tracking())return;
+    const uint64_t generation=vehicle_player::Generation();
+    if(!allowed || !pawn || !g_nativeSteeringOwnerReady || VehicleMode()!=1 || g_menuMode || MenuControls()
+        || LoadingControls() || CinematicControls()) {
+        vehicle_player::Clear();
+        return;
+    }
+    const auto driver=ResolveDriver(pawn);
+    const auto owner=ResolveSteeringOwner(pawn,driver);
+    vehicle_player::PublishCandidate({reinterpret_cast<uintptr_t>(pawn),driver.vehicle,driver.entity,
+        owner.physics,owner.havok},GetTickCount64(),generation);
+}
 static bool g_steeringResponseEnabled=false;
 static NativeSteeringOwner g_wheelOwner;
 static bool g_wheelMotionOwned=false;
 static float g_wheelDegrees=0,g_wheelEmittedAxis=0;
-static fc2vr::motion::PreviousSteeringAxis g_wheelPreviousAxis;
+static fc2vr::motion::RecentSteeringAxes g_wheelRecentAxes;
 static uint64_t g_wheelHoldGeneration=0;
 uintptr_t BoatDriver() {return g_vehMode==1 && !g_loadingMap?g_boatDriver.load():0;}
+uintptr_t WheelDriver() {
+    return g_vehMode==1 && !g_loadingMap && g_c.motionSteering?g_wheelDriver.load():0;
+}
+void PublishWheelRim(uintptr_t vehicle,const xr::InputStamp& source,const fc2vr::wheel::Rim& rim) {
+    AcquireSRWLockExclusive(&g_wheelHoldLock);
+    if(vehicle && vehicle==g_wheelDriver.load()) {
+        if(g_wheelRim.vehicle!=vehicle || g_wheelRim.source.sequence!=source.sequence)
+            g_previousWheelRim=g_wheelRim;
+        g_wheelRim={vehicle,source,rim};
+    }
+    ReleaseSRWLockExclusive(&g_wheelHoldLock);
+}
+static fc2vr::wheel::Rim ReadWheelRim(uintptr_t vehicle,const xr::InputStamp& current,uint64_t now) {
+    AcquireSRWLockShared(&g_wheelHoldLock);
+    auto sample=g_wheelRim;
+    if(sample.source.sequence>current.sequence)sample=g_previousWheelRim;
+    ReleaseSRWLockShared(&g_wheelHoldLock);
+    return sample.vehicle==vehicle && fc2vr::authority::Fresh(sample.source,current,now)?sample.rim:fc2vr::wheel::Rim{};
+}
 void PublishBoatLeverReach(uintptr_t vehicle,const xr::InputStamp& source,bool withinReach) {
     AcquireSRWLockExclusive(&g_wheelHoldLock);
     g_boatLeverVehicle=vehicle;g_boatLeverSource=source;g_boatLeverNear=withinReach;
@@ -806,18 +869,28 @@ static void TraceWheelOwner(const NativeSteeringOwner& owner) {
         (void*)owner.havok,(void*)owner.component,(void*)owner.analog);
 }
 static void PublishWheelHands(const xr::InputStamp& source,uint8_t mask,float degrees=0,float axis=0,
-    bool motionOwned=false,const NativeSteeringOwner& owner={}) {
+    bool motionOwned=false,const NativeSteeringOwner& owner={},uintptr_t contactVehicle=0,
+    const fc2vr::wheel::Output& contact={}) {
     AcquireSRWLockExclusive(&g_wheelHoldLock);
-    const bool sameMotion=motionOwned && owner.component && g_wheelMotionOwned && mask
+    const bool sameMotion=motionOwned && owner.component && g_wheelMotionOwned && (mask&g_wheelHoldMask)
         && source.generation==g_wheelHoldSource.generation
+        && source.publicationGaps==g_wheelHoldSource.publicationGaps
+        && fc2vr::authority::Fresh(g_wheelHoldSource,source,GetTickCount64())
         && source.handGeneration[0]==g_wheelHoldSource.handGeneration[0]
         && source.handGeneration[1]==g_wheelHoldSource.handGeneration[1]
         && owner.component==g_wheelOwner.component && owner.analog==g_wheelOwner.analog
+        && owner.havok==g_wheelOwner.havok && owner.physics==g_wheelOwner.physics
         && owner.pawn==g_wheelOwner.pawn && owner.vehicle==g_wheelOwner.vehicle;
-    if(!sameMotion) g_wheelPreviousAxis={};
-    else if(axis!=g_wheelEmittedAxis) g_wheelPreviousAxis={g_wheelEmittedAxis,GetTickCount64()+45};
-    if(mask && !g_wheelHoldMask) ++g_wheelHoldGeneration;
+    if(!sameMotion) g_wheelRecentAxes={};
+    else if(axis!=g_wheelEmittedAxis) g_wheelRecentAxes.Remember(g_wheelEmittedAxis,GetTickCount64());
+    const unsigned common=mask&g_wheelHoldMask;
+    const bool sameHand=((common&1) && source.handGeneration[0]==g_wheelHoldSource.handGeneration[0])
+        || ((common&2) && source.handGeneration[1]==g_wheelHoldSource.handGeneration[1]);
+    if(mask && (!sameHand || source.generation!=g_wheelHoldSource.generation ||
+        contactVehicle!=g_wheelContactVehicle || (motionOwned && !g_wheelMotionOwned))) ++g_wheelHoldGeneration;
     g_wheelHoldSource=source;g_wheelHoldMask=mask;
+    g_wheelContactVehicle=contactVehicle;
+    g_wheelContactOffset[0]=contact.contactOffset[0];g_wheelContactOffset[1]=contact.contactOffset[1];
     g_wheelDegrees=degrees;g_wheelEmittedAxis=axis;
     g_wheelMotionOwned=motionOwned;g_wheelOwner=owner;
     ReleaseSRWLockExclusive(&g_wheelHoldLock);
@@ -857,20 +930,19 @@ bool MotionSprintCurrent() {
         || !fc2vr::authority::Fresh(source,current,GetTickCount64(),side)) return false;
     return true;
 }
-static uint8_t CurrentWheelMask(const xr::InputStamp& source,uint8_t mask) {
+static uint8_t CurrentWheelMask(const xr::InputStamp& source,uint8_t mask,bool requireMotion=false) {
     if(!g_c.motionSteering || !g_active || g_vehMode!=1 || g_menuMode || MapControls() || g_loadingMap || g_menuMap) return 0;
     if(!mask) return 0;
     xr::HandState hands[2];XrPosef head;bool headValid=false;xr::InputStamp current;
     if(!xr::InputSnapshot(hands,head,headValid,&current) || !headValid) return 0;
+    if(requireMotion && (g_cinematicMap || freecam::BlocksGameplay() ||
+        !(fabsf(hands[0].stick.x)<.2f && (fabsf(hands[1].stick.x)<.2f || DrivingSidearm())))) return 0;
     for(int side=0;side<2;++side) if(!hands[side].poseAuthority || !hands[side].gripValid || hands[side].squeeze<.35f
         || !fc2vr::authority::Fresh(source,current,GetTickCount64(),side)) mask&=uint8_t(~(1u<<side));
     return mask;
 }
-uint8_t WheelHands(bool presentation) {
-    AcquireSRWLockShared(&g_wheelHoldLock);
-    const auto source=g_wheelHoldSource;const uint8_t mask=g_wheelHoldMask;
-    ReleaseSRWLockShared(&g_wheelHoldLock);
-    if(presentation && mask && g_c.motionSteering && g_vehMode==1 && !g_menuMode && !g_loadingMap && !ItemControls()) {
+static uint8_t PresentedWheelMask(const xr::InputStamp& source,uint8_t mask) {
+    if(mask && g_c.motionSteering && g_vehMode==1 && !g_menuMode && !g_loadingMap && !ItemControls()) {
         const auto current=xr::CurrentInputStamp();
         const auto now=GetTickCount64();
         if(fc2vr::authority::BriefPublicationGap(current,now)) {
@@ -881,6 +953,31 @@ uint8_t WheelHands(bool presentation) {
         }
     }
     return CurrentWheelMask(source,mask);
+}
+uint8_t WheelHands(bool presentation) {
+    AcquireSRWLockShared(&g_wheelHoldLock);
+    const auto source=g_wheelHoldSource;const uint8_t mask=g_wheelHoldMask;
+    ReleaseSRWLockShared(&g_wheelHoldLock);
+    return presentation?PresentedWheelMask(source,mask):CurrentWheelMask(source,mask);
+}
+uint8_t WheelContacts(uintptr_t vehicle,float (&offset)[2]) {
+    if(!vehicle) return 0;
+    AcquireSRWLockShared(&g_wheelHoldLock);
+    const auto source=g_wheelHoldSource;
+    const uint8_t mask=vehicle==g_wheelContactVehicle?g_wheelHoldMask:0;
+    if(mask) {offset[0]=g_wheelContactOffset[0];offset[1]=g_wheelContactOffset[1];}
+    ReleaseSRWLockShared(&g_wheelHoldLock);
+    return PresentedWheelMask(source,mask);
+}
+bool ReadDirectWheel(DirectWheelPose& pose) {
+    if (!g_steeringResponseEnabled) return false;
+    AcquireSRWLockShared(&g_wheelHoldLock);
+    const auto source=g_wheelHoldSource;
+    const auto mask=g_wheelMotionOwned && g_wheelOwner.component && g_wheelOwner.pawn &&
+        g_wheelOwner.vehicle==g_wheelContactVehicle ? g_wheelHoldMask : 0;
+    pose={g_wheelContactVehicle,g_wheelHoldGeneration,g_wheelDegrees};
+    ReleaseSRWLockShared(&g_wheelHoldLock);
+    return pose.vehicle && pose.hold && std::isfinite(pose.degrees) && CurrentWheelMask(source,mask,true);
 }
 bool WheelTraceInput(float& degrees,float& axis,uint64_t& holdGeneration) {
     degrees=axis=0;holdGeneration=0;
@@ -972,7 +1069,38 @@ static void TraceMotionInput(bool driving,ULONGLONG now,const xr::HandState* h,u
         driving?"wheel":"sprint",w.samples,w.eligible,w.active,w.blocked,w.zeroHost,w.grip[0],w.grip[1],w.trigger[0],w.trigger[1],w.request,w.sent);
     w={};
 }
+// The game integrates look on its simulation thread. Only a right-stick turn
+// actually emitted by the VR mapper may use the walking turn rate in sprint.
+static SRWLOCK g_sprintTurnLock=SRWLOCK_INIT;
+static xr::InputStamp g_sprintTurnSource{};
+static std::atomic<bool> g_sprintTurnPublished{false};
+
+static bool SprintStickContext() {
+    return g_active && g_normalMap && !g_loadingMap && !g_menuMode && !g_menuMap && !g_cinematicMap
+        && !g_vehMode && !g_mounted && !g_mortarMap && !g_iedMap && !g_mapOpen && !PhoneOut()
+        && !PassiveRide() && !WatchActive() && !WeaponTestMenuActive() && !freecam::BlocksGameplay()
+        && SnapDegrees()<.5f;
+}
+static void PublishSprintStickTurn(const xr::InputStamp& source,bool turning) {
+    if (!turning && !g_sprintTurnPublished.load()) return;
+    AcquireSRWLockExclusive(&g_sprintTurnLock);
+    g_sprintTurnSource=turning ? source : xr::InputStamp{};
+    g_sprintTurnPublished.store(turning);
+    ReleaseSRWLockExclusive(&g_sprintTurnLock);
+}
+bool OwnsSprintStickTurn(const void* pawn,float) {
+    if (!g_sprintTurnPublished.load() || !SprintStickContext() || !arms::IsLocalPawn(pawn)) return false;
+    AcquireSRWLockShared(&g_sprintTurnLock);
+    const auto source=g_sprintTurnSource;
+    ReleaseSRWLockShared(&g_sprintTurnLock);
+    return xr::InputCurrent(source,1);
+}
 static void ClearPendingInput(bool suspendHeldWeapon,bool keepTurretGesture,bool preserveGrips) {
+    if(!preserveGrips) g_titleConsumed[0]=g_titleConsumed[1]=0;
+    PublishSprintStickTurn({},false);
+    // Camera and focus callbacks can also cancel input. Retire the publication
+    // immediately; the next pad sample resets its own gesture state.
+    if(g_driverRequested.load() || g_driverHasGun.load()) ++g_driverOptionGeneration;
     g_ammoPouch.Cancel();g_ammoPouchClaim=g_ammoPouch.Claimed();
     AcquireSRWLockExclusive(&g_physicalLock);g_magazineTick=0;g_magazineNear=false;ReleaseSRWLockExclusive(&g_physicalLock);
     g_physicalThrow.Reset();g_physicalHand=-1;g_physicalClaim=0;g_physicalUntil=0;
@@ -993,10 +1121,12 @@ static void ClearPendingInput(bool suspendHeldWeapon,bool keepTurretGesture,bool
     }
     if(preserveGrips) {
         g_turretGrab.Pause();g_turretUsePulse=0;
+        if(g_turretAim.mask)g_turretAim.rebase=true;
         g_wheel.Pause();g_boatLever.Pause();
     } else {
         PublishWheelHands({},0);
         g_boatLever.Reset();g_boatDriver=0;PublishBoatLeverReach(0,{},false);
+        if(g_vehMode!=1 || g_loadingMap)g_wheelDriver=0;
         g_wheel.Reset();g_wheelOn=false;g_turretAim={};
         g_inputCursor.Clear();g_mappingGeneration=0;g_inputGapPaused=false;
     }
@@ -1004,6 +1134,7 @@ static void ClearPendingInput(bool suspendHeldWeapon,bool keepTurretGesture,bool
     g_history = {};
     g_armSprint.Reset();g_vehicleGripUse.Reset();g_swingSprintOn=false;
     g_shadowTestHold.Reset(); InterlockedExchange(&g_shadowTestReq, 0);
+    g_vehicleWalkHandoff=false;
     g_bindingDown=0;g_bindingContextKnown=false;g_reloadDown=false;g_mortarReloadClaimed=false;
     g_chargingRoute={};g_chargingTriggerOwner.store(nullptr);
     if(g_iedInput.reserved) for(auto& hand:g_notebookRearm) hand.trigger.Changed();
@@ -1048,14 +1179,15 @@ static void ConsumeNotebookControls() {
         if(changed&Bit(Id::HolsterReach)) g_c.holsterReach=notebook::NativeValue(Id::HolsterReach,v[Id::HolsterReach]);
         if(changed&Bit(Id::HolsterHipDepth)) g_c.holsterHipDepth=notebook::NativeValue(Id::HolsterHipDepth,v[Id::HolsterHipDepth]);
         if(changed&Bit(Id::HolsterHaptics)) g_c.holsterHaptics=v[Id::HolsterHaptics];
-        if(changed&Bit(Id::ThrowArc)) g_c.throwArc=v[Id::ThrowArc];
-        if(changed&Bit(Id::ThrowArcRight)) g_c.throwArcRight=v[Id::ThrowArcRight];
+        if(changed&Bit(Id::ThrowArc)) {
+            g_c.throwArc=v[Id::ThrowArc]!=0;
+            g_c.throwArcRight=v[Id::ThrowArc]==2;
+        }
         if(changed&Bit(Id::MacheteTrigger)) g_c.macheteTrigger=v[Id::MacheteTrigger];
         if(changed&Bit(Id::PhysicalGrenades)) g_c.physicalGrenades=v[Id::PhysicalGrenades];
         if(changed&Bit(Id::Flashlight)) { g_c.flashlight=v[Id::Flashlight];if(!g_c.flashlight) g_flash=false; }
         if(changed&Bit(Id::Rumble)) { g_c.rumble=notebook::NativeValue(Id::Rumble,v[Id::Rumble]);g_liveRumble.store(g_c.rumble); }
         if(changed&Bit(Id::MotionSteering)) g_c.motionSteering=notebook::NativeValue(Id::MotionSteering,v[Id::MotionSteering]);
-        if(changed&Bit(Id::SteeringDirect)) g_c.steeringDirect=notebook::NativeValue(Id::SteeringDirect,v[Id::SteeringDirect]);
         if(changed&Bit(Id::SteeringLock)) g_c.steeringLock=notebook::NativeValue(Id::SteeringLock,v[Id::SteeringLock]);
         if(changed&Bit(Id::ArmSwingSprint)) g_c.armSwingSprint=notebook::NativeValue(Id::ArmSwingSprint,v[Id::ArmSwingSprint]);
         if(changed&Bit(Id::HandbrakeA)) g_c.handbrakeA=notebook::NativeValue(Id::HandbrakeA,v[Id::HandbrakeA]);
@@ -1093,6 +1225,94 @@ static void MapHeadMovement(XINPUT_GAMEPAD& pad,const XrPosef& head) {
         pad.sThumbLY=Axis(y);
     }
 }
+static fc2vr::freecam_input::Gate g_freecamInput;
+static xr::InputStamp g_freecamSource;
+static uint32_t g_freecamActionMap=0;
+static unsigned g_freecamHandRearm=0;
+static bool FreecamHandNeutral(const xr::HandState& hand) {
+    return std::isfinite(hand.squeeze) && hand.squeeze<.15f
+        && std::isfinite(hand.trigger) && hand.trigger<.15f
+        && std::isfinite(hand.stick.x) && std::fabs(hand.stick.x)<.2f
+        && std::isfinite(hand.stick.y) && std::fabs(hand.stick.y)<.2f
+        && !hand.stickClick && !hand.btn1 && !hand.btn2 && !hand.menu;
+}
+static void RearmReturningHands(xr::HandState (&hands)[2],const xr::InputStamp& stamp) {
+    // Losing one controller ends the flight. The other hand can play again
+    // after its own release, even if the missing controller stays disconnected.
+    for(unsigned side=0;side<2;++side) if(g_freecamHandRearm&(1u<<side)) {
+        auto& hand=hands[side];
+        if(hand.active && hand.poseAuthority && hand.gripEvidence.Tracked() && xr::InputCurrent(stamp,side)
+            && FreecamHandNeutral(hand)) g_freecamHandRearm &= ~(1u<<side);
+        hand={};
+    }
+}
+static void ClearFreecamGameplay() {
+    // Preserve an established held weapon; cancel commands, not physical
+    // ownership. Native interaction readiness is checked before mode entry.
+    ClearPendingInput(true,false,true);
+    g_last={};g_moveMag=0;g_lastHeadMove=false;g_motionAxes=0;
+}
+static bool MapFreecamInput(xr::HandState (&hands)[2],bool headValid,const xr::InputStamp& stamp,bool lowerFaceHeld) {
+    const auto now=GetTickCount64();
+    const bool current=headValid && hands[0].active && hands[1].active
+        && hands[0].poseAuthority && hands[1].poseAuthority
+        && hands[0].gripEvidence.Tracked() && hands[1].gripEvidence.Tracked()
+        && xr::HeadCurrent(stamp) && xr::InputCurrent(stamp,0) && xr::InputCurrent(stamp,1);
+    const bool eligible=g_actionMapId && FreecamControls() && !g_menuMode && !g_menuMap && !g_loadingMap
+        && !g_cinematicMap && !g_vehMode && !g_mounted && !PassiveRide()
+        && !g_mortarMap && !g_iedMap && !g_mapOpen && !MapControls() && !PhoneOut()
+        && !g_weaponTestMenu.open
+        && !notebook::MenuOwnsInput() && !notebook::MissionPromptOwnsInput() && freecam::desktop::Ready();
+    const bool neutral=current && !lowerFaceHeld && FreecamHandNeutral(hands[0]) && FreecamHandNeutral(hands[1]);
+    const bool changed=!fc2vr::authority::SameContext(g_freecamSource,stamp)
+        || g_freecamSource.handGeneration[0]!=stamp.handGeneration[0]
+        || g_freecamSource.handGeneration[1]!=stamp.handGeneration[1]
+        || g_freecamSource.publicationGaps!=stamp.publicationGaps || g_freecamActionMap!=g_actionMapId;
+    g_freecamSource=stamp;g_freecamActionMap=g_actionMapId;
+    const unsigned clicks=unsigned(hands[0].stickClick)|(unsigned(hands[1].stickClick)<<1);
+    const auto state=g_freecamInput.Step(now,clicks,freecam::Active(),eligible,current,neutral,changed,freecam::Pending());
+    if(state.captured && !current && !freecam::FlightOwnsInput()) {
+        g_freecamHandRearm=3;
+        g_freecamInput={};
+        freecam::SetInputCaptured(false);
+        ClearFreecamGameplay();
+        return true;
+    }
+    freecam::SetInputCaptured(state.captured);
+    if(state.changed)ClearFreecamGameplay();
+    if(state.toggle) {
+        freecam::RequestToggle();
+        LOG("freecam: both stick clicks requested toggle; gameplay controls captured");
+    }
+    freecam::Input input{};input.tick=stamp.receivedMs;input.valid=state.flight;
+    if(input.valid) {
+        auto stick=[](float v){return std::isfinite(v)?std::clamp(v,-1.f,1.f):0.f;};
+        auto press=[](float v){return std::isfinite(v)?std::clamp(v,0.f,1.f):0.f;};
+        input.moveX=stick(hands[0].stick.x);input.moveY=stick(hands[0].stick.y);
+        input.turnX=stick(hands[1].stick.x);input.turnY=stick(hands[1].stick.y);
+        input.up=press(hands[1].squeeze);input.down=press(hands[0].squeeze);
+        input.faster=press(hands[1].trigger);input.slower=press(hands[0].trigger);
+    }
+    freecam::SubmitInput(input);
+    hands[0].stickClick=(state.clicks&1)!=0;hands[1].stickClick=(state.clicks&2)!=0;
+    if(!freecam::BlocksGameplay())return false;
+    g_rtValue=g_moveMag=g_turnExtra=0;g_motionAxes=0;g_lastHeadMove=false;
+    return true;
+}
+// The real pad has its own neutral release after losing VR during a shot.
+static bool g_freecamNativeRearm=false;
+static bool FreecamInputLost() {
+    const auto state=g_freecamInput.Step(GetTickCount64(),0,freecam::Active(),false,false,false,true,freecam::Pending());
+    const bool detached=freecam::FlightOwnsInput();
+    if (detached || freecam::BlocksGameplay()) g_freecamNativeRearm=true;
+    if(!detached && state.captured) {g_freecamHandRearm=3;g_freecamInput={};}
+    freecam::SetInputCaptured(detached);
+    if(state.changed)ClearFreecamGameplay();
+    if(!detached)return false;
+    freecam::SubmitInput({});
+    g_rtValue=g_moveMag=g_turnExtra=0;g_motionAxes=0;g_lastHeadMove=false;
+    return true;
+}
 struct NativePadLease { XINPUT_STATE* pointer=nullptr;XINPUT_STATE value{};xr::InputStamp source{};uint8_t axes=0; };
 static thread_local NativePadLease g_nativePad;
 static bool NativeMenuPacketExpired(const XINPUT_GAMEPAD& pad) {
@@ -1106,41 +1326,47 @@ static bool NativeMenuPacketExpired(const XINPUT_GAMEPAD& pad) {
         && notebook::MissionPromptOwnsInput()!=g_dealer.prompt;
 }
 
-static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head, bool headValid, const xr::InputStamp& stamp) {
+static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head, bool headValid, const xr::InputStamp& stamp, bool lowerFaceHeld=false) {
     memset(&g, 0, sizeof g);
     g_lastHeadMove=false;
     g_emittedSwap={};
     g_motionAxes=0;
     UpdateVehicleMode();
-    // The alignment panel consumes navigation while the ordinary grip owner
-    // continues to draw and stow. A held menu button must not operate a door
-    // or start a reload on the first gameplay poll after closing the panel.
-    xr::HandState alignmentHands[2]={h[0],h[1]};
-    auto capture=g_alignmentCapture.load();
-    const bool align=capture==AlignmentOpen && !g_menuMap && !g_loadingMap;
-    const bool resume=capture && capture!=AlignmentOpen;
-    if(resume && stamp.sequence>capture) g_alignmentCapture.compare_exchange_strong(capture,0);
-    for(int side=0;side<2;++side) {
-        auto& gate=g_alignmentRearm[side];
-        if(align || resume) {
-            gate.stick.Changed();gate.stickClick.Changed();gate.button1.Changed();
-            gate.button2.Changed();gate.trigger.Changed();
-        }
-        gate.Filter(alignmentHands[side]);
+    xr::HandState gameplayHands[2]={h[0],h[1]};
+    // The stock splash has one action. Do not require a tracked pose, a centered
+    // thumbstick, or an open grip to pass a deliberate face-button/trigger press.
+    if(g_loadingMap && notebook::SplashOwnsInput()) {
+        g_titleConsumed[0]=h[0].titleButtons;g_titleConsumed[1]=h[1].titleButtons;
+        if(g_titleConsumed[0] || g_titleConsumed[1])g.wButtons=XINPUT_GAMEPAD_A;
+        return;
     }
-    h=alignmentHands;
+    for(int role=0;role<2;++role) {
+        g_titleConsumed[role]&=h[role].titleButtons;
+        // Face button layout stays physical when the weapon hand is swapped.
+        auto& face=gameplayHands[xr::PhysicalSide(role)];
+        if(g_titleConsumed[role]&1)face.btn1=false;
+        if(g_titleConsumed[role]&2)face.btn2=false;
+        if(g_titleConsumed[role]&4)gameplayHands[role].trigger=0;
+    }
+    if(freecam::Enabled() && MapFreecamInput(gameplayHands,headValid,stamp,lowerFaceHeld)) {
+        radio::Update(0,false,true,false,0,0,GetTickCount64());
+        return;
+    }
+    h=gameplayHands;
     const auto now=GetTickCount64();
     {   // Vehicle radio, driver seat: right stick (unused there) held straight up / down = next / previous track, two quick downs = on/off.
         const bool radioPaused=g_menuMode || g_menuMap || g_loadingMap || g_cinematicMap;
-        const bool radioStick=g_vehMode==1 && !radioPaused && !align && !resume && h[1].active && xr::InputCurrent(stamp,1);
+        const int stickHand=xr::PhysicalSide(1); // Right stick stays physical in both layouts.
+        const bool radioStick=g_vehMode==1 && !radioPaused && !g_driverGunHeld && !WeaponTestMenuActive()
+            && !h[1].stickClick && h[stickHand].active && xr::InputCurrent(stamp,stickHand);
         const int tick=radio::Update(g_vehMode,g_vehicleSeatMap,radioPaused,radioStick,h[1].stick.x,h[1].stick.y,now);
-        if(tick) xr::Haptic(1,tick>=2?.45f:.3f,tick>=2?.12f:.05f);   // on/off: a longer pulse
+        if(tick) xr::Haptic(stickHand,tick>=2?.45f:.3f,tick>=2?.12f:.05f);   // on/off: a longer pulse
     }
     const int nativePhone=g_nativePhone.load(std::memory_order_relaxed);
     if(nativePhone>=0) g_phoneOut.store(nativePhone!=0,std::memory_order_relaxed);
     auto& recenterChord=g_history.recenterChord;
     auto& recenterStamp=g_history.recenterStamp;
-    const bool chordContext=!align && !resume && !g_menuMode && !g_menuMap && !g_loadingMap && !g_cinematicMap
+    const bool chordContext=!g_menuMode && !g_menuMap && !g_loadingMap && !g_cinematicMap
         && !g_weaponTestMenu.open && !PassiveRide() && headValid && g_c.recenterHoldMs>0
         && h[0].active && h[1].active && !h[0].systemRecenter && !h[1].systemRecenter
         && xr::InputCurrent(stamp,0) && xr::InputCurrent(stamp,1);
@@ -1153,8 +1379,8 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
     if(chordContext) {
         const unsigned down=unsigned(h[0].btn2)|(unsigned(h[1].btn2)<<1);
         const auto chord=recenterChord.Update(down,now,std::max(2000,g_c.recenterHoldMs));
-        alignmentHands[0].btn2=(chord.buttons&1)!=0;
-        alignmentHands[1].btn2=(chord.buttons&2)!=0;
+        gameplayHands[0].btn2=(chord.buttons&1)!=0;
+        gameplayHands[1].btn2=(chord.buttons&2)!=0;
         if(chord.recenter) {
             InterlockedExchange(&g_recenterReq,1);
             xr::Haptic(0,.5f,.08f);xr::Haptic(1,.5f,.08f);
@@ -1191,6 +1417,8 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
         arms::WeaponTestCommand(command,true,reply,sizeof reply);
     }
     if(testEvent.blocked) {
+        g_vehicleWalkHandoff=false;
+        ResetDriverSidearmInput();
         // Preserve the held-gun grip intent; only menu buttons/sticks are consumed.
         // No trigger, jump, native use, recenter or throw edge reaches gameplay.
         g_turnExtra=0;g_moveMag=0;g_aimHand=-1;g_usePulse=0;
@@ -1219,10 +1447,26 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
     const bool returning=sameGrip && gameplayBindings && g_iedMap && placement.animating;
     if(placing) placement.animating=true;
     else if(!sameGrip || !g_iedMap || iedMode!=0 || !recentPress || returning) placement={};
+    // Walking is a continuous axis. A driver holding it through the native
+    // exit animation can walk on the first foot sample. Preserve any earlier
+    // neutral requirement from a menu, settings change or tracking loss.
+    const bool walkCurrent=headValid && h[0].active && xr::InputCurrent(stamp,0)
+        && !g_menuMode && !g_menuMap && !g_loadingMap && !g_notebookRearm[0].stick.waiting;
+    const bool resumeWalk=g_vehicleWalkHandoff && walkCurrent && gameplayBindings
+        && g_normalMap && !g_mortarMap && !g_iedMap && !g_mapOpen && !g_phoneOut
+        && g_vehicleWalkHandGeneration==stamp.handGeneration[0];
     if(g_bindingContextKnown && gameplayBindings!=g_bindingContext) {
         CancelPendingInput(placing || returning,true);g_mappingGeneration=stamp.generation;
         for(auto& gate:g_notebookRearm) gate.Changed();
         if(returning) g_notebookRearm[1].squeeze.waiting=false;
+        if(resumeWalk) g_notebookRearm[0].stick.waiting=false;
+    }
+    if(walkCurrent && g_vehMode && !g_cinematicMap && !g_mounted && !MapControls()) {
+        g_vehicleWalkHandoff=true;
+        g_vehicleWalkHandGeneration=stamp.handGeneration[0];
+    } else if(!walkCurrent || g_vehicleWalkHandGeneration!=stamp.handGeneration[0]
+        || !(placementMap || (g_vehMode && g_cinematicMap) || (g_normalMap && PassiveRide()))) {
+        g_vehicleWalkHandoff=false;
     }
     g_iedPlacement=placement;
     g_bindingContext=gameplayBindings;g_bindingContextKnown=true;
@@ -1247,7 +1491,6 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
     xr::HandState hm[2] = {h[0], h[1]};
     for(int side=0;side<2;++side) g_notebookRearm[side].Filter(hm[side]);
     if (g_menuMode) { for (auto& x : hm) { x.stick.x = x.stick.y = 0; x.stickClick = false; } }   // the sticks drive the mod's menu
-    else if (g_rClickBlocked) hm[1].stickClick = false;
     const bool physicalThrowMode=g_c.physicalGrenades&&g_c.holsterLayout;
     UpdatePhysicalThrow(h,!repairing && headValid && gameplayBindings && g_normalMap && !g_mapOpen && !g_phoneOut && !g_menuMode,stamp,now);
     // Consume the whole pouch chord through neutral rearm. Gameplay bindings,
@@ -1323,8 +1566,9 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
         return;
     }
     notebook::ResetOptionsFooter();
-    const bool chargingContext=holdContext && g_normalMap && !g_mapOpen && !g_mortarMap && !g_mono
-        && !g_rightFree && !repairing && g_aimHand<0 && !AmmoPouchAdjusting()
+    const bool driverCharge=DrivingSidearm() && arms::ManualPistolReloadActive() && !(WheelHands()&1u);
+    const bool chargingContext=((holdContext && g_normalMap && !g_rightFree) || driverCharge) && !g_mapOpen && !g_mortarMap && !g_mono
+        && !repairing && g_aimHand<0 && !AmmoPouchAdjusting()
         && !PhysicalThrowClaimed(0) && L.poseAuthority && L.gripValid && xr::InputCurrent(stamp,0);
     void* chargingTarget=nullptr;
     if(chargingContext && g_chargingRoute.WantsTarget(L.trigger))
@@ -1362,7 +1606,14 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
         && PhysicalThrowHand()<0;
     const bool swapButton=swapContext && mapped(bindings::Action::WeaponCycle);
     g_swapAiming=swapButton;
-    const bool useButton=!swapButton && !repairing && (gameplayBindings?mapped(bindings::Action::Use):L.btn1);
+    const bool useHeld=gameplayBindings?mapped(bindings::Action::Use):L.btn1;
+    if(!useHeld) g_history.repairUseClaimed=false;
+    if(useHeld && !g_history.usePrev && !g_history.repairUseClaimed && gameplayBindings && g_normalMap
+        && !swapButton && !repairing && !g_menuMode && !g_mapOpen && !g_phoneOut && !g_mounted
+        && !g_vehMode && !g_turretGrab.EnteringMount() && !g_menuMap && !g_cinematicMap && !g_loadingMap
+        && headValid && R.poseAuthority && xr::InputCurrent(stamp,1))
+        g_history.repairUseClaimed=arms::RequestSelectedRepair();
+    const bool useButton=!swapButton && !repairing && !g_history.repairUseClaimed && useHeld;
     const bool physicalMortar=g_mortarMap && arms::MortarPhysicalMode();
     const bool mortarAiming=physicalMortar && gameplayBindings && !g_rightFree && arms::MortarPlantRequested();
     const bool rawMap=gameplayBindings?mapped(bindings::Action::Map):L.btn2;
@@ -1395,7 +1646,10 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
     g_turretMountViewUntil=g_turretGrab.SteadyEntry()?now+200:0;
     const bool mountGrip=g_turretGrab.EnteringMount() && (grab.left>=.35f || grab.right>=.35f);
     g_turretMountGripUntil=mountGrip?now+150:0;
-    if(entryWasPending && g_turretGrab.MountedGrip()) LOG("turret: mount confirmed with the entry grip");
+    if(entryWasPending && grab.mounted && !g_turretGrab.EnteringMount()) {
+        g_usePulse=g_turretUsePulse=0;
+        LOG("turret: mount confirmed, entry Use cleared");
+    }
     if(grabbed.cancel)g_turretUsePulse=0;
     if(grabbed.use) {
         g_turretUsePulse=now+120;xr::Haptic(0,.45f,.04f);xr::Haptic(1,.45f,.04f);
@@ -1410,8 +1664,23 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
     g_motionHost=now;g_motionSequence=stamp.sequence;
     fc2vr::wheel::Input wheel;
     const bool gripUse=arms::ReadNotebookGripInteract();
+    const auto gunOption=g_driverOptionGeneration.load();
+    if(g_driverSampledGeneration!=gunOption) ResetDriverSidearmInput();
+    const bool gunContext=DriverSidearmEnabled() && g_vehMode==1 && !g_mounted && !g_menuMode && !MapControls()
+        && !g_menuMap && !g_loadingMap && !g_cinematicMap && !g_mapOpen && !PhoneOut() && !L.btn1 && !L.btn2
+        && !L.menu && !R.stickClick && !freecam::BlocksGameplay() && !arms::LoadingTransition();
+    void* gunPawn=gunContext?arms::LocalPawnIdentity():nullptr;
+    const auto gunDriver=gunPawn?ResolveDriver(gunPawn):NativeDriver{};
+    g_sidearmSeat.store(gunDriver.boat ? 0 : gunDriver.vehicle);
+    const bool hipGrip=gunPawn && gunDriver.vehicle && !gunDriver.boat && rightTracked
+        && R.squeeze>=.6f && RightHandZone(R,head)==Z_HIP;
+    const auto gunOwner=gunContext && !gunDriver.boat && (g_driverGunHeld || hipGrip)
+        ?ResolveSteeringOwner(gunPawn,gunDriver):NativeSteeringOwner{};
+    const bool gunHip=hipGrip && gunOwner.pawn;
+    if(R.squeeze<.35f) g_driverReservedGrip=false;
+    if(gunHip && R.squeeze>.60f) g_driverReservedGrip=true;
     const auto drivingButtons=fc2vr::input::DrivingLayout(g_c.motionSteering!=0,g_c.handbrakeA!=0,
-        L.stickClick,R.btn1,L.squeeze,R.squeeze,gripUse);
+        L.stickClick,R.btn1,L.squeeze,g_driverReservedGrip?0.f:R.squeeze,gripUse);
     wheel.allowed=g_c.motionSteering && g_vehMode==1 && !g_menuMode && !MapControls()
         && !g_loadingMap && !g_menuMap && !L.btn2 && !L.menu && !L.btn1 && !drivingButtons.changeSeat && poseClock;
     wheel.headTracked=headValid;wheel.seconds=sampleSeconds;wheel.sequence=stamp.sequence;wheel.generation=stamp.generation;
@@ -1423,20 +1692,42 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
         wheel.squeeze[side]=h[side].squeeze;wheel.handGeneration[side]=stamp.handGeneration[side];
     }
     auto pawn=wheel.allowed?arms::LocalPawnIdentity():nullptr;
-    const auto driver=pawn?ResolveDriver(pawn):NativeDriver{};
+    const auto driver=pawn?(pawn==gunPawn?gunDriver:ResolveDriver(pawn)):NativeDriver{};
     const uintptr_t boat=driver.boat?driver.vehicle:0;
+    fc2vr::driving_sidearm::Sample gunSample{};
+    gunSample.vehicle=gunDriver.vehicle;
+    gunSample.seconds=sampleSeconds;
+    gunSample.grip=R.squeeze;gunSample.trigger=R.trigger;gunSample.brake=chargingTrigger?0.f:L.trigger;
+    gunSample.allowed=gunContext && !gunDriver.boat && !drivingButtons.changeSeat && (!g_driverGunHeld || gunOwner.pawn);
+    gunSample.tracked=rightTracked && L.active && xr::InputCurrent(stamp,0) && poseClock;
+    gunSample.hip=gunHip;
+    gunSample.reload=R.btn2;gunSample.handbrake=drivingButtons.handbrake;
+    if(gunOwner.pawn) gunSample.speedValid=ReadDriverRoadSpeed(gunOwner,gunDriver.entity,gunSample.speed);
+    auto driverGun=g_driverGun.Update(gunSample);
+    g_driverGunHeld=(driverGun.actions&fc2vr::driving_sidearm::Held)!=0;
+    if(g_driverGunHeld) wheel.squeeze[1]=0;
+    const bool handlingAmmo=g_driverGunHeld && arms::ManualPistolGrasp();
+    g_driverReloadGrip=g_driverGunHeld && L.squeeze>.35f && (handlingAmmo || g_driverReloadGrip);
+    if(handlingAmmo || g_driverReloadGrip) wheel.squeeze[0]=0;
     g_boatDriver=boat;
     const auto lever=g_boatLever.Update(boat,wheel,boat && BoatLeverNear(boat,stamp,now),now);
     if(boat) wheel.allowed=false;
+    const auto land=boat?0:driver.vehicle;
+    if(g_wheelDriver.exchange(land)!=land)g_wheel.Reset();
+    wheel.useRim=land!=0;
+    if(land)wheel.rim=ReadWheelRim(land,stamp,now);
     const bool wheelWasOn=g_wheelOn;
     const auto wheelOutput=g_wheel.Update(wheel);
     const auto steering=boat?lever:wheelOutput;
     if(g_vehMode==1) TraceWheelDecision(now,g_wheel.Diagnostics(),h);
     if(steering.engaged!=g_wheelOn) {
         if(g_wheelReports++<40) LOG("steering: %s %s",boat?"boat lever":"wheel",steering.engaged?"acquired":"released");
-        if(steering.engaged) {if(!boat)xr::Haptic(0,.25f,.04f);xr::Haptic(1,.25f,.04f);}
         g_wheelOn=steering.engaged;
     }
+    const unsigned gripMask=(steering.held[0]?1u:0u)|(steering.held[1]?2u:0u);
+    for(int side=0;side<2;++side)
+        if((gripMask&~g_history.wheelGripMask)&(1u<<side))xr::Haptic(side,.25f,.04f);
+    g_history.wheelGripMask=gripMask;
     fc2vr::input::VehicleGripInput vehicleUse;
     vehicleUse.now=now;vehicleUse.seat=g_vehMode;vehicleUse.generation=stamp.generation;
     vehicleUse.handGeneration[0]=stamp.handGeneration[0];vehicleUse.handGeneration[1]=stamp.handGeneration[1];
@@ -1446,6 +1737,11 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
     vehicleUse.wheelClaimed=wheelWasOn || steering.engaged;
     vehicleUse.left=L.squeeze;vehicleUse.right=R.squeeze;
     const auto vehicleExit=g_vehicleGripUse.Update(vehicleUse);
+    if(vehicleExit.use && g_driverGunHeld) {
+        ResetDriverSidearmInput();
+        driverGun={0,0,true,false};
+    }
+    PublishDriverGun(stamp,gunPawn,gunDriver.vehicle,driverGun.actions,gunOption);
     if(vehicleExit.pressed) {
         xr::Haptic(0,.35f,.04f);
         LOG("gps-use-119: left grip released -> native vehicle exit (seat %d)",g_vehMode);
@@ -1457,19 +1753,20 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
         // Native driving actions: RT gas, LT brake/reverse, pad B handbrake,
         // pad A change seat, pad Y exit, pad LB heal, pad RB headlights.
         const float rsx = radio::StickClaimed() ? 0.f : R.stick.x;   // a radio hold never nudges the steering
-        float sx = fabsf(rsx) >= fabsf(L.stick.x) ? rsx : L.stick.x;
+        float sx = !g_driverGunHeld && fabsf(rsx) >= fabsf(L.stick.x) ? rsx : L.stick.x;
         if(steering.engaged && fabsf(sx)<.2f) { sx=steering.axis;g_motionAxes=1; } // deliberate stick input overrides motion
         g_armSprint.Reset();g_swingSprintOn=false;g_history.sprintReleaseUntil=0;
         PublishSprintRequest({},false);
         g.sThumbLX = Axis(sx); g.sThumbLY = Axis(L.stick.y);
         NativeSteeringOwner owner;
         if(g_steeringResponseEnabled && g_motionAxes==1 && !boat) {
-            owner=ResolveSteeringOwner(pawn,driver);TraceWheelOwner(owner);
+            owner=gunOwner.vehicle && gunOwner.vehicle==driver.vehicle ? gunOwner : ResolveSteeringOwner(pawn,driver);TraceWheelOwner(owner);
         }
         PublishWheelHands(stamp,steering.engaged?uint8_t((steering.held[0]?1u:0u)|(steering.held[1]?2u:0u)):0,
-            steering.degrees,g.sThumbLX/32767.f,g_motionAxes==1,owner);
-        g.bRightTrigger = (BYTE)lroundf(fminf(1.0f, R.trigger) * 255.0f);
-        g.bLeftTrigger = (BYTE)lroundf(fminf(1.0f, L.trigger) * 255.0f);
+            steering.degrees,g.sThumbLX/32767.f,g_motionAxes==1,owner,
+            steering.rimGrip?land:0,steering);
+        g.bRightTrigger = (BYTE)lroundf((driverGun.overridePedal?driverGun.pedal:fminf(1.f,R.trigger))*255.f);
+        g.bLeftTrigger = chargingTrigger ? 0 : (BYTE)lroundf(fminf(1.0f, L.trigger) * 255.0f);
         // Only a seat-change request cancels the wheel; either handbrake
         // layout retains the grip. Other driving actions are unchanged.
         if (drivingButtons.handbrake) b |= XINPUT_GAMEPAD_B;
@@ -1480,9 +1777,11 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
         { auto& prev = g_history.driverMap; if (L.btn2 && !prev) g_mapOpen = !g_mapOpen; prev = L.btn2; }
         if (L.menu) b |= XINPUT_GAMEPAD_START;
         const bool driverB = R.active && R.btn2;
+        if(!driverB) g_driverReloadConsumed=false;
+        if(driverB && g_driverGunHeld) g_driverReloadConsumed=true;
         if (driverB && !g_history.driverB) g_history.driverMapZoom = MapControls() && !L.btn2;
         if (driverB && g_history.driverMapZoom && MapControls() && !L.btn2) b |= XINPUT_GAMEPAD_X;
-        if (driverB && !g_history.driverMapZoom && !MapControls()) b |= XINPUT_GAMEPAD_RIGHT_SHOULDER;
+        if (driverB && !g_history.driverMapZoom && !MapControls() && !g_driverGunHeld && !g_driverReloadConsumed) b |= XINPUT_GAMEPAD_RIGHT_SHOULDER;
         g_history.driverB = driverB;
         g_sightOn = false; g_zoneNow = false; g_rGripDown = R.squeeze > 0.6f; g_lGripDown = L.squeeze > 0.5f;
         for (auto& p : g_pulse) if (p.until > now) b |= p.btn;
@@ -1593,7 +1892,7 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
         const float cameraYaw=g_mcYaw,cameraPitch=g_mcPitch;
         ReleaseSRWLockShared(&g_mountedCameraLock);
         const auto cameraAge=GetTickCount()-cameraTick;
-        const bool camOk=cameraTick && cameraAge<100;
+        const bool camOk=cameraTick && cameraAge<100 && poseClock;
         unsigned mask=0;
         for(unsigned side=0;side<2;++side) {
             const auto& hand=side?R:L;
@@ -1611,34 +1910,50 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
         using fc2vr::turret::Wrap;
         if (mask && camOk) {
             float cy,cp;ang(mask&2?R:L,cy,cp);
-            V center=mask&2 ? V{R.grip.position.x,0,R.grip.position.z}:V{L.grip.position.x,0,L.grip.position.z};
+            const auto& palm=(mask&2?R:L).grip.position;
+            V center{palm.x,palm.y,palm.z};
             if(mask==3) {
-                center={(L.grip.position.x+R.grip.position.x)*.5f,0,(L.grip.position.z+R.grip.position.z)*.5f};
+                center={(L.grip.position.x+R.grip.position.x)*.5f,
+                    (L.grip.position.y+R.grip.position.y)*.5f,(L.grip.position.z+R.grip.position.z)*.5f};
                 float ly,lp;ang(L,ly,lp);cy+=Wrap(ly-cy)*.5f;cp=(cp+lp)*.5f;
             }
-            if(mask!=g_turretAim.mask) {
+            const auto support=arms::MountedSupport();
+            const bool resumed=g_turretAim.rebase || fc2vr::turret::AimSampleInterrupted(g_turretAim.lastSample,sampleSeconds);
+            if(mask!=g_turretAim.mask || support.rail!=g_turretAim.rail || support.generation!=g_turretAim.mountGeneration
+                || support.rigRoot!=g_turretAim.rigRoot || resumed) {
+                g_turretAim.rail=support.rail;
+                g_turretAim.mountGeneration=support.generation;
+                g_turretAim.rigRoot=support.rigRoot;
+                g_turretAim.rebase=false;
                 g_turretAim.c0y=cy;g_turretAim.c0p=cp;
                 g_turretAim.g0y=cameraYaw;g_turretAim.g0p=cameraPitch;
                 g_turretAim.center=center;
-                g_turretAim.yaw.Reset();
-                const float spanX=R.grip.position.x-L.grip.position.x,spanZ=R.grip.position.z-L.grip.position.z;
+                g_turretAim.yaw.Reset();g_turretAim.pitch.Reset();
+                const auto& rightGrip=h[xr::PhysicalSide(1)].grip.position;
+                const auto& leftGrip=h[xr::PhysicalSide(0)].grip.position;
+                const float spanX=rightGrip.x-leftGrip.x,spanZ=rightGrip.z-leftGrip.z;
                 const float span=mask==3?std::hypot(spanX,spanZ):0;
                 const float horizontal=std::hypot(forward.x,forward.z);
                 g_turretAim.right=span>.12f?V{spanX/span,0,spanZ/span}
                     :horizontal>.1f?V{-forward.z/horizontal,0,forward.x/horizontal}:V{1,0,0};
                 g_turretAim.forward={g_turretAim.right.z,0,-g_turretAim.right.x};
-                LOG("turret: motion aim grips=%u",mask);
+                LOG("turret: motion aim grips=%u%s",mask,resumed?" (rebased after input interruption)":"");
             }
+            g_turretAim.lastSample=sampleSeconds;
             const auto origin=g_turretAim.center, right=g_turretAim.right;
             const float lateral=(center.x-origin.x)*right.x+(center.z-origin.z)*right.z;
             const auto mountForward=g_turretAim.forward;
             const float forwardTravel=(center.x-origin.x)*mountForward.x+(center.z-origin.z)*mountForward.z;
-            const float yawMotion=fc2vr::turret::RearHandleYaw(cy-g_turretAim.c0y,lateral,forwardTravel,mask==3);
-            const float pitchMotion=(g_c.turretMotionInvY?-1.f:1.f)*(cp-g_turretAim.c0p);
-            const float wp=std::clamp(g_turretAim.g0p+pitchMotion,-1.4f,1.4f);
+            const float yawMotion=fc2vr::turret::HandleYaw(cy-g_turretAim.c0y,lateral,forwardTravel,mask==3,support.rail);
+            const bool rover=support.RoverRail(),invertPitch=g_c.turretMotionInvY!=0;
+            const float lift=center.y-origin.y,wristPitch=cp-g_turretAim.c0p;
+            const float pitchMotion=rover?fc2vr::turret::RoverHandlePitch(wristPitch,lift,mask==3,invertPitch)
+                :fc2vr::turret::HandlePitch(wristPitch,lift,mask==3,support.rail,invertPitch);
+            const float stickPitch=g_c.turretInvertY?-ay:ay;
             g.sThumbRX=Axis(g_turretAim.yaw.Axis(ax,yawMotion,cameraYaw,sampleSeconds,g_turretAim.g0y));
+            g.sThumbRY=Axis(g_turretAim.pitch.Axis(stickPitch,pitchMotion,cameraPitch,sampleSeconds,g_turretAim.g0p,rover));
+            const float wp=g_turretAim.g0p+pitchMotion;
             const float ey=Wrap(g_turretAim.g0y-yawMotion-cameraYaw)*57.2958f, ep=(wp-cameraPitch)*57.2958f;
-            g.sThumbRY=Axis(fc2vr::turret::Drive(ep,5.f));
             auto& reports=g_turretAim.reports;
             auto& lastLog=g_turretAim.log;
             if (reports<120 && GetTickCount() - lastLog > 1000) {
@@ -1647,10 +1962,12 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
                     mask,ey,ep,g.sThumbRX/32767.f,g.sThumbRY/32767.f,(unsigned long)cameraAge);
             }
         } else if(mask) {
+            g_turretAim.rebase=true;
             g.sThumbRX=Axis(g_turretAim.yaw.WithoutCamera(ax));
-            g.sThumbRY=0;
+            g.sThumbRY=Axis(g_turretAim.pitch.WithoutCamera(g_c.turretInvertY?-ay:ay));
         }
         if(camOk || !mask) g_turretAim.mask=mask;
+        if(!mask) {g_turretAim.lastSample=0;g_turretAim.rebase=false;}
         g_turretGrip=mask!=0 || (grab.valid && g_turretGrab.MountedGrip() && (grab.left>=.4f || grab.right>=.4f));
     }
     if(WalkingBriefing() && gameplayBindings) {
@@ -1672,6 +1989,7 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
         if(R.stickClick) b|=XINPUT_GAMEPAD_LEFT_SHOULDER;
     }
     g.bRightTrigger = poseFire ? (BYTE)lroundf(fminf(1.0f, R.trigger) * 255.0f) : 0;   // pose-guided fire needs tracked input; native vehicle/turret controls do not
+    if(poseFire && !arms::WeaponShotPresentationReady()) g.bRightTrigger=0;
     if (!g_c.macheteTrigger && MacheteEquipped()) g.bRightTrigger = 0;   // machete: hits come from swinging it; the game's attack animation sways the camera
     // right grip: holster grab (weapon select) in a body zone, iron sight / reverse elsewhere
     // no holster grabs in a vehicle seat, nor in menus / loading screens (v234 test 36: a chest grab in the pause menu left
@@ -1720,11 +2038,17 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
             const auto weapon=arms::CurrentWeapon();
             const bool scoped=arms::ScopedWeaponPose(weapon);
             const bool supporting=scoped ? g_supportedWeapon==weapon && L.squeeze>.35f : g_leftClaimed;
-            g_sightOn=(supporting || !g_c.sightNeedsGrip) && (!scoped || arms::ScopedAttachmentReady(weapon));
+            // Every tracked gun needs a resting hand anchor before native ADS
+            // can reparent it to Camera. The foregrip table only describes
+            // support-hand placement; it omits the crossbow and ordinary guns.
+            g_sightOn=(supporting || !g_c.sightNeedsGrip)
+                && (!scoped || arms::ScopedAttachmentReady(weapon));
         }
         if (g_sightOn != was) { xr::Haptic(1, 0.3f, 0.03f); LOG("controls: sights %s (hand %.2f m from head)", g_sightOn ? "up" : "down", d); }
     } else g_sightOn = false;
-    if (g_sightOn && g_sightsAllowed) g.bLeftTrigger = 255;
+    // Retail LT reparents the weapon to the camera and zooms world detail.
+    // Physical optics already magnify the image inside the lens.
+    if (g_sightOn && g_sightsAllowed && !arms::PhysicalScopeOwnsZoom(arms::CurrentWeapon())) g.bLeftTrigger = 255;
     // The stock map binds LT press/release to its plant/unplant signals.
     if(g_mortarMap && gameplayBindings && !g_rightFree) {
         if(physicalMortar)g.bLeftTrigger=mortarAiming?255:0;
@@ -1761,12 +2085,13 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
         // message shows (the UI is hidden while the monocular is lowered) and its buttons work - the aim button is let go
         else if (notMapSince && now - notMapSince > 300 && g_mapCompass == 0) { g_mono = false; g_monoFace = false; notMapSince = 0; LOG("controls: monocular off (the game switched to other controls)"); }
     } else g_monoFace = false;
+    const bool arcThrowEnabled=!physicalThrowMode && g_c.throwArc;
     // throwing arc: hold a hand's grip, then pull its trigger (left hand: not while it holds the weapon); the mod draws
     // the arc and lands the throw where it ends; letting go of either throws (see arms)
     {
         auto& rPrev = g_history.rThrow; auto& lPrev = g_history.lThrow;
         bool rT = R.trigger > 0.6f, lT = L.trigger > 0.6f && !chargingTrigger;
-        bool allowed = !repairing && !g_mortarMap && !physicalThrowMode && g_c.throwArc && g_vehMode == 0 && !passiveRide && g_normalMap && !g_mapOpen && PhysicalThrowHand()<0 && now>=g_physicalUntil.load();
+        bool allowed = !repairing && !g_mortarMap && arcThrowEnabled && g_vehMode == 0 && !passiveRide && g_normalMap && !g_mapOpen && PhysicalThrowHand()<0 && now>=g_physicalUntil.load();
         bool lostPose = g_aimHand >= 0 && !(h[g_aimHand].gripValid && h[g_aimHand].aimValid);
         if (!allowed || lostPose) { g_aimHand = -1; InterlockedExchange(&g_throwRelease,0); }
         else if (g_aimHand < 0) {
@@ -1780,19 +2105,20 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
             if (!(H.trigger > 0.35f && H.squeeze > 0.35f)) { InterlockedExchange(&g_throwRelease, 1); g_aimHand = -1; }
         }
         rPrev = rT; lPrev = lT;
-        if (!physicalThrowMode && g_c.throwArc && g_c.throwArcRight && ((g_rGripAim && g_rightFree) || g_aimHand == 1) && g_vehMode == 0) g.bRightTrigger = 0;   // right grip held: the trigger aims a throw, it doesn't fire
+        if (arcThrowEnabled && g_c.throwArcRight && ((g_rGripAim && g_rightFree) || g_aimHand == 1) && g_vehMode == 0) g.bRightTrigger = 0;   // right grip held: the trigger aims a throw, it doesn't fire
         if (InterlockedExchange(&g_throwFire, 0)) PulseBtn(XINPUT_GAMEPAD_RIGHT_SHOULDER, now, 120);
     }
     // The physical throwing/flashlight gestures may claim the grenade trigger.
     // They never reinterpret a separately mapped reload/unjam button.
-    bool lt = !chargingTrigger && L.trigger > (g_lTrigDown ? 0.35f : 0.6f) && g_aimHand != 0 && !(g_lGripDown && !g_leftClaimed && g_c.throwArc);
+    bool lt = !chargingTrigger && L.trigger > (g_lTrigDown ? 0.35f : 0.6f) && g_aimHand != 0 && !(arcThrowEnabled && g_lGripDown && !g_leftClaimed);
     // v220 flashlight: the left hand raised to the left temple + the left trigger switches it (no reload / throw then)
     auto& g_lTrigFlash = g_history.trigFlash;
     if (lt && !g_lTrigDown && g_c.flashlight && headValid && L.gripValid
         && (!gameplayBindings || g_c.bindings[bindings::Action::Grenade]==bindings::Input::LeftTrigger)) {
         const XrQuaternionf& q = head.orientation;   // the head's right axis (+X rotated)
         float rx = 1 - 2 * (q.y * q.y + q.z * q.z), ry = 2 * (q.x * q.y + q.w * q.z), rz = 2 * (q.x * q.z - q.w * q.y);
-        float tx = head.position.x - rx * 0.08f, ty = head.position.y - ry * 0.08f, tz = head.position.z - rz * 0.08f;   // left temple
+        const float temple=xr::LeftHanded()?.08f:-.08f;
+        float tx=head.position.x+rx*temple, ty=head.position.y+ry*temple, tz=head.position.z+rz*temple;
         float dx = L.grip.position.x - tx, dy = L.grip.position.y - ty, dz = L.grip.position.z - tz;
         float d = sqrtf(dx * dx + dy * dy + dz * dz);
         if (d < g_c.flashRadius) { g_flash = !g_flash; g_lTrigFlash = true; xr::Haptic(0, 0.5f, 0.06f); LOG("controls: flashlight %s (left hand %.2f m from the temple)", g_flash ? "on" : "off", d); }
@@ -1894,6 +2220,7 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
         b&=~XINPUT_GAMEPAD_Y;
         if(pointedUse) {b|=XINPUT_GAMEPAD_Y;g_emittedSwap=swap;}
     }
+    if(g_history.repairUseClaimed) b&=~XINPUT_GAMEPAD_Y;
     if(swapButton) {
         // Grip interactions, turret pulses and a stale Use press must never
         // operate a neighbouring door during a weapon exchange.
@@ -1963,7 +2290,7 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
 static DWORD WINAPI Hook_GetState(DWORD idx, XINPUT_STATE* st) {
     g_nativePad={};
     if (!st) return ERROR_BAD_ARGUMENTS;
-    if (idx != 0) return g_active ? ERROR_DEVICE_NOT_CONNECTED : o_GetState ? o_GetState(idx,st) : ERROR_DEVICE_NOT_CONNECTED;
+    if (idx != 0) return (g_active || freecam::BlocksGameplay()) ? ERROR_DEVICE_NOT_CONNECTED : o_GetState ? o_GetState(idx,st) : ERROR_DEVICE_NOT_CONNECTED;
     ConsumeNotebookControls();
     xr::HandState h[2]; XrPosef head; bool headValid = false;
     xr::InputStamp stamp;
@@ -1980,8 +2307,15 @@ static DWORD WINAPI Hook_GetState(DWORD idx, XINPUT_STATE* st) {
     if(!have || g_mappingGeneration!=stamp.generation || g_mappingPublicationGaps!=stamp.publicationGaps)
         g_dealer.LostInput(g_notebookRearm);
     if (!have) {
+        PublishSprintStickTurn({},false);
         notebook::ResetOptionsFooter();
         g_steamPause.Reset();
+        if(freecam::Enabled() && FreecamInputLost()) {
+            if(g_haveEmitted) ++g_packet;
+            g_last={};g_haveEmitted=false;
+            st->Gamepad={};st->dwPacketNumber=g_packet;
+            return ERROR_SUCCESS;
+        }
         if(g_c.enable && g_active && g_mappingGeneration==stamp.generation
             && fc2vr::authority::BriefPublicationGap(stamp,GetTickCount64())) {
             if(!g_inputGapPaused) {
@@ -2000,6 +2334,18 @@ static DWORD WINAPI Hook_GetState(DWORD idx, XINPUT_STATE* st) {
         }
         if (wasActive) LOG("controls: VR input revoked; neutral release then real gamepad fallback");
         const DWORD native = o_GetState ? o_GetState(idx,st) : ERROR_DEVICE_NOT_CONNECTED;
+        if (g_freecamNativeRearm && native==ERROR_SUCCESS) {
+            const auto& pad=st->Gamepad;
+            const bool neutral=!pad.wButtons && pad.bLeftTrigger<=XINPUT_GAMEPAD_TRIGGER_THRESHOLD
+                && pad.bRightTrigger<=XINPUT_GAMEPAD_TRIGGER_THRESHOLD
+                && std::abs(int(pad.sThumbLX))<=XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE
+                && std::abs(int(pad.sThumbLY))<=XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE
+                && std::abs(int(pad.sThumbRX))<=XINPUT_GAMEPAD_RIGHT_THUMB_DEADZONE
+                && std::abs(int(pad.sThumbRY))<=XINPUT_GAMEPAD_RIGHT_THUMB_DEADZONE;
+            if(neutral) g_freecamNativeRearm=false;
+            st->Gamepad={};st->dwPacketNumber=++g_packet;
+            return ERROR_SUCCESS;
+        }
         if (native == ERROR_SUCCESS || !wasActive) return native;
         g_last = {}; st->Gamepad = {}; st->dwPacketNumber = ++g_packet; return ERROR_SUCCESS;
     }
@@ -2014,6 +2360,8 @@ static DWORD WINAPI Hook_GetState(DWORD idx, XINPUT_STATE* st) {
     }
     g_mappingPublicationGaps=stamp.publicationGaps;g_inputGapPaused=false;
     if (g_inputCursor.Take(stamp)) {
+        if(g_freecamHandRearm) RearmReturningHands(h,stamp);
+        const bool lowerFaceHeld=h[0].btn1 || h[1].btn1;
         bool steamPause=false;
         if(xr::SteamVrRuntime()) {
             const unsigned buttons=(h[0].active && h[0].btn1?1u:0u)|(h[1].active && h[1].btn1?2u:0u);
@@ -2021,8 +2369,8 @@ static DWORD WINAPI Hook_GetState(DWORD idx, XINPUT_STATE* st) {
             h[0].btn1=(chord.buttons&1)!=0;h[1].btn1=(chord.buttons&2)!=0;
             steamPause=chord.start;
         }
-        XINPUT_GAMEPAD g; Build(g,h,head,headValid,stamp);
-        if(steamPause) g.wButtons|=XINPUT_GAMEPAD_START;
+        XINPUT_GAMEPAD g; Build(g,h,head,headValid,stamp,lowerFaceHeld);
+        if(steamPause && !freecam::BlocksGameplay()) g.wButtons|=XINPUT_GAMEPAD_START;
         g_last=g;
     } else if(NativeMenuPacketExpired(g_last)) {
         // A second poll in this XR sample belongs to a different native page.
@@ -2049,10 +2397,15 @@ static DWORD WINAPI Hook_GetState(DWORD idx, XINPUT_STATE* st) {
         && h[1].gripEvidence.Tracked() && h[1].aimEvidence.Tracked()
         && stamp.focused && stamp.synced && xr::InputCurrent(stamp,1)
         && std::isfinite(h[1].trigger) && h[1].trigger<=.1f;
+    const BYTE drivingPedal=emitted.bRightTrigger;
+    const bool useCruise=DrivingSidearm();
+    g_driverGun.ObserveRelease(trackedRelease);
     emitted.bRightTrigger=arms::FilterManualPumpTrigger(emitted.bRightTrigger,trackedRelease);
     emitted.bRightTrigger=arms::FilterManualPistolTrigger(emitted.bRightTrigger);
     emitted.bRightTrigger=arms::FilterManualShotgunTrigger(emitted.bRightTrigger);
     emitted.bRightTrigger=arms::FilterSpecialReloadTrigger(emitted.bRightTrigger);
+    if(useCruise) emitted.bRightTrigger=drivingPedal;
+    else if(g_driverGun.WaitingForRelease() && !g_menuMap) emitted.bRightTrigger=0;
     if(g_c.weaponTesting) {
         // Log only the start or a change in an attempted shot. These samples
         // distinguish tracking/mapping loss from the manual chamber filters.
@@ -2066,9 +2419,19 @@ static DWORD WINAPI Hook_GetState(DWORD idx, XINPUT_STATE* st) {
                 int(h[1].aimValid),WeaponHoldIntent(),int(WeaponTestMenuActive()));
         previous=attempt;
     }
+    if(freecam::BlocksGameplay()){emitted={};g_motionAxes=0;}
+    const bool nativeUse=(emitted.wButtons&XINPUT_GAMEPAD_Y)!=0;
+    const bool lastUse=g_haveEmitted && (g_lastEmitted.wButtons&XINPUT_GAMEPAD_Y)!=0;
+    static unsigned useEdgeReports=0;
+    if(nativeUse!=lastUse && useEdgeReports<80 && !g_menuMap && !g_loadingMap) {
+        ++useEdgeReports;
+        LOG("interaction: XInput Y %s, map=%08x seat=%d mounted=%d",
+            nativeUse?"down":"up",g_actionMapId,int(g_vehMode),int(g_mounted));
+    }
     if(!g_haveEmitted || memcmp(&emitted,&g_lastEmitted,sizeof emitted)!=0 || g_motionAxes!=g_lastMotionAxes) ++g_packet;
     g_lastEmitted=emitted;g_haveEmitted=true;g_lastMotionAxes=g_motionAxes;
     st->dwPacketNumber = g_packet; st->Gamepad = emitted;
+    PublishSprintStickTurn(stamp,emitted.sThumbRX && h[1].active && SprintStickContext());
     g_nativePad={st,*st,stamp,g_motionAxes};
     return ERROR_SUCCESS;
 }
@@ -2174,13 +2537,22 @@ void Install(HMODULE dunia, const Config& c,PatchFn patch) {
     LOG("safe house: native crouch available=%d",BindBriefingCrouch());
     g_notebookSprintReady.store(InstallMotionSprintGate(dunia,patch));
     InstallMotionSteeringResponse(patch);
-    g_notebookSteeringReady.store(g_steeringResponseEnabled);
     bool a = PatchIat(dunia, "XINPUT1_3.dll", 2, (void*)&Hook_GetState, (void**)&o_GetState);
     bool b = PatchIat(dunia, "XINPUT1_3.dll", 3, (void*)&Hook_SetState, (void**)&o_SetState);
     g_notebookInputReady.store(a);g_notebookRumbleReady.store(b);
     LOG("controls: XInputGetState hook %d, XInputSetState hook %d", a, b);
 }
 bool Active() { return g_active != 0; }
+void MountedShotHaptics() {
+    const float scale=g_liveRumble.load();
+    if(!g_mounted || !Active() || scale<=0) return;
+    xr::HandState hand[2];XrPosef head;bool headValid;
+    if(!xr::InputSnapshot(hand,head,headValid)) return;
+    const auto cue=fc2vr::turret::ShotHaptics(scale,hand[0].gripValid && hand[0].squeeze>=.4f,hand[1].active);
+    if(cue.right>0) xr::Haptic(1,cue.right,.052f);
+    if(cue.left>0) xr::Haptic(0,cue.left,.045f);
+}
+
 bool MacheteEquipped() { const auto weapon=arms::EquippedWeapon(); return weapon.MeleeFor(weapon.owner); }
 bool MacheteSelected() {   // v234 test 70: the held weapon decides when it is known; the slot guess only before that
     const int m = arms::HeldMelee();

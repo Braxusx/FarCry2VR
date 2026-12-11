@@ -27,6 +27,11 @@ struct Approach {
     float reach=0,halfWidth=0;
     bool valid=false;
     static Approach At(const Rig& rig,Point feet,Point headDirection) {
+        if(rig.profile->ExposedEngine()) {
+            // Standing on the moving deck needs neither bumper assistance nor a body nudge.
+            const bool withinReach=rig.valid && Near(feet,rig.socket,2.35f);
+            return {rig.socket,rig.forward,rig.right,0,0,withinReach};
+        }
         const Point bumper=rig.hinge+rig.forward*rig.profile->bumperFromHinge;
         const float flat=std::hypot(rig.forward.x,rig.forward.y);
         if(!rig.valid || flat<.95f) return {};
@@ -34,14 +39,14 @@ struct Approach {
         const Point right{outward.y,-outward.x,0};
         const float gap=Dot(feet-bumper,outward),side=std::fabs(Dot(feet-bumper,right));
         const float width=rig.profile->halfWidth+.09f;
-        const float height=rig.profile->grilleSocket?2.41f:rig.profile->socket.z+.43f;
+        const float height=rig.profile->maxBumperHeight;
         if(!(gap>-.08f && gap<.86f && side<width && feet.z<bumper.z+.10f && bumper.z-feet.z<height)) return {};
         const float weight=std::clamp((.86f-gap)/.50f,0.f,1.f)*std::clamp((width-side)/.24f,0.f,1.f);
         const float facing=std::clamp((-Dot(headDirection,outward)-.12f)/.42f,0.f,1.f);
         return {bumper,outward,right,.30f*weight*weight*(3.f-2.f*weight)*facing,width,true};
     }
     float LimitStep(Point feet,Point direction,float step) const {
-        if(!valid) return step;
+        if(!valid || halfWidth<=0) return step;
         const float inward=-Dot(direction,outward);
         const float edge=std::fabs(Dot(feet+direction*step-bumper,right));
         if(inward<=0.f || edge>=halfWidth) return step;
@@ -82,8 +87,9 @@ class Repair {
 public:
     static constexpr float HoodOpen=1.03f;
     static constexpr float HoodTravel=.34f;
-    bool Active() const { return hoodHand_>=0 || angle_>0 || targetAngle_>0; }
+    bool Active() const { return toolOut_ || hoodHand_>=0 || angle_>0 || targetAngle_>0; }
     float HoodAngle() const { return angle_; }
+    void TakeExposedTool() { toolOut_=true;canSeat_=false; }
     bool ToolOut() const { return toolOut_; }
     bool Seated() const { return seated_; }
     bool HoldingSocket() const { return seated_ && holdingSocket_; }
@@ -101,6 +107,7 @@ public:
             hand.down,Cross(hand.forward,hand.down),hand.forward};
     }
     static bool AtHood(const Rig& rig, Point hand, float angle) {
+        if(rig.profile->ExposedEngine()) return false;
         const Point relative=hand-Edge(rig,angle);
         const float fore=Dot(relative,rig.forward);
         const float frontOverhang=std::max(0.f,rig.profile->bumperFromHinge-rig.profile->hoodLength-.03f);
@@ -119,7 +126,7 @@ public:
             if (targetAngle_<HoodOpen-.015f && !(toolOut_ && targetAngle_<=.015f)) targetAngle_=angle_;
             out.released=true;
         }
-        if (hoodHand_<0 && !seated_) {
+        if (!rig.profile->ExposedEngine() && hoodHand_<0 && !seated_) {
             for (int h=0;h<2;++h) {
                 if (!hands[h].valid || !hands[h].grabIntent || !AtHood(rig,hands[h].position,angle_)) continue;
                 // The prop holds the hood open through repair. Close with
@@ -145,7 +152,7 @@ public:
             toolOut_=out.opened=true;
             hoodHand_=-1;
         }
-        if (toolOut_ && targetAngle_<=.015f && angle_<=.025f) {
+        if (!rig.profile->ExposedEngine() && toolOut_ && targetAngle_<=.015f && angle_<=.025f) {
             out.closed=true;
             *this={};
             return out;
@@ -172,7 +179,9 @@ public:
                 && Near(hand.position,target.handle,.18f) && Near(tool_.tip,rig.socket,.145f)
                 && Dot(tool_.x,normal)<-.60f && Dot(tool_.z,target.z)>.55f) {
                 canSeat_=false;
-                seated_=out.seated=holdingSocket_=true;
+                seated_=out.seated=true;
+                awaitRelease_=true;
+                holdingSocket_=false;
                 seatTrack_=tracked;
                 leverAngle_=requested;
                 tool_=target;
@@ -181,10 +190,12 @@ public:
         }
         tool_=SocketPose(rig,leverAngle_);
         if (!hand.downGrip) {
+            awaitRelease_=false;
             holdingSocket_=armed_=false;
             withdrawSeconds_=0;
             return out;
         }
+        if (awaitRelease_) return out;
         if (!holdingSocket_ && Near(hand.position,tool_.handle,.17f)) {
             holdingSocket_=true;
             seatTrack_=tracked;
@@ -208,11 +219,11 @@ public:
         }
         leverAngle_+=(requested-leverAngle_)*follow;
         tool_=SocketPose(rig,leverAngle_);
-        if (requested>=1.13f && !armed_) {
+        if (requested>=RatchetReturnAngle && !armed_) {
             armed_=true;
             out.ratchetReturn=true;
         }
-        if (armed_ && requested<=.17f) {
+        if (armed_ && requested<=RatchetDriveAngle) {
             armed_=false;
             out.stroke=true;
         }
@@ -220,6 +231,9 @@ public:
     }
 
 private:
+    static constexpr float RadiansPerDegree=.01745329252f;
+    static constexpr float RatchetReturnAngle=35.f*RadiansPerDegree;
+    static constexpr float RatchetDriveAngle=17.f*RadiansPerDegree;
     static constexpr float TipX=.155f, GripZ=.30f;
     static Point Edge(const Rig& rig,float angle) {
         const float fore=rig.profile->hoodLength;
@@ -240,7 +254,7 @@ private:
     int hoodHand_=-1;
     float angle_=0,targetAngle_=0,angleAtGrab_=0,heightAtGrab_=0,leverAngle_=0;
     float seatTrack_=0,withdrawSeconds_=0;
-    bool toolOut_=false,seated_=false,holdingSocket_=false,armed_=false,finished_=false,canSeat_=true;
+    bool toolOut_=false,seated_=false,holdingSocket_=false,armed_=false,finished_=false,canSeat_=true,awaitRelease_=false;
     ToolPose tool_{};
 };
 }

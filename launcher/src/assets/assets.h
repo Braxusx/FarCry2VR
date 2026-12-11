@@ -16,7 +16,7 @@ struct AssetFile {
     const char* generated;
     const char* legacy;
 };
-extern const AssetFile Outputs[18];
+extern const AssetFile Outputs[21];
 std::string Sha256(const void* data, size_t size);
 inline std::string Sha256(const Bytes& bytes) { return Sha256(bytes.data(), bytes.size()); }
 bool Matches(const std::filesystem::path& path, const AssetFile& file, bool includeLegacy = true);

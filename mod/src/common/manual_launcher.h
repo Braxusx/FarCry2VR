@@ -132,19 +132,20 @@ inline constexpr Matrix RpgRoundGrip={
     -.34840f,-.90760f,-.23425f,0,.09563f,.21419f,-.97210f,0,
     .93246f,-.36108f,.01218f,0,.07363f,.01032f,.13994f,1};
 
-template<class Frame> inline Matrix BackRoundPose(const Frame& f) {
+template<class Frame> inline Matrix BackRoundPose(const Frame& f,bool leftHanded=false) {
     const auto yaw=f.bodyHeadingValid?f.transferredBodyYaw:std::atan2(-f.headF[0],-f.headF[2]);
     const Vec3 forward{-std::sin(yaw),0,-std::cos(yaw)},right{std::cos(yaw),0,-std::sin(yaw)};
+    const float shoulderSide=leftHanded?.19f:-.19f;
     const auto center=Add(Add({f.headO[0],f.headO[1],f.headO[2]},Scale(forward,-.13f*f.worldScale)),
-        {-right.x*.19f*f.worldScale,-.17f*f.worldScale,-right.z*.19f*f.worldScale});
+        {right.x*shoulderSide*f.worldScale,-.17f*f.worldScale,right.z*shoulderSide*f.worldScale});
     const auto r=f.game.Direction(right),u=f.game.Direction({0,1,0}),b=f.game.Direction(Scale(forward,-1));
     const auto p=f.game.Position(center);
     return {r.x,r.y,r.z,0,u.x,u.y,u.z,0,b.x,b.y,b.z,0,p.x,p.y,p.z,1};
 }
-inline bool BehindNeck(Vec3 hand,const Matrix& back,float scale,bool mortar=false) {
+inline bool BehindNeck(Vec3 hand,const Matrix& back,float scale,bool mortar=false,bool leftHanded=false) {
     if(!std::isfinite(scale)||scale<=0)return false;
     const auto d=Subtract(hand,{back[12],back[13],back[14]});
-    const float side=DotProduct(d,{back[0],back[1],back[2]})/scale;
+    const float side=(leftHanded?-1.f:1.f)*DotProduct(d,{back[0],back[1],back[2]})/scale;
     const float up=DotProduct(d,{back[4],back[5],back[6]})/scale;
     const float rear=DotProduct(d,{back[8],back[9],back[10]})/scale;
     if(mortar) {

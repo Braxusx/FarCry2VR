@@ -35,6 +35,8 @@ struct SupportHold {
     Vec3 pivot{},foregrip{};
     float chargingBlend=1;
     bool chargingTrigger=false;
+    Vec3 trackedForegrip{};
+    bool trackedForegripValid=false;
 };
 // Permit the side of the fore-end as well as the underside, with a small
 // allowance above the wrist centre for the thickness of the grasp.
@@ -62,6 +64,37 @@ inline Vec3 ScopedWeaponForegrip(std::uint32_t key,fc2vr::launchers::Rig launche
     if(key==M16Key)return {.27871f,.06256f,.04091f};
     if(launcher==fc2vr::launchers::Rig::Gustaf)return {.1939f,.1367f,-.0475f};
     return {};
+}
+// The complete native standing-aim wrist basis. Foregrip steering already
+// uses these clips' positions; the visible support wrist must use the same
+// hold instead of the camera-attached ADS animation (up to 27 cm behind it).
+inline const Matrix* ScopedWeaponWrist(std::uint32_t key,fc2vr::launchers::Rig launcher=fc2vr::launchers::Rig::None) {
+    // 1stge_uppb_aimcycle_+000fw_prm16_i1.mab frame 0; SHA256 1334d60bbe5d0d79bc2b4257da723411848e3727573b909dfe45a5293b71f526
+    static constexpr Matrix prm16={0.8064324954f,-0.5911195235f,-0.01563135868f,0.0f,-0.2674553974f,-0.3881959929f,0.881913534f,0.0f,-0.5273843388f,-0.7070230407f,-0.4711519703f,0.0f,0.2787080801f,0.06256448559f,0.04091483823f,1.0f};
+    // 1stge_uppb_aimcycle_+000fw_spdra_i1.mab frame 0; SHA256 f1407dd8a377398ea607cd211bb0e4c0c6c03c8d86a8998e2335c401f7a32c47
+    static constexpr Matrix spdra={0.7183841966f,-0.6953308454f,0.02095617968f,0.0f,-0.3568167143f,-0.342452213f,0.8691422865f,0.0f,-0.5971649508f,-0.6318555984f,-0.4941179255f,0.0f,0.3426577133f,0.02399673154f,0.03155766058f,1.0f};
+    // 1stge_uppb_aimcycle_+000fw_spas5_i1.mab frame 0; SHA256 fb9ab888670e9d4fb6e8a39e01ed2f83f47aedfc648b21e3119334faea8e9323
+    static constexpr Matrix spas5={0.7275233638f,-0.6759836944f,-0.1172851229f,0.0f,-0.1620920835f,-0.3354619966f,0.9280039899f,0.0f,-0.666660267f,-0.6561335944f,-0.3536280456f,0.0f,0.4527720841f,0.04630846349f,0.1050274821f,1.0f};
+    // 1stge_uppb_aimingcycle_+000fw_spm19_i1.mab frame 0; SHA256 8b0d42ee5ef6b7fbb71043ff2b7171aecc7b91e503f678b29004b74bb3d6d52c
+    static constexpr Matrix spm19={0.8090815229f,-0.5379405307f,0.2366581391f,0.0f,-0.5605577419f,-0.5854275493f,0.5857043644f,0.0f,-0.1765279222f,-0.6065431312f,-0.7752053423f,0.0f,0.3625785245f,0.03350704214f,0.1046733487f,1.0f};
+    // 1stge_uppb_aimcycle_+000fw_spgus_i1.mab frame 0; SHA256 65163f32c3462137e6a821534eb3f1dec5ebd20a7fffc784a928cfcc89d5b94e
+    static constexpr Matrix spgus={0.9912855302f,-0.1289868721f,0.02674667176f,0.0f,-0.1309246322f,-0.9871256842f,0.09187831238f,0.0f,0.01455123053f,-0.09457943977f,-0.995410966f,0.0f,0.1938855081f,0.1366528073f,-0.04748592099f,1.0f};
+    if(key==M16Key)return &prm16;
+    if(key==DragunovKey)return &spdra;
+    if(key==AS50Key)return &spas5;
+    if(key==M1903Key)return &spm19;
+    if(launcher==fc2vr::launchers::Rig::Gustaf)return &spgus;
+    return nullptr;
+}
+inline bool PoseScopedSupport(std::uint32_t key,fc2vr::launchers::Rig launcher,const Matrix& right,Matrix& out) {
+    const auto* authored=ScopedWeaponWrist(key,launcher);
+    if(!authored || !detail::Rigid(right))return false;
+    auto local=*authored;const auto grip=ScopedWeaponForegrip(key,launcher);
+    // Keep the existing rounded steering point exactly, so this display fix
+    // does not change two-hand aiming or saved weapon alignment.
+    local[12]=grip.x;local[13]=grip.y;local[14]=grip.z;
+    const auto posed=Multiply(local,right);if(!detail::Rigid(posed))return false;
+    out=posed;return true;
 }
 inline constexpr Vec3 DragunovBoltFromRight{.3311f,.0184f,.0999f};
 inline constexpr Vec3 DragunovForegripFromBolt{-.0109f,.0088f,-.0682f};
@@ -146,7 +179,8 @@ inline bool SupportedControllers(const Matrix& right,const Matrix& left,const Su
         l[12]=point.x;l[13]=point.y;l[14]=point.z;
     } else if(hold.mode==SupportMode::Rifle || hold.mode==SupportMode::Pump) {
         const auto pivot=PosePoint(right,hold.pivot);
-        auto from=Subtract(PosePoint(right,hold.foregrip),pivot);
+        const auto neutral=hold.trackedForegripValid?hold.trackedForegrip:hold.foregrip;
+        auto from=Subtract(PosePoint(right,neutral),pivot);
         auto to=Subtract({left[12],left[13],left[14]},pivot);
         const float a=DotProduct(from,from),b=DotProduct(to,to);
         if(!std::isfinite(a)||!std::isfinite(b)||a<.0004f||b<.0004f||a>4||b>4) return false;

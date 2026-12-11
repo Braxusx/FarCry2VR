@@ -109,9 +109,18 @@ static bool Mode() {
     return controls::NormalControls()&&!controls::LoadingControls()&&!controls::MapOpen()
         &&!controls::PhoneOut()&&!controls::VehicleMode()&&!controls::PassiveRide();
 }
+// Vehicle graphs also run during a draw/holster blend. Keep automatic clip
+// writes gated by the native local seat and weapon, independently of XR freshness.
+static bool DriverMode() {
+    return g_c.manualPistolReload && DriverSidearmAnimating(controls::DriverSidearmSeat());
+}
+static bool CurrentOwner(Owner& o) {
+    if(Mode()) return Inspect(o);
+    return DriverMode() && Inspect(o) && !o.rifle.key && DriverHasSecondary(o.pawn,reinterpret_cast<uintptr_t>(o.weapon));
+}
 static bool OwnsReload(void* self) {
     Owner o;
-    return ShotgunOwnsReload(self)||LauncherOwnsReload(self)||(Mode()&&Inspect(o)&&self==o.controller);
+    return ShotgunOwnsReload(self)||LauncherOwnsReload(self)||(CurrentOwner(o)&&self==o.controller);
 }
 static bool __fastcall HookCanReload(void* self,void* edx) {
     if(OwnsReload(self))return false;
@@ -217,7 +226,7 @@ static bool MagazineWellReach(const M4& gun,const M4& well,const M4& held,float 
 }
 static bool TrackedHands(const Frame& f) {
     return f.handValid && f.handAuthority && !f.handSynth && f.leftValid && f.leftAuthority
-        && !f.leftSynth && !f.twoHand && xr::InputCurrent(f.source,0) && xr::InputCurrent(f.source,1) && Mode();
+        && !f.leftSynth && !f.twoHand && xr::InputCurrent(f.source,0) && xr::InputCurrent(f.source,1) && (Mode() || (DriverMode() && controls::DrivingSidearm()));
 }
 static bool CurrentVisual(const Visual& v,const Frame& f) {
     const auto now=GetTickCount64();
@@ -285,7 +294,7 @@ static bool ClaimsChargingReach(const Frame& f,bool forTrigger=false) {
 static void Tick(const Frame& f) {
     using namespace fc2vr::presentation;
     Restore();Owner o;
-    const bool owned=Mode()&&Inspect(o);
+    const bool owned=CurrentOwner(o);
     if(!owned) {
         AcquireSRWLockExclusive(&lock);for(auto& e:entries)e.state.CancelGesture();visual={};current=-1;
         if(controls::LoadingControls())for(auto& e:entries)e={};ReleaseSRWLockExclusive(&lock);
@@ -301,11 +310,14 @@ static void Tick(const Frame& f) {
     float delta[3];for(int i=0;i<3;++i)delta[i]=(f.lgripO[i]-f.gripO[i])/f.worldScale;
     const float back=Dot3(delta,f.aimB);
     fc2vr::pistol::Input input;input.allowed=f.weapon==o.weapon&&jam==0&&!controls::PhysicalThrowClaimed(0)&&!g_climbWas;
+    const bool inCar=controls::VehicleMode()==1;
+    const bool onWheel=inCar && (controls::WheelHands()&1u);
+    if(inCar && !controls::DrivingSidearm()) input.allowed=false;
     input.tracked=tracked;input.reload=InterlockedExchange(&ejectRequest,0)!=0&&ejectOwner==o.weapon;ejectOwner=nullptr;input.grip=f.lSqueeze>.55f;
     // Reach the native parts, including the user's saved pistol hold offset.
     M4 weaponWorld;
     memcpy(weaponWorld.m,o.gfx+0x170,64);
-    input.chest=pouchValid&&chest&&!f.twoHand&&f.lTrigger<.15f;
+    input.chest=!onWheel&&pouchValid&&chest&&!f.twoHand&&f.lTrigger<.15f;
     input.relativeBack=back;
     const bool boltAction=o.key==M1903Key;
     if(boltAction) {
@@ -365,8 +377,8 @@ static void Tick(const Frame& f) {
     M4 rootModel;memcpy(rootModel.m,o.bones[0].model,64);
     const auto gun=Mul(rootModel,weaponWorld);
     input.chargeWithTrigger=g_c.chargingWithTrigger!=0;
-    input.chargeTrigger=input.chargeWithTrigger && f.lTrigger>.35f && controls::ChargingTriggerClaimed(o.weapon);
-    input.slide=!f.twoHand && (input.chargeWithTrigger?input.chargeTrigger
+    input.chargeTrigger=!onWheel && input.chargeWithTrigger && f.lTrigger>.35f && controls::ChargingTriggerClaimed(o.weapon);
+    input.slide=!onWheel && !f.twoHand && (input.chargeWithTrigger?input.chargeTrigger
         :NearReceiver(f,o,chargingWorld(entry.state.SlideRest(pistol)),gun));
     if(entry.state.racking && entry.state.chargeWithTrigger && f.lTrigger>.35f && !input.chargeTrigger)
         entry.state.CancelCharge();
@@ -437,10 +449,10 @@ static void Tick(const Frame& f) {
             } else {
                 const auto pose=fc2vr::body_gear::Upright(pouch.world);
                 memcpy(target.m,pose.data(),64);
-                if(o.rifle.seatByMagazine) {
-                    visual.settledPouch=true;
-                    visual.pouch=pouch;
-                }
+                // Every settled box magazine follows the same rendered
+                // Spine2 attachment, regardless of its insertion mechanic.
+                visual.settledPouch=true;
+                visual.pouch=pouch;
             }
         }
         visual.magazineGrip=shownGrip;
@@ -453,7 +465,7 @@ static void Tick(const Frame& f) {
     if(result.eject||result.pickup||inserted||result.racked){xr::Haptic(result.eject?1:0,.55f,.045f);LOG("pistol-154: eject=%d pickup=%d insert=%d rack=%d clip=%d reserve=%d chamber=%d",result.eject,result.pickup,inserted,result.racked,after,available,state.chamber);}
 }
 static bool BeforeFire(void* strategy,void* pawn) {
-    Owner o;if(pawn!=g_pawn||!Mode()||!Inspect(o)||!Readable(strategy,0x54)||*(uint8_t**)((uint8_t*)strategy+0x40)!=o.weapon)return true;
+    Owner o;if(pawn!=g_pawn||!CurrentOwner(o)||!Readable(strategy,0x54)||*(uint8_t**)((uint8_t*)strategy+0x40)!=o.weapon)return true;
     AcquireSRWLockShared(&lock);const bool allow=current<0||!Same(entries[current].owner,o)||entries[current].state.CanFire(*(int*)(o.controller+0x20));ReleaseSRWLockShared(&lock);return allow;
 }
 static void BeginBoltCasing(void* strategy,void* pawn,int before) {
@@ -542,12 +554,12 @@ bool ManualPistolLeftBusy(){return manual_pistol::busy!=0;}
 bool ManualPistolGrasp(){return manual_pistol::grasp!=0;}
 bool ManualPistolReloadInput(){
     manual_pistol::Owner owner;
-    return manual_pistol::active&&manual_pistol::Mode()&&manual_pistol::Inspect(owner)&&!WeaponJammed();
+    return (manual_pistol::active || manual_pistol::DriverMode()) && manual_pistol::CurrentOwner(owner) && !WeaponJammed();
 }
 uint8_t FilterManualPistolTrigger(uint8_t trigger){
     if(!trigger||!manual_pistol::active||!manual_pistol::blocked)return trigger;
     manual_pistol::Owner owner;
-    if(!manual_pistol::Mode()||!manual_pistol::Inspect(owner))return trigger;
+    if(!manual_pistol::CurrentOwner(owner))return trigger;
     AcquireSRWLockShared(&manual_pistol::lock);
     const int index=manual_pistol::current;
     const bool blocked=index>=0&&manual_pistol::Same(manual_pistol::entries[index].owner,owner)

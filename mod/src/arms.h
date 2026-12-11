@@ -1,6 +1,8 @@
 // arms.h - weapon/arms follow the right controller; player shots follow its aim ray (see arms.cpp).
 #pragma once
-#include "common/weapon_alignment.h"
+#include "common/handedness.h"
+#include "common/stowed_graphics.h"
+#include "common/freecam_readiness.h"
 #include <windows.h>
 #include <cstdint>
 #include <cstddef>
@@ -68,13 +70,11 @@ struct Config {
     int ik = 1;                   // ArmIK: shoulders from the head, elbows solved
     int freeLeftHand = 1;         // FreeLeftHand: left hand follows the left controller when not holding the weapon
     float shoulderSide = 0.17f, shoulderDown = 0.22f, shoulderBack = 0.06f;   // ShoulderSide/Down/Back (m from the eyes)
-    fc2vr::LiveValue<int> noIdleBreak = 1;          // NoIdleAnimation: never play the idle weapon-inspect animation
     float leftHandRoll = 45.0f;   // LeftHandRoll: free left hand turned clockwise about the controller axis (deg)
     float leftHandYaw = 30.0f;    // LeftHandYaw: free left hand turned inward about the controller's up axis (deg)
     float leftForearmTwist = 1.0f;   // LeftForearmTwist: share of LeftHandRoll carried by the forearm
     float upperArmTwist = 0.5f;   // UpperArmTwist: share of the forearm's turn the upper arm follows
     int   weaponFollow = 1;   // WeaponFollow (v234 test 75): a held weapon's barrel points where the controller points, sights up; the hand is placed from the weapon (no learned per-weapon grips)
-    fc2vr::LiveValue<int> steadyHands = 0;    // SteadyHands: animations (sprint sway, gun pulled in near walls) don't turn the hands
     int   armsIndependent = 1;   // ArmsIndependent: upper arms keep the body orientation; the free left forearm follows the left controller
     float mapAngle = 0.0f, mapYaw = 0.0f, mapRoll = 0.0f;   // MapPitch/MapYaw/MapRoll: hands holding the map and GPS (deg)
     float macheteRoll = 0.0f;     // MacheteRoll: machete hand turned about the controller's pointing axis (deg, + = clockwise seen from behind)
@@ -111,7 +111,6 @@ struct Config {
     float macheteSoundSpeed = 6.0f; // MacheteSoundSpeed: blade-tip m/s that counts as a swing for the sound
     uint32_t macheteSnd[2] = { 0x004B2686, 0x004B2689 };   // MacheteSoundIds: the sounds the game plays on its own machete attack
     float bladeLen = 0.55f;      // MacheteBladeLength: m from the hand
-    fc2vr::LiveValue<int> freezeReload = 1;     // FreezeReload: the arms and weapon keep their pose during reload animations (sound still plays)
     fc2vr::LiveValue<int> contactPush = 1;      // ContactPush: a moving hand / held weapon shoves loose objects and bodies it touches
     float pushMinSpeed = 0.3f;   // PushMinSpeed: m/s the hand must move
     float pushRadius = 0.06f;    // PushRadius: contact distance (m) from the object's box / a body part
@@ -137,7 +136,6 @@ struct Config {
     float climbTurnSpeed = 120.0f; // ClimbTurnSpeed: right-stick turning on the wall, if the game doesn't turn the body itself (deg/s)
     int   climbHolster = 1;       // ClimbHolster: put the weapon away while climbing, back in hand on the roof
     int   gripInteract = 1;       // GripInteract: 1 = an empty grip press also interacts (E); 0 = X interacts
-    float climbGrace = 1.5f;      // Seconds available to reach another surface after releasing both hands
     float mantleBelowHead = 0.55f; // MantleBelowHead: a hold this far below your eyes pulls you over the edge (m)
     float throwScale = 1.3f;      // ThrowScale: hand speed at release x this = throw speed
     float throwMaxSpeed = 25.0f;  // ThrowMaxSpeed (m/s)
@@ -154,6 +152,7 @@ struct Config {
 // Per-frame data from the render thread. "ref" = the recentred tracking frame (x right, y up, -z forward),
 // scaled to game units; game is the exact effective frame also used by the eyes.
 struct Frame {
+    bool leftHanded=false;
     bool otherControllerPalms=true;
     bool fittingHands=false;
     bool questAlignmentEnabled=true;
@@ -166,7 +165,11 @@ struct Frame {
     bool pumpTracked[2]{}; // raw tracked evidence, never held/synthesized poses
     float worldScale=1.f;
     bool questTouch[2]{};     // same input publication as the visual poses; never queried from the animation job
-    bool runtimePalm[2]{};    // gripO/lgripO are calibrated contact points when selected
+    bool runtimePalm[2]{};
+    bool fittedPalm[2]{}; // saved fit or supported default handgrip
+    bool CalibratedContact() const {
+        return (runtimePalm[0] || fittedPalm[0]) && (runtimePalm[1] || fittedPalm[1]);
+    }
     fc2vr::authority::Stamp source{};
     void* weapon = nullptr;   // instance identity, not a model/cache generation lease
     uintptr_t boatDriver = 0;  // verified local boat driver identity
@@ -177,6 +180,7 @@ struct Frame {
     uint64_t frameSequence = 0;   // diagnostic application-frame stamp, not a freshness lease
     uint64_t bonePubSequence = 0; // identity of the camera's captured body anchor
     bool bonePubSeat = false;    // full seat transport only for vehicle anchors
+    bool driverSeatEye = false;
     float transferredBodyYaw=0; // render sample's native-yaw compensation, also used by seat transport
     bool bodyHeadingValid=false; // torso/shoulders/feet share the native holster heading
     float presentationBodyYaw=0;
@@ -184,6 +188,9 @@ struct Frame {
     float TorsoYaw() const { return hasPresentationBodyYaw ? presentationBodyYaw : transferredBodyYaw; }
     fc2vr::tracking::NativeViewSample nativeView{};
     bool comfortActive=false;
+    bool preserveShotHeading=false; // body yaw already supplied the current tracking-to-world direction
+    bool gameplayCameraTransport=false;
+    fc2vr::tracking::Vec3 gameplayCameraAnchor{};
     fc2vr::tracking::Vec3 roomApplied{}; // body-follow already removed from this reference
     uint64_t roomEpoch = 0;
     std::array<float,16> bonePubTransform{};
@@ -194,6 +201,9 @@ struct Frame {
     float aimO[3], aimR[3], aimU[3], aimB[3];   // right controller aim pose (ref)
     float gripO[3];               // right controller grip position (ref)
     bool leftValid = false, twoHand = false, headValid = false;
+    // The left controller position in the right controller's basis on grip acquisition.
+    fc2vr::tracking::Vec3 supportSpan{};
+    bool supportSpanValid=false;
     bool scopeReleased = false;  // presentation clearance after a scoped foregrip release
     bool handSynth = false;       // v234: the right hand's pose is held on the weapon (two-handed grip, right or both controllers untracked)
     bool leftSynth = false;       // v234: the left hand's pose is held on the weapon (two-handed grip, left controller untracked)
@@ -223,7 +233,7 @@ void Install(uintptr_t base, const Config& c, PatchFn patch);
 void SetWeaponKey(uint32_t k);     // current weapon type id (HUD reticle element name), 0 = unknown
 void SetIniPath(const char* p);    // fc2vr.ini: saved weapon holds [Holds]
 void SubmitFrame(const Frame& f);
-bool ReadBodyGearSpace(const fc2vr::authority::Stamp&,fc2vr::body_gear::Space&);
+bool ReadBodyGearSpace(const fc2vr::authority::Stamp&,fc2vr::body_gear::Space&,uintptr_t driverSeat=0);
 bool ManualPumpAvailable();
 bool SpasPumpAvailable();
 bool ManualPistolReloadActive();
@@ -241,8 +251,11 @@ fc2vr::tutorial::Lesson ReloadTutorial();
 bool ClimbingActive();
 uint8_t FilterSpecialReloadTrigger(uint8_t);
 void RequestSpecialNativeReload();
-struct ReloadRoundVisual {float matrix[16]{};int kind=0;};
+struct ReloadRoundVisual {float matrix[16]{};int kind=0;bool seatedBolt=false;};
+bool CrossbowBoltForEye(float world[16]);
 unsigned ReadSpecialReloadProps(ReloadRoundVisual*,unsigned capacity);
+bool CrossbowPresentationEnabled();
+bool CrossbowReloadInputReady(void* weapon);
 bool MortarPhysicalMode();
 bool MortarDropPress(const fc2vr::authority::Stamp& source);
 bool ContinueMortarSupportGrip(const fc2vr::authority::Stamp& previous,std::uint64_t press,std::uint64_t now);
@@ -263,6 +276,12 @@ void QueueManualPump(bool enabled);
 void SetManualSpasPump(bool enabled);
 void ManualPumpLoading(bool active);
 uint8_t FilterManualPumpTrigger(uint8_t trigger,bool trackedRelease);
+struct RecoilDrawTrace {
+    uint64_t frame=0;
+    float pitch=0;
+    unsigned lanes=0; // bit 0 is the wrist skin, bit 1 the rigid weapon
+};
+RecoilDrawTrace LastRecoilDraw();
 // Freeze one tracking input for both eyes; only native presentation providers
 // are corrected during eye drawing. Native poses and physics stay intact.
 void PreparePresentation(bool enabled);
@@ -341,11 +360,40 @@ int GetThrowArc(float (*pts)[3], int maxPts, bool& land, float normal[3], bool& 
 bool Foregrip(void* weapon,float out[3],bool& oneHanded,const Frame* approach=nullptr);
 float LastHandSpan();
 struct RayContext { fc2vr::authority::Stamp source{}; void* weapon = nullptr; };
+struct PhysicalScopeLens {
+    RayContext context{};
+    uint32_t key=0;
+    float frameWorld[16]{};
+    fc2vr::tracking::Vec3 center{},right{},up{},forward{};
+    float radius=0;
+    bool late=false;
+};
+bool PhysicalScopesReady();
+bool PhysicalScopeOwnsZoom(const void* weapon);
+void SetSniperGunstockEnabled(bool);
+bool AdsPresentationReady();
+bool AdjustScopeReference(float origin[3],float direction[3],const RayContext&);
+bool StabilizeAdsWeapon();
+uint32_t PhysicalScopeWeaponKey(const void* weapon);
+void EnablePhysicalScopes(bool enabled);
+bool GetPhysicalScopeLens(PhysicalScopeLens&,bool presentation=false);
+// Call once after obtaining the current unfiltered late lens, then read it
+// again. Only controller orientation changes; native animation stays intact.
+void ClearPhysicalScopeStabilization(bool resetHistory=true);
+bool BeginPhysicalScopeCapture();
+void EndPhysicalScopeCapture();
+// Changes only the scoped direction. The native tracked shot origin remains
+// g_shotO, so a scope image never moves a bullet through nearby cover.
+void SetPhysicalScopeRay(const float direction[3],const RayContext&,
+                           fc2vr::tracking::Vec3 gameplayOrigin);
 void SetScopeRay(const float o[3], const float d[3], const RayContext& context,
                  fc2vr::tracking::Vec3 displayedOrigin,fc2vr::tracking::Vec3 displayedDirection);
 void ClearScopeRay();
+void ClearPhysicalScopeRay();
 bool ScopedWeaponPose(const void* weapon);
 bool ScopedAttachmentReady(const void* weapon);
+bool SightAttachmentReady(const void* weapon);
+bool WeaponShotPresentationReady();
 void SetUseCallback(void (*cb)());
 void QueueNotebookGripInteract(bool on); // game owner applies; an existing held grip must release before use
 bool NotebookWeaponGripAvailable();
@@ -364,12 +412,17 @@ bool WeaponVisibleForHud();
 bool IedHandAim();
 int IedMode(uintptr_t& owner); // charge 0, remote 1, or -1 when hidden or unavailable
 void* CurrentWeapon(); // the player's current weapon object (identity only)
+bool IsolatesOnFootShotView();
 fc2vr::weapons::Identity EquippedWeapon(); // coherent native identity; no game memory reads on render/input threads
 bool PhysicalLocomotion(); // active climbing, or room-scale body movement enabled: not passive transport
 bool MotionSwimmingEnabled();
 bool Swimming(); // native deep-water state for the current local pawn
+using FreecamReadiness=fc2vr::freecam_entry::Status;
+uintptr_t FreecamPawnIdentity();
+FreecamReadiness ReadFreecamReadiness(uintptr_t pawn);
 bool SwimmingOrShoreTransition(); // keeps swim-to-shore motion out of passive ride detection
 bool TurretExitTransition();
+fc2vr::tracking::MountTransfer VisualMountTransfer();
 bool MotionGestureBusy(); // reload/climb activity excludes arm-swing sprint; observation only
 bool IsLocalPawn(const void* pawn); // exact native movement-owner guard
 struct RepairVisual {
@@ -380,15 +433,12 @@ struct RepairVisual {
 bool VehicleRepairRequested();
 bool VehicleRepairSupported();
 bool VehicleRepairOwnsHands();
+bool RequestSelectedRepair(uint64_t expected=0);
 fc2vr::tracking::Vec3 VehicleRepairReach();
 void SetVehicleRepairVisualReady(bool ready);
 bool ReadVehicleRepairVisual(RepairVisual& visual);
 void* LocalPawnIdentity(); // borrowed identity for a guarded current-vehicle lookup on the input thread
-bool ReadNotebookAlignment(fc2vr::alignment::Weapon& weapon);
-bool SaveNotebookAlignment(const fc2vr::alignment::Weapon& opened, const fc2vr::alignment::Sliders& values);
-void CancelAlignMode();
-void SetAlignMode(int mode);   // v234 test 84: the weapon alignment menu - 0 off, 1 the right stick turns the gun, 2 it moves the dot
-int AlignStatus(uint32_t* key, float adj[4]);   // adj: gun right/up, dot right/up (deg);   // 0 no gun, 1 measuring the eye, 2 the right stick turns the gun, 3 a gun held (box unticked)
+bool DriverSidearmAnimating(uintptr_t vehicle);
 int HeldMelee();        // v234 test 70: 1 the held weapon is the machete, 0 another weapon, -1 unknown
 // the weapon's sight line (ref frame: origin, unit direction); false if not updated recently
 bool SightRay(float o[3], float d[3], RayContext* context = nullptr, bool throughScope = false);
@@ -409,6 +459,7 @@ float AimDistance();
 bool ProjectileReloadActive();     // within the 3.5 s after a projectile weapon shot (its reload)
 bool WeaponJammed(); // verified current native JamCounter; read-only, clip/reserve independent
 void NotifyClip(int clip, int pouch);         // the HUD clip count changed (player's weapon)               // game units along the sight ray to what the weapon points at (0 = unknown)
-bool CameraRay(float o[3], float d[3]);   // the game camera's line in the reference frame (mounted guns aim along it)
+void SetMountedSightRay(fc2vr::tracking::Vec3 origin,fc2vr::tracking::Vec3 direction);
+bool MountedAimPoint(fc2vr::tracking::Vec3& point);
 void Stats(LONG& applied, LONG& shots);
 }

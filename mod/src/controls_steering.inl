@@ -1,11 +1,11 @@
 // Included inside namespace controls, after the guarded ownership resolver.
 // GOG evidence: work/vehicle-native-27 and work/vehicle-owner-27.
-static int __cdecl NativeSteeringResponse(void* component,void* havok,void* analog,float axis,float maximum) {
-    if(!g_steeringResponseEnabled || !g_c.steeringDirect) return false;
+static int __cdecl NativeSteeringResponse(void* component,void* havok,void* analog,float axis,float maximum,float* target) {
+    if(!g_steeringResponseEnabled) return false;
     AcquireSRWLockShared(&g_wheelHoldLock);
     const auto source=g_wheelHoldSource;const auto owner=g_wheelOwner;
     const uint8_t mask=g_wheelHoldMask;const bool owned=g_wheelMotionOwned;
-    const float emitted=g_wheelEmittedAxis;const auto previous=g_wheelPreviousAxis;
+    const float emitted=g_wheelEmittedAxis;const auto recent=g_wheelRecentAxes;
     ReleaseSRWLockShared(&g_wheelHoldLock);
     // Resolve only during local input polling; never discover/guess a vehicle
     // from this shared native physics callback. Other vehicles immediately fall through.
@@ -24,16 +24,15 @@ static int __cdecl NativeSteeringResponse(void* component,void* havok,void* anal
         && NativeOwnerReadable(*(uintptr_t*)owner.component,0x14)
         && *(uintptr_t*)(*(uintptr_t*)owner.component+0x10)==NGA(0x104B9C80)
         && NativeOwnerReadable(owner.analog,0x10);
-    const bool current=live && CurrentWheelMask(source,mask)!=0;
+    const bool current=live && CurrentWheelMask(source,mask,true)!=0;
     // Axis() emits SHORT/32767. Native XInput uses /32768 on the negative
     // half, then saturates at |axis|>=.96. The intervening event/vehicle path
-    // preserves sign and magnitude. Physics may consume the preceding poll's
-    // axis once after a new one was emitted. Either axis must be from this
-    // same live physical grip, never an unrelated native sample.
+    // preserves sign and magnitude. Use those pad values to identify the input
+    // source; the desired steering angle comes from the latest physical grip.
     const float expected=fc2vr::motion::NativePadSteering(emitted);
     const auto now=GetTickCount64();
     const bool valid=current && std::isfinite(emitted) && fabsf(emitted)<=1.f
-        && (fc2vr::motion::SteeringResponseInputValid(axis,expected,maximum) || previous.Matches(axis,maximum,now))
+        && (fc2vr::motion::SteeringResponseInputValid(axis,expected,maximum) || recent.Matches(axis,maximum,now))
         && std::isfinite(*(float*)(owner.analog+8)) && fabsf(*(float*)(owner.analog+8)-axis)<=.0001f;
     static ULONGLONG last=0;static unsigned reports=0;
     if(g_c.motionInputTrace && reports<60 && (!reports || now-last>=2000)) {
@@ -41,6 +40,7 @@ static int __cdecl NativeSteeringResponse(void* component,void* havok,void* anal
         LOG("motion-28 native wheel: direct=%d live=%d current=%d axis=%.4f expected=%.4f maximum=%.4frad",
             valid,live,current,axis,expected,maximum);
     }
+    if(valid) *target=emitted;
     return valid;
 }
 static void InstallMotionSteeringResponse(PatchFn patch) {

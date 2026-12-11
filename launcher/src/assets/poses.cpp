@@ -227,6 +227,13 @@ void RocketPoses(Sampler& sample, Files& files) {
     Add(files, "rocket_pose", hands);
 }
 } // namespace
+void MakeCrossbowGrip(Archive& archive, Files& files) {
+    Sampler sampler(archive);
+    const auto idle = sampler.At("dlc1_1stge_uppb_aimcycle_+000fw_spcrb_i1.mab", 0);
+    const auto block = Element(idle.clip, "dlc1_crossbow", "R Hand");
+    const auto mount = idle.Parts(sampler.Model("dlc1_crossbow"), block).front();
+    Add(files, "crossbow_grip", {{1, mount, idle.Fingers('R')}, {2, idle.Wrist(), idle.Fingers('L')}});
+}
 void MakePoses(Archive& archive, Files& files) {
     Sampler sample(archive);
     ReloadPoses(sample, files);

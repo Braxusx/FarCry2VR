@@ -20,8 +20,10 @@ struct Game {
 
 inline constexpr wchar_t ProxyBackup[] = L"dinput8.dll.fc2vr-backup";
 inline constexpr wchar_t SharedRuntimeLedger[] = L"fc2vr_shared_files.txt";
+enum class DriverPatch { Stock, Installed, External, Recovery, Overridden, Unsupported };
 
 struct State {
+    DriverPatch driverPatch = DriverPatch::Unsupported;
     bool installed = false;       // verified Far Cry 2 VR proxy present
     bool foreignDinput = false;   // a dinput8.dll that isn't ours (another mod)
     bool unreadableDinput = false; // Windows couldn't read the proxy to verify ownership
@@ -60,7 +62,7 @@ Report Uninstall(const Game& g, bool deleteIni);
 Report RunOperation(const Game& g, const char* op, bool deleteIni);
 Report RunPackageInstaller(const Game& game, const std::wstring& package, bool elevate);
 
-struct LaunchOptions { bool godMode = false, unlimitedAmmo = false, noJam = false, allWeapons = false, skipIntro = true, originalExe = false; int coreLimit = 16; std::wstring xrRuntime; };   // xrRuntime: OpenXR manifest for the game (XR_RUNTIME_JSON), empty = Windows default
+struct LaunchOptions { bool freecam = false, godMode = false, unlimitedAmmo = false, noJam = false, allWeapons = false, skipIntro = true, originalExe = false; int coreLimit = 16; std::wstring xrRuntime; };   // xrRuntime: OpenXR manifest for the game (XR_RUNTIME_JSON), empty = Windows default
 bool Launch(const Game& g, const LaunchOptions& o, std::string& err);
 
 // launcher preferences (%LOCALAPPDATA%\FarCry2VR\launcher.ini)

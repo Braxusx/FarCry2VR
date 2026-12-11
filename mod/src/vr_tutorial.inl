@@ -10,11 +10,13 @@ static vr_help::Settings ReadTutorialSettings() {
     settings.bindings=notebook::ReadBindings(values);
     settings.steamVr=xr::SteamVrRuntime();
     settings.driver=controls::VehicleMode()==1;
+    settings.radioDashboard=values[Id::RadioDisplay]!=0;
     settings.hold=values[Id::WeaponGrip]!=0;
     settings.separate=values[Id::HolsterLayout]!=0;
     settings.physicalGrenades=values[Id::PhysicalGrenades]!=0;
     settings.arc=values[Id::ThrowArc]!=0;
     settings.scopeGrip=values[Id::ScopeNeedsGrip]!=0;
+    settings.manualPistol=values[Id::PistolReload]!=0;
     settings.steering=values[Id::MotionSteering]!=0;
     settings.handbrakeA=values[Id::HandbrakeA]!=0;
     settings.turret=values[Id::TurretMotion]!=0;
@@ -46,7 +48,7 @@ static const wchar_t* __fastcall Hook_TutorialLookup(void* self,void* edx,uint32
         o_TutorialLookup(self,edx,header,second,third);
     if(!languageProbe || std::wcscmp(languageProbe,L"PICK UP")!=0) return native;
     try {
-        auto text=vr_help::NativeText(key,ReadTutorialSettings());
+        auto text=vr_help::HandedText(vr_help::NativeText(key,ReadTutorialSettings()),xr::LeftHanded());
         if(text.empty()) return native;
         // UI owners can keep the pointer after the lookup returns.
         static std::mutex lock;
@@ -254,6 +256,7 @@ static void PresentFieldNote(const xr::FrameViews& fv,double now,vr_help::Lesson
         if(selected==Lesson::Swap) card.text+=L"\n"+vr_help::SwapInstructions(settings);
         DLOG("HUD: pickup preview %ls / %ls",card.title,card.text.c_str());
     }
+    card.text=vr_help::HandedText(std::move(card.text),xr::LeftHanded());
     if(DrawTutorialCard(card,width)) {
         g_tutorialDrawn=selected;
         g_drawnPickup=pickup;
@@ -272,8 +275,8 @@ static void TutorialTick(const xr::FrameViews& fv) {
     const bool menu=controls::MenuControls() || notebook::MenuVisibleForCapture();
     const bool loading=controls::LoadingControls();
     const bool campaign=native_notice::campaignVisible.load();
-    g_introTiming.Frame(now,menu || loading || campaign || !fv.shouldRender);
-    if(!fv.shouldRender || !fv.HasTrackedHead() || !controls::Active()
+    g_introTiming.Frame(now,g_cleanHud || menu || loading || campaign || !fv.shouldRender);
+    if(g_cleanHud || !fv.shouldRender || !fv.HasTrackedHead() || !controls::Active()
         || !xr::InputCurrent() || menu || loading
         || controls::CinematicControls() || controls::PhoneOut() || controls::PassiveRide()
         || g_loadingPresentation.Active(loading)
@@ -327,7 +330,11 @@ static void TutorialTick(const xr::FrameViews& fv) {
         repair?Lesson::Repair:Lesson::None,
         introduce && map?Lesson::Map:Lesson::None,
         mounted && settings.turret?Lesson::Turret:Lesson::None,
+        driving && !mounted && controls::DriverSidearmSeat() && controls::DriverSidearmAvailable()?Lesson::DriverSidearm:Lesson::None,
         driving?(controls::BoatDriver()?Lesson::Boat:Lesson::Steering):Lesson::None,
+        introduce && driving && !mounted && !controls::MapControls() && !controls::DrivingSidearm()
+            && !freecam::BlocksGameplay() && radio::ControlsEnabled()
+            ?g_tutorialSession.RadioFieldNote(radio::TrackCount()):Lesson::None,
         swim && arms::MotionSwimmingEnabled()?Lesson::Swim:Lesson::None,
         onFoot && arms::ClimbingActive()?Lesson::Climb:Lesson::None,
         teachGrip?Lesson::GripInteract:Lesson::None,

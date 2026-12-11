@@ -20,7 +20,8 @@ public:
 // the tracked controller positions, so its unacknowledged reference-space travel
 // must be removed once. This changes presentation, never the native root.
 inline bool FollowOnFootBody(GameBasis& game, const float* from, const float* to,
-                            Vec3 physicalTravel = {}, const float* lookYawDelta = nullptr,float physicalYawDelta=0) {
+                            Vec3 physicalTravel = {}, const float* lookYawDelta = nullptr,float physicalYawDelta=0,
+                            bool preserveHeading=false) {
     for (unsigned i=0;i<16;++i)
         if (!std::isfinite(from[i]) || !std::isfinite(to[i])) return false;
     const Vec3 movement{to[12]-from[12],to[13]-from[13],to[14]-from[14]};
@@ -37,7 +38,7 @@ inline bool FollowOnFootBody(GameBasis& game, const float* from, const float* to
     const float c=std::cos(yaw),s=std::sin(yaw);
     auto rotate=[&](Vec3 v) { return Vec3{c*v.x-s*v.y,s*v.x+c*v.y,v.z}; };
     GameBasis next=game;
-    next.R=rotate(game.R);next.F=rotate(game.F);
+    if(!preserveHeading) { next.R=rotate(game.R);next.F=rotate(game.F); }
     next.P=Subtract(Add({to[12],to[13],to[14]},rotate(offset)),next.Direction(physicalTravel));
     const Vec3 values[]={next.P,next.R,next.F,physicalTravel};
     for(auto v:values) if(!std::isfinite(v.x)||!std::isfinite(v.y)||!std::isfinite(v.z)) return false;

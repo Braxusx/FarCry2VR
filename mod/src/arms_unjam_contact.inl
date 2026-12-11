@@ -27,7 +27,7 @@ static bool Eligible(const Frame& f) {
     return f.valid && f.weapon && f.handValid && f.leftValid && f.headValid
         && f.handAuthority && f.leftAuthority && f.headAuthority && f.pumpTracked[0] && f.pumpTracked[1]
         && !f.handSynth && !f.leftSynth && !f.map && !f.phone && !f.bonePubSeat
-        && f.runtimePalm[0] && f.runtimePalm[1] && f.bodyOwner.skeleton && f.bodyOwner.graphics
+        && f.CalibratedContact() && f.bodyOwner.skeleton && f.bodyOwner.graphics
         && std::isfinite(f.worldScale) && f.worldScale>0
         && controls::HandPresentationControls() && !controls::VehicleMode() && !controls::LoadingControls();
 }
@@ -123,8 +123,8 @@ static bool Current(const Snapshot& s,const Frame& f) {
         && fc2vr::authority::Fresh(s.source,f.source,GetTickCount64(),1);
 }
 static Vec3 PalmOffset() {return {-g_c.handOfs[0],g_c.handOfs[1],g_c.handOfs[2]};}
-// Raw calibrated grip is already the runtime palm. The same configured offset
-// is used by the free-hand anatomical anchor in Apply; no posed bone is input.
+// The fitted grip is the tracked contact point. Use the same configured
+// offset as the free-hand anatomical anchor in Apply.
 static bool LocalPalm(const Frame& f,const Snapshot& s,Vec3& palm) {
     if(!Current(s,f)) return false;
     return fc2vr::unjam_pose::Local(s.geometry,Controller(f,1),

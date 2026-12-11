@@ -35,9 +35,9 @@ static bool Eligible(const Owner& o) {
 static bool Owns(Owner& o) {
     if(!Inspect(o)||!Eligible(o))return false;
     Frame f;Lock();f=g_frame;Unlock();
-    // Exact palm calibration is required for this first contact slice. Unknown
-    // controller layouts retain the native unjam input and completion path.
-    return f.weapon==o.weapon&&f.runtimePalm[0]&&f.runtimePalm[1];
+    // A saved fit and the Index handgrip already supply calibrated contact
+    // points. Keep native button unjam available for unknown geometry.
+    return f.weapon==o.weapon && f.CalibratedContact();
 }
 static void __fastcall HookComplete(void* controller,void* edx) {
     Owner o;if(Owns(o)&&controller==o.controller)return;
@@ -81,7 +81,7 @@ static bool Progress(const Owner& o,bool tap,bool shake) {
 static void Tick(const Frame& f) {
     Owner o;const bool owner=Inspect(o)&&f.weapon==o.weapon;
     MaintainUnjamAudio(owner?o.weapon:nullptr,owner?o.key:0,GetTickCount64());
-    const bool jammed=owner&&Eligible(o)&&f.runtimePalm[0]&&f.runtimePalm[1];
+    const bool jammed=owner&&Eligible(o)&&f.CalibratedContact();
     // Keep the free support palm against a healthy Ithaca too. Native reload,
     // support holding, other held objects and broken guns retain their owners.
     const bool everyday=owner&&o.key==fc2vr::weapons::IthacaWeaponKey&&!f.twoHand

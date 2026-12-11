@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 
@@ -46,5 +47,23 @@ inline bool SavedWeaponDirection(const DirectionOwner& saved,const DirectionOwne
     if(direction[0]<=.8f) return false;
     for(unsigned i=0;i<3;++i) output[i]=direction[i];
     return true;
+}
+// A saved or live hip-fire camera can sit well off the barrel during
+// draw and carry animations. Keep its pitch and a modest sight offset,
+// with a model-axis fallback for absent or implausible measurements.
+inline void LimitHipSightYaw(float* direction) {
+    if(!std::isfinite(direction[0]) || !std::isfinite(direction[1]) || !std::isfinite(direction[2])
+        || direction[0]<=.8f) {
+        direction[0]=1;direction[1]=direction[2]=0;
+        return;
+    }
+    constexpr float maxYawTangent=.21255656f; // 12 degrees
+    const float sideLimit=direction[0]*maxYawTangent;
+    const float side=std::clamp(direction[1],-sideLimit,sideLimit);
+    if(side==direction[1])return;
+    const float horizontal=std::hypot(direction[0],direction[1]);
+    const float rescale=horizontal/std::hypot(direction[0],side);
+    direction[0]*=rescale;
+    direction[1]=side*rescale;
 }
 } // namespace fc2vr::weapons

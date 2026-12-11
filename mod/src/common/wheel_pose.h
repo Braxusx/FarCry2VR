@@ -1,6 +1,10 @@
 #pragma once
+#include <cmath>
 
 namespace fc2vr::presentation {
+inline float AnatomicalWheelAngle(float contactOffset,float rolePhase,float physicalPhase,float correction) {
+    return std::remainder(contactOffset+rolePhase-physicalPhase+correction,6.28318531f);
+}
 // A held wheel hand belongs to the native driving animation. Preserve its whole
 // clavicle subtree, including finger/twist bones and proven external followers.
 // Unknown/cyclic hierarchies keep the existing VR path. Camera/torso are never

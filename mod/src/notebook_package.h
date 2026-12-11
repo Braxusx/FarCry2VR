@@ -10,5 +10,6 @@ using PatchFn = bool (*)(uintptr_t, const uint8_t*, size_t, void*, void**);
 // synchronous and must run on the native UI thread, from the Options page.
 bool Install(uintptr_t base, PatchFn patch);
 bool Load();
+bool DisplayIsWide(bool& wide);
 const char* PageName();
 }

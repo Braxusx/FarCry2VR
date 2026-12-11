@@ -26,28 +26,94 @@
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
 namespace fc2 { int ElevatedMain(int argc, wchar_t** argv); }
-namespace page { void Bindings(float uiScale, const char* turnText, bool motionSteering, bool handbrakeA, bool armSprint); }
+namespace page { void Bindings(float uiScale, const char* turnText, bool motionSteering, bool handbrakeA, bool armSprint, bool leftHanded); }
 using namespace fc2;
 
 // ---------------------------------------------------------------- D3D
 static ID3D11Device* g_dev = nullptr; static ID3D11DeviceContext* g_ctx = nullptr;
 static IDXGISwapChain* g_swap = nullptr; static ID3D11RenderTargetView* g_rtv = nullptr;
 static UINT g_resizeW = 0, g_resizeH = 0;
-static float g_scale = 1.0f; static bool g_fontsDirty = false;
+static float g_scale = 1.0f; static bool g_fontsDirty = true;
+static ULONGLONG g_graphicsRetryAt = 0;
 static int g_framesPending = 3;
 static bool g_targetPinned=false;
 static Game g_targetGame;
 
-static void CreateRT() { ID3D11Texture2D* bb = nullptr; g_swap->GetBuffer(0, IID_PPV_ARGS(&bb)); if (bb) { g_dev->CreateRenderTargetView(bb, nullptr, &g_rtv); bb->Release(); } }
-static bool CreateDevice(HWND hwnd) {
+static HRESULT CreateRT() {
+    ID3D11Texture2D* buffer = nullptr;
+    HRESULT hr = g_swap->GetBuffer(0, IID_PPV_ARGS(&buffer));
+    if (FAILED(hr)) return hr;
+    hr = g_dev->CreateRenderTargetView(buffer, nullptr, &g_rtv);
+    buffer->Release();
+    return hr;
+}
+static HRESULT CreateDevice(HWND hwnd) {
     DXGI_SWAP_CHAIN_DESC sd{}; sd.BufferCount = 2; sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM; sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
     sd.OutputWindow = hwnd; sd.SampleDesc.Count = 1; sd.Windowed = TRUE; sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
     const D3D_FEATURE_LEVEL fl[] = { D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0 }; D3D_FEATURE_LEVEL got;
     HRESULT hr = D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, fl, 3, D3D11_SDK_VERSION, &sd, &g_swap, &g_dev, &got, &g_ctx);
     if (FAILED(hr)) { sd.BufferCount = 1; sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD; hr = D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, fl, 3, D3D11_SDK_VERSION, &sd, &g_swap, &g_dev, &got, &g_ctx); }
     if (FAILED(hr)) hr = D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, fl, 3, D3D11_SDK_VERSION, &sd, &g_swap, &g_dev, &got, &g_ctx);
-    if (FAILED(hr)) return false;
-    CreateRT(); return true;
+    return FAILED(hr) ? hr : CreateRT();
+}
+
+static void ReleaseGraphics() {
+    const bool deviceAvailable = g_dev && SUCCEEDED(g_dev->GetDeviceRemovedReason());
+    if (ImGui::GetIO().BackendRendererUserData) ImGui_ImplDX11_Shutdown();
+    if (deviceAvailable && g_ctx) g_ctx->ClearState();
+    if (g_rtv) { g_rtv->Release(); g_rtv = nullptr; }
+    if (g_swap) { g_swap->Release(); g_swap = nullptr; }
+    if (g_ctx) {
+        if (deviceAvailable) g_ctx->Flush();
+        g_ctx->Release(); g_ctx = nullptr;
+    }
+    if (g_dev) { g_dev->Release(); g_dev = nullptr; }
+}
+
+static bool RetryGraphics(const char* operation, HRESULT hr) {
+    if (!g_graphicsRetryAt)
+        Log("Launcher graphics recovery: %s failed (0x%08lx, device 0x%08lx)", operation,
+            static_cast<unsigned long>(hr), static_cast<unsigned long>(g_dev ? g_dev->GetDeviceRemovedReason() : S_OK));
+    ReleaseGraphics();
+    g_graphicsRetryAt = GetTickCount64() + 1000;
+    g_framesPending = 3;
+    return false;
+}
+
+static bool PrepareGraphics(HWND hwnd) {
+    if (GetTickCount64() < g_graphicsRetryAt) return false;
+    if (!g_dev) {
+        HRESULT hr = CreateDevice(hwnd);
+        if (FAILED(hr)) return RetryGraphics("create device", hr);
+        if (!ImGui_ImplDX11_Init(g_dev, g_ctx)) return RetryGraphics("initialize renderer", E_FAIL);
+        // The new swap chain already uses the current client size.
+        g_resizeW = g_resizeH = 0;
+    }
+    HRESULT hr = g_dev->GetDeviceRemovedReason();
+    if (FAILED(hr)) return RetryGraphics("device check", hr);
+    if (g_resizeW && g_resizeH) {
+        g_ctx->OMSetRenderTargets(0, nullptr, nullptr);
+        g_rtv->Release(); g_rtv = nullptr;
+        hr = g_swap->ResizeBuffers(0, g_resizeW, g_resizeH, DXGI_FORMAT_UNKNOWN, 0);
+        if (FAILED(hr)) return RetryGraphics("resize buffers", hr);
+        hr = CreateRT();
+        if (FAILED(hr)) return RetryGraphics("resize render target", hr);
+        g_resizeW = g_resizeH = 0;
+    }
+    if (g_fontsDirty) {
+        ImGui_ImplDX11_InvalidateDeviceObjects();
+        theme::LoadFonts(g_scale);
+        theme::ApplyStyle(g_scale);
+        g_fontsDirty = false;
+    }
+    ImFontAtlas* atlas = ImGui::GetIO().Fonts;
+    if (!atlas->TexID || !atlas->IsBuilt()) {
+        if (!ImGui_ImplDX11_CreateDeviceObjects() || !atlas->TexID || !atlas->IsBuilt())
+            return RetryGraphics("create renderer objects and fonts", E_FAIL);
+    }
+    if (g_graphicsRetryAt) Log("Launcher graphics recovered");
+    g_graphicsRetryAt = 0;
+    return true;
 }
 
 // ---------------------------------------------------------------- app state
@@ -80,7 +146,6 @@ struct Setting {
     const SOpt* opts; int nopts; const char* def;
 };
 static const SOpt kUpscaler[] = { { "Off", "0" }, { "NVIDIA DLSS", "1" } };
-static const SOpt kStatusDisplay[] = { { "Wrist and map", "1" }, { "Original floating HUD", "0" } };
 static const SOpt kQuality[] = { { "DLAA (native)", "0" }, { "Ultra Quality", "1" }, { "Quality", "2" }, { "Balanced", "3" }, { "Performance", "4" }, { "Ultra Performance", "5" } };
 static const float kQualityRatio[] = { 1.0f, 0.77f, 0.667f, 0.58f, 0.5f, 0.333f };
 static const SOpt kPreset[] = { { "Transformer K", "11" }, { "Transformer J", "10" }, { "Transformer 2 M", "13" }, { "Transformer 2 L", "12" }, { "NVIDIA recommended per mode", "16" } };
@@ -88,14 +153,12 @@ static const SOpt kShadowRes[] = { { "Game's own (2048)", "0" }, { "High (2720)"
 static const Setting kSettings[] = {
     // Display
     { 0, "Picture", L"RenderScale", "Resolution scale (per side)", "Width and height relative to what the headset asks for. Higher is sharper and slower.", SSlider, 0.5f, 2.0f, "%.0f%%", 100, nullptr, 0, "1.0" },
-    { 0, "Picture", L"DesktopMirror", "Desktop mirror", "Show the headset view in the game window for spectators and recording.", SCheck, 0, 0, nullptr, 0, nullptr, 0, "0" },
     { 0, "Upscaling & anti-aliasing", L"Dlss", "Upscaler", "RTX graphics cards.", SCombo, 0, 0, nullptr, 0, kUpscaler, 2, "1" },
     { 0, "Upscaling & anti-aliasing", L"DlssQuality", "Upscaler quality", nullptr, SCombo, 0, 0, nullptr, 0, kQuality, 6, "0" },
     { 0, "Upscaling & anti-aliasing", L"DlssPreset", "DLSS preset", "K and J are the tested models. M suits Performance and L suits Ultra Performance; \"NVIDIA recommended\" picks K, M or L by mode.", SCombo, 0, 0, nullptr, 0, kPreset, 5, "10" },
     { 0, "Performance", L"Afw", "AFW (alternate frame warping)", "Renders one eye per frame and rebuilds the other: much lighter, with some artefacts in motion. Works with DLAA only (not the upscaling modes).", SCheck, 0, 0, nullptr, 0, nullptr, 0, "0" },
     { 0, "Performance", L"CpuPlacement", "Best CPU cores", "Keeps the game on the CPU's fastest cores for games: the performance cores on Intel CPUs with E-cores, the 3D V-Cache cores on AMD X3D CPUs. Other programs keep the rest.", SCheck, 0, 0, nullptr, 0, nullptr, 0, "1" },
     { 0, "Performance", L"CpuPriority", "Higher game priority", "Runs the game above normal priority, so background programs can't hold it up.", SCheck, 0, 0, nullptr, 0, nullptr, 0, "0" },
-    { 0, "HUD", L"HideStatusHud", "Status display", "Wrist and map shows VR counters. Original floating HUD restores the game's screen counters. You can also change this in Options > VR Settings > HUD and notebook.", SCombo, 0, 0, nullptr, 0, kStatusDisplay, 2, "1" },
     { 0, "Shadows", L"ShadowMapSize", "Shadow resolution", nullptr, SCombo, 0, 0, nullptr, 0, kShadowRes, 2, "2720" },
     { 0, "Troubleshooting", L"DiagLog", "Record diagnostic logs", "Record local game and DLSS logs and frame timings on the next launch.", SCheck, 0, 0, nullptr, 0, nullptr, 0, "0" },
 };
@@ -106,12 +169,11 @@ static void LoadSettings() {
     for (int i = 0; i < kNumSettings; ++i) { std::wstring v = IniGet(g_app_game_for_settings(), kSettings[i].key, Widen(kSettings[i].def).c_str()); g_set.saved[i] = g_set.draft[i] = v; }
     g_set.loaded = true;
 }
-static bool ShowLauncherSetting(const wchar_t* key);
-static bool SettingsDirty() { if (!g_set.loaded) return false; for (int i = 0; i < kNumSettings; ++i) if (ShowLauncherSetting(kSettings[i].key) && g_set.saved[i] != g_set.draft[i]) return true; return false; }
+static bool SettingsDirty() { if (!g_set.loaded) return false; for (int i = 0; i < kNumSettings; ++i) if (g_set.saved[i] != g_set.draft[i]) return true; return false; }
 static bool ApplySettings() {
     std::vector<std::pair<std::string,std::string>> edits;
     for(int i=0;i<kNumSettings;++i) {
-        if(ShowLauncherSetting(kSettings[i].key) && g_set.saved[i]!=g_set.draft[i])
+        if(g_set.saved[i]!=g_set.draft[i])
             edits.emplace_back(Narrow(kSettings[i].key),Narrow(g_set.draft[i]));
     }
     if(!SaveIniSettings(g_app.game,edits,g_app.notice)) {
@@ -128,6 +190,7 @@ static void LoadPrefs() {
     LaunchOptions& o = g_app.launch;
     o.godMode = GetPref(L"Cheats", L"GodMode", L"0") == L"1"; o.unlimitedAmmo = GetPref(L"Cheats", L"UnlimitedAmmo", L"0") == L"1";
     o.noJam = GetPref(L"Cheats", L"NoGunJam", L"0") == L"1"; o.allWeapons = GetPref(L"Cheats", L"UnlockAllWeapons", L"0") == L"1";
+    o.freecam = GetPref(L"Cheats", L"Freecam", L"0") == L"1";
     o.originalExe = GetPref(L"Game", L"OriginalExecutable", L"0") == L"1";
     o.skipIntro = GetPref(L"Cheats", L"SkipIntroMovies", L"1") == L"1";
     o.coreLimit = _wtoi(GetPref(L"Launch", L"CoreLimit", L"16").c_str()); if (o.coreLimit < 0) o.coreLimit = 16;
@@ -137,6 +200,7 @@ static void SavePrefs() {
     LaunchOptions& o = g_app.launch;
     SetPref(L"Cheats", L"GodMode", o.godMode ? L"1" : L"0"); SetPref(L"Cheats", L"UnlimitedAmmo", o.unlimitedAmmo ? L"1" : L"0");
     SetPref(L"Cheats", L"NoGunJam", o.noJam ? L"1" : L"0"); SetPref(L"Cheats", L"UnlockAllWeapons", o.allWeapons ? L"1" : L"0");
+    SetPref(L"Cheats", L"Freecam", o.freecam ? L"1" : L"0");
     SetPref(L"Game", L"OriginalExecutable", o.originalExe ? L"1" : L"0");
     SetPref(L"Cheats", L"SkipIntroMovies", o.skipIntro ? L"1" : L"0");
 }
@@ -145,18 +209,16 @@ struct V234Opt { const wchar_t* key; const char* label; const char* help; const 
 static V234Opt g_v234Game[] = {
     { L"PredecessorMissions", "Predecessor missions", "Unlocks the 7 Intel predecessor missions (an anonymous phone call in the central town).", L"1", false, true },
     { L"BonusMachetes", "Bonus machetes", "Unlocks the Primitive and Homemade machetes: main menu > Options > Game > Machete Type.", L"1", false, true },
-    { L"JackalTapeFix", "Jackal tape fix", "Fixes Jackal tape #9 repeating on the southern map (a patch 1.03 bug).", L"1", false, true },
 };
-static bool ShowLauncherSetting(const wchar_t*) {return true;}
 static void NotebookSettingsNotice() {
-    theme::Wrapped("In game: Options > VR Settings. Controls, HUD, comfort, picture and gameplay preferences apply there without restarting.",theme::Faded());
+    theme::Wrapped("Open Options > VR Settings in game to change controls, reloading, sights, HUD and desktop mirroring.",theme::Faded());
 }
 static void ReadV234(V234Opt* o, int n) { for (int i = 0; i < n; ++i) { bool v = IniGet(g_app.game, o[i].key, o[i].def) != L"0"; o[i].on = o[i].inv ? !v : v; } }
 static bool DrawV234(V234Opt* o, int n) {
     bool changed=false;
     for(int i=0;i<n;++i) {
         auto& opt=o[i];
-        if(!ShowLauncherSetting(opt.key) || !theme::Checkbox(opt.label,&opt.on,opt.help)) continue;
+        if(!theme::Checkbox(opt.label,&opt.on,opt.help)) continue;
         const bool value=opt.inv?!opt.on:opt.on;
         if(!SaveIniSettings(g_app.game,{{Narrow(opt.key),value?"1":"0"}},g_app.notice)) {
             opt.on=!opt.on;
@@ -402,7 +464,8 @@ static void PageOverviewDraw(HWND hwnd) {
     if (g_app.game.valid) {
         theme::Section("VR mod");
         const State& s = g_app.state;
-        const bool hasInstall = s.installed || !s.installedVersion.empty() || (s.backupPresent && !s.foreignDinput);
+        const bool hasInstall = s.installed || !s.installedVersion.empty() || (s.backupPresent && !s.foreignDinput)
+            || s.driverPatch==DriverPatch::Installed || s.driverPatch==DriverPatch::Overridden || s.driverPatch==DriverPatch::Recovery;
         if (s.installed) {
             std::string t = "Installed" + (s.installedVersion.empty() ? std::string() : " (version " + s.installedVersion + ")") + ".";
             StatusLine('+', t.c_str());
@@ -520,7 +583,7 @@ static void SettingRow(int i) {
     if (disabled) ImGui::EndDisabled();
 }
 static void PageSettingsDraw() {
-    theme::PageHeader("Settings", "Startup graphics and performance. Apply settings before launching the game.");
+    theme::PageHeader("Startup settings", "Graphics and performance changes apply on the next launch.");
     if (!g_app.state.iniExists) { theme::Wrapped("Install the VR mod first (Overview).", theme::Faded()); return; }
     if (!g_set.loaded) LoadSettings();
     NotebookSettingsNotice();
@@ -541,20 +604,18 @@ static void PageSettingsDraw() {
     }
     const char* cur = nullptr;
     for (int i = 0; i < kNumSettings; ++i) {
-        if (kSettings[i].tab != g_set.tab || !ShowLauncherSetting(kSettings[i].key)) continue;
+        if (kSettings[i].tab != g_set.tab) continue;
         if (!cur || strcmp(cur, kSettings[i].section)) { cur = kSettings[i].section; if (strcmp(cur, "Picture")) theme::Section(cur); }
         SettingRow(i);
     }
     ImGui::Dummy(ImVec2(1, 6));
-    if (theme::Button("Reset startup settings")) for (int i = 0; i < kNumSettings; ++i) if (kSettings[i].tab == g_set.tab && ShowLauncherSetting(kSettings[i].key)) g_set.draft[i] = Widen(kSettings[i].def);
+    if (theme::Button("Reset startup settings")) for (int i = 0; i < kNumSettings; ++i) if (kSettings[i].tab == g_set.tab) g_set.draft[i] = Widen(kSettings[i].def);
     ImGui::SameLine(); if (theme::Button("Open fc2vr.ini")) ShellExecuteW(nullptr, L"open", IniPath(g_app.game).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     ImGui::SameLine(); theme::Wrapped("Advanced recovery: edit fc2vr.ini.", theme::Faded());
 }
 static void PageOptionalDraw() {
-    theme::PageHeader("Startup patches", "Content unlocks and the tape fix are installed when the game starts.");
+    theme::PageHeader("Bonus content", "Unlocks apply on the next launch.");
     if (!g_app.state.iniExists) { theme::Wrapped("Install the VR mod first (Overview).", theme::Faded()); return; }
-    NotebookSettingsNotice();
-    theme::Section("Startup patches");
     if (DrawV234(g_v234Game, (int)(sizeof g_v234Game / sizeof g_v234Game[0]))) {
         g_app.notice="Saved. Applies next launch.";g_app.noticeCol=theme::Good();
     }
@@ -563,17 +624,19 @@ static void PageBindingsDraw() {
     std::wstring snap = g_app.state.iniExists ? IniGet(g_app.game, L"SnapTurn", L"0") : L"0";
     char turn[96]; int deg = _wtoi(snap.c_str());
     if (deg > 0) snprintf(turn, sizeof turn, "Turn (snap %d degrees).", deg); else snprintf(turn, sizeof turn, "Turn (smooth).");
-    page::Bindings(g_scale, turn, IniGet(g_app.game,L"MotionSteering",L"0")!=L"0",
-        IniGet(g_app.game,L"DrivingHandbrakeOnA",L"0")!=L"0",IniGet(g_app.game,L"ArmSwingSprint",L"0")!=L"0");
+    page::Bindings(g_scale, turn, IniGet(g_app.game,L"MotionSteering",L"1")!=L"0",
+        IniGet(g_app.game,L"DrivingHandbrakeOnA",L"1")!=L"0",IniGet(g_app.game,L"ArmSwingSprint",L"1")!=L"0",
+        IniGet(g_app.game,L"LeftHanded",L"0")!=L"0");
 }
 static void PageCheatsDraw() {
-    theme::PageHeader("Cheats", "The game's own cheat switches, applied when you press Play.");
+    theme::PageHeader("Launch cheats", "Changes apply the next time you press Play.");
     theme::Section("Cheats");
     LaunchOptions& o = g_app.launch; bool c = false;
     c |= theme::Checkbox("God Mode", &o.godMode, "You can't be killed.");
     c |= theme::Checkbox("Unlimited Ammo", &o.unlimitedAmmo, "Magazines never run out.");
     c |= theme::Checkbox("No Gun Jam", &o.noJam, "Prevents jams even on worn pickups and stops further weapon wear.");
     c |= theme::Checkbox("Unlock All Weapons", &o.allWeapons, "Every weapon is available at the gun shops (depending on which part of the map you're in).");
+    c |= theme::Checkbox("Freecam", &o.freecam, "Click both sticks together while idle on foot to enter or leave the capture camera.");
     theme::Section("Startup");
     c |= theme::Checkbox("Skip intro movies", &o.skipIntro, "Go straight to the main menu.");
     if (c) SavePrefs();
@@ -610,7 +673,7 @@ static void DrawUI(HWND hwnd) {
     // sidebar
     ImGui::BeginChild("##side", ImVec2(sideW, bodyH), 0, ImGuiWindowFlags_NoScrollbar);
     ImGui::Dummy(ImVec2(1, 8 * g_scale));
-    static const char* names[] = { "Overview", "Startup settings", "Startup patches", "Controls guide", "Launch cheats", "Help & about" };
+    static const char* names[] = { "Overview", "Startup settings", "Bonus content", "Controls guide", "Launch cheats", "Help & about" };
     for (int i = 0; i < 6; ++i) if (theme::SidebarButton(names[i], g_app.page == i)) { g_app.page = (Page)i; g_app.notice.clear(); }
     // status under the navigation
     ImGui::SetCursorPosY(bodyH - ImGui::GetTextLineHeightWithSpacing() * 3.3f);
@@ -679,7 +742,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_CLOSE: if (g_app.busy) return 0; break;
     case WM_SIZE: if (wp != SIZE_MINIMIZED) { g_resizeW = LOWORD(lp); g_resizeH = HIWORD(lp); } g_framesPending = 3; return 0;
     case WM_GETMINMAXINFO: { MINMAXINFO* m = (MINMAXINFO*)lp; m->ptMinTrackSize = { (LONG)(820 * g_scale), (LONG)(600 * g_scale) }; return 0; }
-    case WM_DPICHANGED: { g_scale = HIWORD(wp) / 96.0f; g_fontsDirty = true; RECT* r = (RECT*)lp; SetWindowPos(hwnd, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE); return 0; }
+    case WM_DPICHANGED: { g_scale = HIWORD(wp) / 96.0f; g_fontsDirty = true; g_framesPending = 3; RECT* r = (RECT*)lp; SetWindowPos(hwnd, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE); return 0; }
     case WM_SYSCOMMAND: if ((wp & 0xfff0) == SC_KEYMENU) return 0; break;
     case WM_DESTROY: PostQuitMessage(0); return 0;
     }
@@ -728,28 +791,32 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     int x = mi.rcWork.left + ((mi.rcWork.right - mi.rcWork.left) - w) / 2, y = mi.rcWork.top + ((mi.rcWork.bottom - mi.rcWork.top) - h) / 2;
     HWND hwnd = CreateWindowExW(0, wc.lpszClassName, title.c_str(), WS_OVERLAPPEDWINDOW, x, y, w, h, nullptr, nullptr, inst, nullptr);
     { BOOL dark = TRUE; typedef HRESULT (WINAPI *DSWA)(HWND, DWORD, LPCVOID, DWORD); auto f = (DSWA)GetProcAddress(LoadLibraryW(L"dwmapi.dll"), "DwmSetWindowAttribute"); if (f) f(hwnd, 20, &dark, sizeof dark); }
-    if (!CreateDevice(hwnd)) { MessageBoxW(hwnd, L"Direct3D 11 isn't available on this PC, so the launcher can't open.", L"Far Cry 2 VR", MB_ICONERROR); return 1; }
-    ShowWindow(hwnd, show); UpdateWindow(hwnd);
-
     IMGUI_CHECKVERSION(); ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO(); io.IniFilename = nullptr; io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
-    theme::LoadFonts(g_scale); theme::ApplyStyle(g_scale);
-    ImGui_ImplWin32_Init(hwnd); ImGui_ImplDX11_Init(g_dev, g_ctx);
+    if (!PrepareGraphics(hwnd)) {
+        ImGui::DestroyContext();
+        MessageBoxW(hwnd, L"Direct3D 11 couldn't initialize the launcher display.", L"Far Cry 2 VR", MB_ICONERROR);
+        DestroyWindow(hwnd); UnregisterClassW(wc.lpszClassName, inst);
+        if (single) CloseHandle(single);
+        CoUninitialize();
+        return 1;
+    }
+    ImGui_ImplWin32_Init(hwnd);
+    ShowWindow(hwnd, show); UpdateWindow(hwnd);
 
     CheckForUpdate(); LoadPrefs(); Rescan(); g_app.running = GameRunning();
     double nextPoll = 0;
     bool done = false;
     while (!done) {
-        DWORD wait = (g_framesPending > 0 || g_app.busy) ? 16 : 1000;
+        DWORD wait = (g_framesPending > 0 || g_app.busy) && !g_graphicsRetryAt ? 16 : 1000;
         MsgWaitForMultipleObjectsEx(0, nullptr, wait, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         MSG msg; while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&msg); DispatchMessageW(&msg); if (msg.message == WM_QUIT) done = true; }
         if (done) break;
         if (IsIconic(hwnd)) continue;
         if (GetTickCount64() > nextPoll) { bool run = GameRunning(); if (run != g_app.running) { g_app.running = run; if (!run) Refresh(); g_framesPending = 3; } nextPoll = GetTickCount64() + 1000.0; }
         PollWorker(hwnd);
-        if (g_resizeW) { if (g_rtv) { g_rtv->Release(); g_rtv = nullptr; } g_swap->ResizeBuffers(0, g_resizeW, g_resizeH, DXGI_FORMAT_UNKNOWN, 0); g_resizeW = g_resizeH = 0; CreateRT(); }
-        if (g_fontsDirty) { g_fontsDirty = false; ImGui_ImplDX11_InvalidateDeviceObjects(); theme::LoadFonts(g_scale); theme::ApplyStyle(g_scale); ImGui_ImplDX11_CreateDeviceObjects(); }
         if (g_framesPending <= 0 && !g_app.busy) continue;
+        if (!PrepareGraphics(hwnd)) continue;
         --g_framesPending;
         ImGui_ImplDX11_NewFrame(); ImGui_ImplWin32_NewFrame(); ImGui::NewFrame();
         DrawUI(hwnd);
@@ -757,10 +824,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         const float clear[4] = { 0.07f, 0.05f, 0.04f, 1 };
         g_ctx->OMSetRenderTargets(1, &g_rtv, nullptr); g_ctx->ClearRenderTargetView(g_rtv, clear);
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
-        g_swap->Present(1, 0);
+        HRESULT hr = g_swap->Present(1, 0);
+        if (FAILED(hr)) RetryGraphics("present", hr);
     }
-    ImGui_ImplDX11_Shutdown(); ImGui_ImplWin32_Shutdown(); ImGui::DestroyContext();
-    if (g_rtv) g_rtv->Release(); if (g_swap) g_swap->Release(); if (g_ctx) g_ctx->Release(); if (g_dev) g_dev->Release();
+    ReleaseGraphics(); ImGui_ImplWin32_Shutdown(); ImGui::DestroyContext();
     DestroyWindow(hwnd); UnregisterClassW(wc.lpszClassName, inst);
     if (single) CloseHandle(single);
     CoUninitialize();

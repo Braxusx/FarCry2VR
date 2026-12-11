@@ -160,4 +160,19 @@ inline bool ApplyPacked(const Packed& source,const Matrix& modelDelta,Packed& ou
     Matrix transformed;
     return detail::Narrow(wide,transformed) && Pack(transformed,output);
 }
+// Reflect both sides of the joint transform. A single reflection turns a
+// triangle inside out. A shared wrist pivot keeps the finger lengths intact.
+inline Matrix MirrorSkinJoint(Matrix pose,Vec3 pivot,Vec3 unitLateral) {
+    using namespace fc2vr::tracking;
+    for(unsigned row=0;row<4;++row) {
+        const auto k=row*4;
+        Vec3 v{pose[k],pose[k+1],pose[k+2]};
+        if(row==3)v=Subtract(v,pivot);
+        v=Subtract(v,Scale(unitLateral,2*DotProduct(v,unitLateral)));
+        if(row==2)v=Scale(v,-1);
+        if(row==3)v=Add(v,pivot);
+        pose[k]=v.x;pose[k+1]=v.y;pose[k+2]=v.z;
+    }
+    return pose;
+}
 } // namespace fc2vr::presentation

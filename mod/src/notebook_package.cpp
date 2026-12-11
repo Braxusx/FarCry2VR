@@ -3,6 +3,7 @@
 // e3211ba3601854960ab3898005f519adb2fe9337 (Unlicense).
 // This module does not import FCSE's loader, plugin system or allocator.
 #include "notebook_package.h"
+#include "common/notebook_model.h"
 #include "notebook_assets_generated.h"
 #include "gameaddr.h"
 #include "log.h"
@@ -12,9 +13,18 @@
 #include <cstring>
 #include <initializer_list>
 #include <limits>
+#include <string_view>
 
 namespace notebook_package {
 namespace {
+// A missing native page prevents the entire settings menu from binding.
+constexpr bool PackageMatchesNotebook() {
+    if (std::size(notebook_assets::pageNames) != size_t(notebook::Page::Count)) return false;
+    for (size_t i=0; i<std::size(notebook_assets::pageNames); ++i)
+        if (std::string_view(notebook_assets::pageNames[i]) != notebook::PageName(static_cast<notebook::Page>(i))) return false;
+    return true;
+}
+static_assert(PackageMatchesNotebook(), "Regenerate the notebook packages for these settings pages.");
 static_assert(sizeof(void*) == 4, "Native notebook ABI requires x86");
 size_t g_imageSize = 0;
 
@@ -201,6 +211,14 @@ bool Install(uintptr_t base, PatchFn patch) {
     return true;
 }
 
+bool DisplayIsWide(bool& wide) {
+    if (!g_ready) return false;
+    const uint8_t* display = reinterpret_cast<DisplayConfigFn>(g_base + gameaddr::LocalRva(kDisplayConfig))();
+    if (!Accessible(display, 2)) return false;
+    wide = display[1] != 0;
+    return true;
+}
+
 bool Load() {
     if (!g_ready || g_context) return false;
     if (g_loadAttempted) return g_package != nullptr;
@@ -217,12 +235,11 @@ bool Load() {
         return false;
     }
     g_loadAttempted = true;
-    const uint8_t* display = reinterpret_cast<DisplayConfigFn>(g_base + gameaddr::LocalRva(kDisplayConfig))();
-    if (!Accessible(display, 2)) {
+    bool wide = false;
+    if (!DisplayIsWide(wide)) {
         LOG("notebook package: display configuration unavailable");
         return false;
     }
-    const bool wide = display[1] != 0;
     const auto bytes = notebook_assets::GetPackage(wide);
     if (!bytes.data || bytes.size < 13 || bytes.size > UINT32_MAX ||
         std::memcmp(bytes.data, "MAGMA", 5) != 0 || Read<uint32_t>(bytes.data, 5) != 0xAB0000CD ||

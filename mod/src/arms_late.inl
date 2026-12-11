@@ -12,9 +12,9 @@ using namespace fc2vr::presentation;
 constexpr unsigned History=16, Resources=32, MarkerResources=256, MaxBones=512, MaxSkin=512;
 struct Source {
     Frame frame{}; // game.P is ROOT-RELATIVE, following the exact Apply transport
-    Matrix root{}, handWorld[2]{},chestWorld{};
+    Matrix root{}, handWorld[2]{},chestWorld{},torsoCorrection{};
     int chest=-1;
-    bool chestLate=false;
+    bool chestLate=false, quietTorso=false;
     ArmPoints arms[2]{};
     SupportHold support{};
     unjam_contact::Applied contact{};
@@ -25,7 +25,23 @@ struct Source {
 };
 struct Pose { Source source{}; Bone* workerBones=nullptr; unsigned count=0; Matrix models[MaxBones]{}; int8_t side[MaxBones]{}; };
 struct Skin { Source source{}; const Matrix* output=nullptr; unsigned count=0; Matrix raw[MaxSkin]{}; int8_t side[MaxSkin]{}; };
-struct World { Source source{}; uint64_t handle=0; Matrix raw{}; Vec3 fraction{}; int side=1; bool nested=false; ReloadAmmoPresentation shell{}; uint8_t* roundGraphics=nullptr; const uint8_t* mortarRound=nullptr; };
+struct World {
+    Source source{};
+    uint64_t handle=0;
+    Matrix raw{},wristLocal{};
+    Vec3 fraction{};
+    int side=1;
+    bool nested=false, wristBoundOnly=false;
+    ReloadAmmoPresentation shell{};
+    uint8_t* holsterGraphics=nullptr;
+    Vec3 holsterShift{};
+    uint8_t* roundGraphics=nullptr;
+    uint8_t* weaponGraphics=nullptr;
+    const uint8_t* mortarRound=nullptr;
+};
+struct PhysicalLens { Source source{};Matrix frame{},raw{};Vec3 fraction{};uint32_t key=0;uintptr_t graphics=0;bool valid=false;bool skinned=false; };
+static PhysicalLens physicalLens;
+static struct BoltSeat {Source source;Matrix world;uintptr_t graphics;} boltSeat;
 static Pose poses[History]; static unsigned poseNext=0;
 static Skin skins[Resources]; static unsigned skinNext=0;
 static World worlds[Resources]; static unsigned worldNext=0;
@@ -34,8 +50,31 @@ static uint64_t skinHandles[64]{};static unsigned skinHandleCount=0;
 static Bone* volatile ownerBones=nullptr;
 static bool installed=false;
 static thread_local Frame render;
+static thread_local DrawRecoil recoilDraw;
+static thread_local unsigned recoilReports=0;
 static thread_local bool ready=false,eye=false,renderThread=false;
-struct DeltaCache { uint64_t body=0;Matrix delta[3]{},world[3]{};unsigned computed=0,valid=0; };
+
+static thread_local Matrix scopeCorrection=Identity();
+static thread_local bool scopeCorrected=false;
+static thread_local fc2vr::virtual_gunstock::Filter stockFilter;
+static thread_local Vec3 scopeShift{};
+static thread_local void* scopeCorrectionWeapon=nullptr;
+struct ScopeCapture {
+    bool active=false;uintptr_t skeleton=0,graphics=0;void* weapon=nullptr;
+    fc2vr::authority::Stamp source{};uint64_t skin[128]{};unsigned skins=0;
+};
+static thread_local ScopeCapture scopeCapture;
+using CaptureProvider=fc2vr::physical_scope::ProviderLease<48*48>;
+// This buffer is large; only the renderer that actually captures a scope needs it.
+static constexpr unsigned MaxCaptureProviders=96;
+static thread_local std::unique_ptr<CaptureProvider[]> captureProviders;
+static thread_local unsigned captureProviderCount=0;
+struct DeltaCache {
+    uint64_t body=0;
+    Matrix delta[3]{},world[3]{},rightNeutral{},kickWorld{},kickModel{};
+    unsigned computed=0,valid=0;
+    bool recoilReady=false;
+};
 static thread_local DeltaCache cached[History];static thread_local unsigned cacheNext=0;
 static volatile LONG workerSeen=0,workerMatched=0,skinDraws=0,worldSeen=0,worldMatched=0,worldDraws=0;
 static volatile LONG supportedDraws=0,mapDraws=0,worldHandDraws[2]{};
@@ -95,7 +134,7 @@ static bool ControllersAt(const Frame& f,const SupportHold& hold,Vec3 origin,Mat
     return hold.mode!=SupportMode::None && SupportedControllers(out[1],out[0],hold,out[1],out[0]);
 }
 static bool ModeAllowed(const Frame& f) {
-    if(controls::VehicleMode() || controls::LoadingControls()) return false;
+    if(freecam::Active() || controls::VehicleMode() || controls::LoadingControls()) return false;
     if(f.phone) return controls::PhoneOut() && !f.map && !f.weapon && !f.twoHand
         && (controls::NormalControls() || controls::MapControls());
     if(controls::PhoneOut()) return false;
@@ -103,11 +142,18 @@ static bool ModeAllowed(const Frame& f) {
         && controls::MapPresentation() && !f.twoHand : controls::HandPresentationControls();
 }
 static bool Equivalent(const Source& a,const Source& b,int attachmentSide=-1) {
+    if(attachmentSide<0 || attachmentSide==2) {
+        if(a.quietTorso!=b.quietTorso || (a.quietTorso&&!Near(a.torsoCorrection,b.torsoCorrection))) return false;
+    }
+    if(attachmentSide==2) return a.skeleton==b.skeleton && a.graphics==b.graphics
+        && a.frame.roomEpoch==b.frame.roomEpoch && Near(a.root,b.root)
+        && Near(ControllerAt(a.frame,2,{}),ControllerAt(b.frame,2,{}));
     if(a.frame.weapon!=b.frame.weapon || a.frame.boatDriver!=b.frame.boatDriver
         || a.frame.roomEpoch!=b.frame.roomEpoch || !Near(a.root,b.root)
         || a.rightWristPinned!=b.rightWristPinned
         || a.frame.map!=b.frame.map || a.frame.phone!=b.frame.phone || a.frame.twoHand!=b.frame.twoHand || a.support.mode!=b.support.mode
         || a.support.chargingBlend!=b.support.chargingBlend || a.support.chargingTrigger!=b.support.chargingTrigger
+        || a.support.trackedForegripValid!=b.support.trackedForegripValid
         || a.frame.runtimePalm[0]!=b.frame.runtimePalm[0] || a.frame.runtimePalm[1]!=b.frame.runtimePalm[1]) return false;
     {
         if(a.contact.valid!=b.contact.valid) return false;
@@ -120,8 +166,9 @@ static bool Equivalent(const Source& a,const Source& b,int attachmentSide=-1) {
                 if(!detail::Finite(d)||fc2vr::tracking::DotProduct(d,d)>1e-10f) return false;}
         }
     }
-    const Vec3 av[]={a.support.pivot,a.support.foregrip},bv[]={b.support.pivot,b.support.foregrip};
-    for(int i=0;i<2;++i) {
+    const Vec3 av[]={a.support.pivot,a.support.foregrip,a.support.trackedForegrip},
+        bv[]={b.support.pivot,b.support.foregrip,b.support.trackedForegrip};
+    for(int i=0;i<(a.support.trackedForegripValid?3:2);++i) {
         const auto d=fc2vr::tracking::Subtract(av[i],bv[i]);
         if(!detail::Finite(d)||fc2vr::tracking::DotProduct(d,d)>1e-10f) return false;
     }
@@ -147,7 +194,7 @@ static bool PresentationOwnerMatches(const Source& s) {
     return !render.bonePubRoot && !render.bonePubSequence;
 }
 static bool Compatible(const Source& s, bool hudLayer=false) {
-    if(!(eye || (hudLayer && ready)) || !render.valid || !PresentationOwnerMatches(s)
+    if(freecam::Active() || !(eye || (hudLayer && ready)) || !render.valid || !PresentationOwnerMatches(s)
         || s.frame.roomEpoch!=render.roomEpoch || s.frame.boatDriver!=render.boatDriver
         || !fc2vr::authority::Fresh(s.frame.source,render.source,GetTickCount64(),0)) return false;
     if(s.frame.boatDriver)
@@ -158,9 +205,18 @@ static bool Compatible(const Source& s, bool hudLayer=false) {
         && s.frame.headValid && render.headValid && !s.frame.bonePubSeat
         && fc2vr::authority::Fresh(s.frame.source,render.source,GetTickCount64(),1);
 }
+static bool CompatibleChest(const Source& s) {
+    return eye && render.valid && PresentationOwnerMatches(s)
+        && s.chestLate && s.frame.roomEpoch==render.roomEpoch
+        && s.frame.weapon==render.weapon && s.frame.map==render.map && s.frame.phone==render.phone
+        && !s.frame.bonePubSeat && !s.frame.boatDriver && !render.boatDriver
+        && s.frame.headValid && render.headValid
+        && fc2vr::authority::Fresh(s.frame.source,render.source,GetTickCount64());
+}
 static bool Deltas(const Source& s,Matrix out[3],Matrix* worldDelta=nullptr,int attachmentSide=1,bool hudLayer=false) {
-    if(!Compatible(s,hudLayer)) return false;
     if(attachmentSide<0 || attachmentSide>2) return false;
+    const bool chestOnly=worldDelta && attachmentSide==2;
+    if(chestOnly?!CompatibleChest(s):!Compatible(s,hudLayer)) return false;
     const bool boat=s.frame.boatDriver!=0;
     if(boat && worldDelta) return false;
     DeltaCache* found=nullptr;
@@ -189,13 +245,32 @@ static bool Deltas(const Source& s,Matrix out[3],Matrix* worldDelta=nullptr,int 
     }
     const Vec3 origin{s.root[12],s.root[13],s.root[14]};
     Matrix old[3],now[3];
-    if(!ControllersAt(s.frame,s.support,{},old)||!ControllersAt(render,s.support,origin,now)) return false;
-    if(s.contact.valid) {
+    if(chestOnly) {
+        old[2]=ControllerAt(s.frame,2,{});
+        now[2]=ControllerAt(render,2,origin);
+    } else if(!ControllersAt(s.frame,s.support,{},old)||!ControllersAt(render,s.support,origin,now)) return false;
+    if(!chestOnly && !entry.recoilReady && recoilDraw.pitch>0 && s.frame.weapon
+        && !s.rightWristPinned && !s.contact.valid && s.hand[1]>=0) {
+        Matrix rightDelta,inverseRoot;
+        auto wrist=s.handWorld[1];
+        for(unsigned k=0;k<3;++k) wrist[12+k]-=s.root[12+k];
+        if(Delta(old[1],now[1],Identity(),rightDelta) && Inverse(rotation,inverseRoot)) {
+            entry.rightNeutral=Multiply(wrist,rightDelta);
+            if(fc2vr::recoil::DrawRotation(recoilDraw.forward,recoilDraw.up,Read3(entry.rightNeutral.data()+12),
+                recoilDraw.pitch,entry.kickWorld)) {
+                entry.kickModel=Multiply(Multiply(rotation,entry.kickWorld),inverseRoot);
+                entry.recoilReady=detail::Rigid(entry.kickModel);
+            }
+        }
+    }
+    if(!chestOnly && s.contact.valid) {
         if(!unjam_contact::Current(s.contact.snapshot,render)
             ||!fc2vr::unjam_pose::LatePair(s.contact.snapshot.geometry,old[1],now[1],old[0],now[0],
                 s.contact.palmInLeft,s.contact.correction,s.contact.push,
                 s.contact.snapshot.sweepValid?&s.contact.snapshot.previousPalm:nullptr)) return false;
     }
+    if(scopeCorrected && s.frame.weapon==scopeCorrectionWeapon
+        && !fc2vr::physical_scope::StabilizeControllers(now,scopeCorrection,render.twoHand,scopeShift)) return false;
     for(int side=0;side<3;++side) {
         const unsigned bit=1u<<side;
         if(!(required&bit) || (entry.computed&bit)) continue;
@@ -214,10 +289,35 @@ static bool Deltas(const Source& s,Matrix out[3],Matrix* worldDelta=nullptr,int 
             entry.delta[side]=hold_detail::Blend(entry.delta[side],toGun,blend);
             entry.world[side]=hold_detail::Blend(entry.world[side],toGunWorld,blend);
         }
+        if(side==2 && s.quietTorso) {
+            Matrix inverseRoot;
+            if(Inverse(rotation,inverseRoot)) {
+                entry.delta[side]=Multiply(s.torsoCorrection,entry.delta[side]);
+                const auto worldCorrection=Multiply(Multiply(inverseRoot,s.torsoCorrection),rotation);
+                entry.world[side]=Multiply(worldCorrection,entry.world[side]);
+            }
+        }
+        if(entry.recoilReady && (side==1 || (side==0 && s.frame.twoHand))) {
+            entry.delta[side]=Multiply(entry.delta[side],entry.kickModel);
+            entry.world[side]=Multiply(entry.world[side],entry.kickWorld);
+        }
         entry.valid|=bit;
     }
     if((entry.valid&required)!=required) return false;
     memcpy(out,entry.delta,sizeof entry.delta);if(worldDelta) *worldDelta=entry.world[attachmentSide];return true;
+}
+static void ReportRecoilDraw(const Source& source,unsigned lane) {
+    if(!g_c.cameraKickTrace || recoilDraw.pitch<=0 || (recoilReports&lane)) return;
+    for(const auto& entry:cached) if(entry.body==source.body && entry.recoilReady && (entry.valid&2u)) {
+        recoilReports|=lane;
+        if(g_c.cameraKickTrace!=1 || !g_diagLog) return;
+        const auto wrist=Multiply(entry.rightNeutral,entry.kickWorld);
+        const auto gap=fc2vr::tracking::Subtract(Read3(wrist.data()+12),Read3(entry.rightNeutral.data()+12));
+        LOG("recoil draw: frame=%llu %s pitch=%.2f wristShift=%.3fmm",
+            (unsigned long long)render.frameSequence,lane==1?"wrist skin":"weapon model",
+            fc2vr::recoil::RotationDegrees(entry.kickWorld),1000.f*std::sqrt(fc2vr::tracking::DotProduct(gap,gap)));
+        return;
+    }
 }
 static uint8_t* Entity(uint8_t* gfx) {
     if(!gfx || IsBadReadPtr(gfx+8,4)) return nullptr;
@@ -229,6 +329,29 @@ static bool Dirty(uint8_t* provider) {
     auto bits=*(uint64_t**)(provider+0x24);const unsigned bit=provider[0x28];
     if(bit>=64 || !bits || IsBadWritePtr(bits,8)) return false;
     *bits|=uint64_t(1)<<bit;return true;
+}
+static bool CaptureSkin(const uint64_t* handle) {
+    if(!scopeCapture.active||!handle||IsBadReadPtr(handle,8))return false;
+    for(unsigned i=0;i<scopeCapture.skins;++i)if(scopeCapture.skin[i]==*handle)return true;
+    return false;
+}
+static bool CaptureSource(const Source& source) {
+    return scopeCapture.active && source.skeleton==scopeCapture.skeleton && source.graphics==scopeCapture.graphics
+        && source.frame.weapon==scopeCapture.weapon
+        && fc2vr::authority::Fresh(source.frame.source,scopeCapture.source,GetTickCount64(),1);
+}
+static void MaskCaptureProvider(uint8_t* provider,unsigned size) {
+    if(!scopeCapture.active||!provider||!size||size>48*48
+        ||IsBadReadPtr(provider,0x30+size)||IsBadWritePtr(provider+0x30,size)||!Dirty(provider))return;
+    CaptureProvider* lease=nullptr;
+    for(unsigned i=0;i<captureProviderCount;++i)if(captureProviders[i].identity.provider==reinterpret_cast<uintptr_t>(provider)){lease=&captureProviders[i];break;}
+    if(!lease) {
+        if(captureProviderCount==MaxCaptureProviders)return;
+        lease=&captureProviders[captureProviderCount++];
+        *lease={};
+    }
+    lease->Mask({reinterpret_cast<uintptr_t>(provider),*(uintptr_t*)provider,
+        *(uintptr_t*)(provider+0x24),provider[0x28],size},provider+0x30);
 }
 static void Record(unsigned kind,uint8_t* provider,const Source& s,const Matrix* delta,int side=-1) {
     if(!g_captureActive || !g_captureRecord || !g_captureActive()) return;
@@ -248,9 +371,130 @@ static Get_t originalGet=nullptr;static SkinWorker_t originalWorker=nullptr;
 static SkinFill_t originalFill=nullptr;static Cache_t originalCache=nullptr;static Publish_t originalPublish=nullptr;
 static Get_t writeGet=nullptr;
 
+// Crossbow render meshes are skinned. Prove their FRAME model against the
+// actual worker output, instead of borrowing an independently sampled pose.
+static bool WeaponSkinHandles(uint64_t* output,unsigned& count) {
+    count=0;if(!g_wGfx||IsBadReadPtr(g_wGfx+0x120,8))return false;
+    auto entries=*(uint8_t***)(g_wGfx+0x120);const unsigned n=*(unsigned*)(g_wGfx+0x124);
+    if(!entries||!n||n>64||IsBadReadPtr(entries,n*4))return false;
+    for(unsigned i=0;i<n;++i) {
+        if(!entries[i]||IsBadReadPtr(entries[i]+0xc,8))return false;
+        output[count++]=*(uint64_t*)(entries[i]+0xc);
+    }
+    return true;
+}
+// Native attachment bones stay in gameplay-role order. Only the local player's
+// skin palette consumes the opposite anatomical joint. A matched finger keeps
+// its source wrist pivot, so curling it cannot move the sight, bolt or magazine.
+struct HandSkin {
+    Bone* worker=nullptr;
+    uint32_t count=0;
+    int partner[MaxBones]{}, wrist[MaxBones]{};
+    int role[MaxBones]{};
+    Vec3 lateral[2]{};
+    int wristIndex[2]{};
+    Matrix wristModel[2]{};
+    std::bitset<MaxBones> wheelBones;
+    Matrix wheelModel[MaxBones]{};
+};
+static HandSkin handSkin;
+static std::atomic<const Bone*> skinRigOwner{nullptr};
+
+static void SetSkinRig(Bone* worker,Bone* bones,int n) {
+    auto& rig=handSkin;
+    rig={};
+    if(!worker || n<=0 || n>int(MaxBones)) return;
+    std::fill_n(rig.partner,n,-1);
+    std::fill_n(rig.wrist,n,-1);
+    auto pair=[&](int l,int r,bool fingers=false) {
+        if(l<0 || r<0 || l>=n || r>=n || l==r) return;
+        rig.partner[l]=r;rig.partner[r]=l;rig.role[l]=1;rig.role[r]=0;
+        if(fingers){rig.wrist[l]=g_slot[12];rig.wrist[r]=g_slot[20];}
+    };
+    const int wristL=g_slot[20],wristR=g_slot[12];
+    int left[15],right[15];
+    if(wristL<0 || wristR<0 || wristL>=n || wristR>=n
+        || !MatchPlayerFingers(bones,n,wristL,0,left) || !MatchPlayerFingers(bones,n,wristR,1,right)) return;
+    pair(g_slot[19],g_slot[15]);pair(g_slot[18],g_slot[14]);pair(g_slot[17],g_slot[13]);
+    pair(wristL,wristR,true);
+    for(int i=0;i<15;++i) pair(left[i],right[i],true);
+    // The remaining skin weights are spread over four forearm twists, two
+    // upper-arm twists and an elbow follower on each side of the player rig.
+    // All four forearm twists share one parent. Parent-only matching leaves
+    // the sleeve stretched across the player when the wrists exchange roles.
+    constexpr uint32_t twists[][2]={
+        {0x42867873,0xc5b955ef},{0x9d57f549,0xcb2294a2},
+        {0xb8c10abf,0x3ffe2723},{0xc9df36d4,0x9faa573f},
+        {0x1fb7f041,0x2839bed0},{0x57f85f4e,0x607611df},
+        {0x9fdfd67e,0xa83e31ed}
+    };
+    for(unsigned t=0;t<std::size(twists);++t) {
+        int ids[2]={-1,-1};
+        for(int i=0;i<n;++i) for(int side=0;side<2;++side) if(bones[i].hash==twists[t][side]) {
+            if(ids[side]>=0)return;
+            ids[side]=i;
+        }
+        if(ids[0]<0 || ids[1]<0) return;
+        for(int side=0;side<2;++side) {
+            const int target=t<4 || t==6 ? g_slot[side?13:17] : g_slot[side?14:18];
+            if((t==6?g_follow[ids[side]]:bones[ids[side]].parent)!=target)return;
+        }
+        pair(ids[0],ids[1]);
+    }
+    rig.worker=worker;rig.count=n;rig.wristIndex[0]=wristL;rig.wristIndex[1]=wristR;
+    LOG("handedness: local skin paired joints=%d bones=%d",int(std::count_if(rig.partner,rig.partner+n,[](int b){return b>=0;})),n);
+}
+static inline void UpdateHandSkin(Bone* worker,Bone* bones,int n,const Frame& f,const M4& invRoot,
+                                  const M4* wheel,const std::bitset<512>& wheelBones) {
+    if(!installed || !f.leftHanded) return;
+    Lock();
+    if(handSkin.worker!=worker || handSkin.count!=unsigned(n)) SetSkinRig(worker,bones,n);
+    if(handSkin.worker) {
+        handSkin.wheelBones=wheelBones;
+        if(wheel && wheelBones.any()) for(int i=0;i<n;++i) if(wheelBones.test(i) && handSkin.partner[i]>=0) {
+            const auto model=Mul(wheel[i],invRoot);
+            handSkin.wheelModel[i]=Affine(Read(model.m));
+        }
+        for(int role=0;role<2;++role) {
+            const auto axis=f.game.Direction(Read3(role?f.aimR:f.laimR));
+            auto column=[&](int i) {return axis.x*invRoot.m[0][i]+axis.y*invRoot.m[1][i]+axis.z*invRoot.m[2][i];};
+            Vec3 normal{column(0),column(1),column(2)};
+            const float length=std::sqrt(DotProduct(normal,normal));
+            if(length>.0001f) normal=Scale(normal,1.f/length);
+            handSkin.lateral[role]=normal;
+            handSkin.wristModel[role]=Affine(Read(bones[g_slot[role?12:20]].model));
+        }
+    }
+    skinRigOwner.store(handSkin.worker);
+    Unlock();
+}
+static int PresentedBone(const Bone* bones,int bone) {
+    if(handSkin.worker!=bones || bone<0 || unsigned(bone)>=handSkin.count || handSkin.partner[bone]<0) return bone;
+    return handSkin.partner[bone];
+}
+static void ApplyHandSkin(Matrix* dst,const Bone* bones,const Matrix* bind,const int32_t* remap,unsigned count,bool skipBind) {
+    for(unsigned i=0;i<count;++i) {
+        const int id=remap[i],from=PresentedBone(bones,id);
+        if(from==id)continue;
+        if(handSkin.wheelBones.test(id)) {
+            const auto& pose=handSkin.wheelModel[id];
+            dst[i]=skipBind?pose:Multiply(Affine(bind[i]),pose);
+            continue;
+        }
+        Matrix pose=Affine(Read(bones[from].model));
+        const int wrist=handSkin.wrist[id];
+        const Vec3 pivot=Read3(wrist>=0?bones[wrist].model+12:pose.data()+12);
+        const auto axis=handSkin.lateral[handSkin.role[id]];
+        if(!detail::Finite(axis) || DotProduct(axis,axis)<.99f)continue;
+        pose=MirrorSkinJoint(pose,pivot,axis);
+        dst[i]=skipBind?pose:Multiply(Affine(bind[i]),pose);
+    }
+}
 static void __cdecl Worker(Matrix* dst,const Bone* bones,const Matrix* bind,const int32_t* remap,unsigned count,bool skipBind) {
     originalWorker(dst,bones,bind,remap,count,skipBind);
-    if(!installed || !bones || bones!=ownerBones || !count || count>MaxSkin || !dst || !remap) return;
+    if(freecam::Active()) return;
+    if(!installed || !bones || !count || count>MaxSkin || !dst || !remap) return;
+    if(bones!=ownerBones && (!fc2vr::handedness::LeftHanded() || bones!=skinRigOwner.load())) return;
     InterlockedIncrement(&workerSeen);
     if(IsBadReadPtr(dst,count*64)||IsBadReadPtr(remap,count*4)||(!skipBind && (!bind||IsBadReadPtr(bind,count*64)))) return;
     Lock();const Pose* match=nullptr;bool ambiguous=false;
@@ -271,10 +515,14 @@ static void __cdecl Worker(Matrix* dst,const Bone* bones,const Matrix* bind,cons
         if(match && !Equivalent(match->source,candidate.source)) { ambiguous=true;break; }
         if(!match) match=&candidate;
     }
+    const bool mirror=fc2vr::handedness::LeftHanded() && handSkin.worker==bones
+        && Near(Affine(Read(bones[handSkin.wristIndex[1]].model)),handSkin.wristModel[1])
+        && Near(Affine(Read(bones[handSkin.wristIndex[0]].model)),handSkin.wristModel[0]);
+    if(mirror) ApplyHandSkin(dst,bones,bind,remap,count,skipBind);
     if(match && !ambiguous) {
         auto& saved=skins[skinNext++%Resources];saved.source=match->source;saved.output=dst;saved.count=count;
         memcpy(saved.raw,dst,count*64);
-        for(unsigned i=0;i<count;++i) saved.side[i]=match->side[remap[i]];
+        for(unsigned i=0;i<count;++i) saved.side[i]=match->side[mirror?PresentedBone(bones,remap[i]):remap[i]];
         InterlockedIncrement(&workerMatched);
     }
     Unlock();
@@ -307,6 +555,7 @@ static uint8_t* __fastcall Cache(uint8_t* self,void* edx,const uint64_t* subset)
     // Also refill on disabled/non-eye draws: a cached visual correction must
     // never survive a switch to menus, scopes or tracking loss.
     for(unsigned i=0;i<skinHandleCount;++i) if(skinHandles[i]==handle) { provider[0x940]=1;break; }
+    if(CaptureSkin(&handle))provider[0x940]=1;
     Unlock();
     if (dlss_skin::InEye() && subset)
         dlss_skin::Provider(reinterpret_cast<uintptr_t>(provider), handle, *subset,
@@ -322,13 +571,14 @@ static void __fastcall Fill(uint8_t* self,void* edx,const uint64_t* handle,const
                 dlss_skin::ProviderFilled(reinterpret_cast<uintptr_t>(provider), provider + 0x30);
         }
     } capture{self};
-    if(!eye || !self || !remap || IsBadReadPtr(remap,8)) return;
+    if((!eye&&!scopeCapture.active) || !self || !remap || IsBadReadPtr(remap,8)) return;
     const auto indices=*(uint16_t**)remap;const unsigned count=*(unsigned*)(remap+4);
     if(!indices || !count || count>48 || IsBadReadPtr(indices,count*2) || IsBadWritePtr(self+0x30,count*48)) return;
+    if(CaptureSkin(handle)){MaskCaptureProvider(self,count*48);return;}
     Lock();const auto saved=FindSkin(handle);Matrix delta[7];for(auto& d:delta)d=Identity();
     if(saved && Deltas(saved->source,delta)) {
         const bool boat=saved->source.frame.boatDriver!=0;
-        Packed output[48];bool valid=true,corrected=false;
+        Packed output[48];bool valid=true,corrected=false,rightHand=false;
         for(int arm=0;arm<2;++arm) if(saved->source.arms[arm].valid)
             valid=valid&&ArticulateArm(saved->source.arms[arm],delta[2],delta[arm],delta[3+2*arm],delta[4+2*arm]);
         for(unsigned i=0;i<count && valid;++i) {
@@ -340,10 +590,11 @@ static void __fastcall Fill(uint8_t* self,void* edx,const uint64_t* handle,const
             }
             Packed native{};valid=Pack(Affine(saved->raw[index]),native);output[i]=native;
             if(side>6||(side>=3&&!saved->source.arms[(side-3)/2].valid)){valid=false;break;}
-            if(valid && side>=0) {valid=ApplyPacked(native,delta[side],output[i]);corrected=true;}
+            if(valid && side>=0) {valid=ApplyPacked(native,delta[side],output[i]);corrected=true;rightHand|=side==1;}
         }
         if(valid && (!boat || corrected) && Dirty(self)) {
             memcpy(self+0x30,output,count*48);InterlockedIncrement(&skinDraws);Record(1,self,saved->source,delta);
+            if(rightHand)ReportRecoilDraw(saved->source,1);
             if(boat) InterlockedIncrement(&boatLeftDraws);
             if(saved->source.frame.twoHand) InterlockedIncrement(&supportedDraws);
             if(saved->source.frame.map) InterlockedIncrement(&mapDraws);
@@ -354,9 +605,11 @@ static void __fastcall Fill(uint8_t* self,void* edx,const uint64_t* handle,const
 }
 #include "arms_overlay.inl"
 static void __fastcall Publish(uint8_t* gfx,void* edx) {
+    if(freecam::Active()) {originalPublish(gfx,edx);return;}
+    if(gfx==g_wGfx)physical_scope_native::Maintain(reinterpret_cast<uintptr_t>(g_curWeapon),reinterpret_cast<uintptr_t>(gfx));
     const auto hood=PublishRepairHoodParts(gfx);
     special_reload::PublishMortarPose(gfx);
-    originalPublish(gfx,edx);
+    cockpit_wheel::Present(gfx,edx,originalPublish);
     CompleteRepairHoodParts(gfx,hood);
     if(!installed || !writeGet || !gfx) return;
     const bool map=controls::MapPresentation() && controls::MapControls() && !controls::PhoneOut() && !controls::VehicleMode();
@@ -365,8 +618,9 @@ static void __fastcall Publish(uint8_t* gfx,void* edx) {
     const bool gadget=(!g_curWeapon || native_throw::OwnedGraphics(gfx)) && !controls::VehicleMode() && !controls::LoadingControls()
         && (controls::NormalControls() || phone);
     const auto* heldMortarRound=special_reload::HeldMortarRound(gfx);
-    if(!map && !gadget && !heldMortarRound && (gfx!=g_wGfx || !g_curWeapon)
-        && HeldLauncherRig()==fc2vr::launchers::Rig::None)return;
+    const bool holster=gfx!=g_wGfx && fc2vr::handedness::LeftHanded() && fc2vr::stowed_graphics::Contains(gfx);
+    if(!holster && !map && !gadget && !heldMortarRound && (gfx!=g_wGfx || !g_curWeapon)
+        && HeldLauncherRig()==fc2vr::launchers::Rig::None && !HeldCrossbowRig())return;
     if(IsBadReadPtr(gfx,0x1B0)) return;
     InterlockedIncrement(&worldSeen);
     auto* playerGfx=(uint8_t*)g_playerGfx;
@@ -380,8 +634,11 @@ static void __fastcall Publish(uint8_t* gfx,void* edx) {
     const int bone=*(int*)(attachment+0x1C);
     const bool mortarRound=direct && attachment==heldMortarRound && bone==g_slot[20];
     const bool launcherRound=!direct && LoadedLauncherRound(*(uint8_t**)(parentHandle+12),bone);
-    if(!direct && !map && !launcherRound)return;
-    if(launcherRound) {Lock();QueueGadgetDepth(gfx,ent);Unlock();}
+    const bool crossbowRound=!direct && LoadedCrossbowRound(gfx,*(uint8_t**)(parentHandle+12),bone);
+    const bool loadedRound=launcherRound||crossbowRound;
+    if(!direct && !map && !loadedRound)return;
+    if(holster && !direct)return;
+    if(loadedRound) {Lock();QueueGadgetDepth(gfx,ent);Unlock();}
     const auto hand=Affine(Read(attachment+0x40)),offset=Affine(Read(attachment+0x80)),world=Affine(Read(gfx+0x170));
     const bool weaponParts=direct&&gfx==g_wGfx&&g_curWeapon;
     auto referenceHand=hand;
@@ -396,24 +653,55 @@ static void __fastcall Publish(uint8_t* gfx,void* edx) {
         && Near(Affine(Read(ent+0x30)),world,0.0005f) && Near(Multiply(offset,hand),world,0.0005f));
     if(!worldMatches&&!weaponParts)return;
     AttachmentSource nested{};
-    if(!direct && !MapChildAttachment(ent,hand,nested,launcherRound))return;
+    if(!direct && !MapChildAttachment(ent,hand,nested,loadedRound))return;
     auto parts=*(uint8_t***)(gfx+0x30);const unsigned count=*(unsigned*)(gfx+0x34);
     if(!parts || !count || count>32 || IsBadReadPtr(parts,count*4)) return;
     Lock();const Source* match=nullptr;const Source* support=nullptr;bool ambiguous=false;int side=-1;
     if(!direct) { match=&nested.source;side=nested.side; }
     for(unsigned p=0;direct && p<History;++p) {
-        const auto& s=poses[(poseNext+History-1-p)%History].source;
+        const auto& pose=poses[(poseNext+History-1-p)%History];
+        const auto& s=pose.source;
         if(!s.body||s.graphics!=(uintptr_t)g_playerGfx||s.frame.weapon!=g_curWeapon||s.frame.map!=map||s.frame.phone!=phone)continue;
         if(weaponParts&&!support&&bone==s.hand[1]&&s.hand[0]>=0&&s.frame.leftValid)support=&s;
         if(!worldMatches||ambiguous)continue;
         const bool stowed=native_throw::OwnedGraphics(gfx) && bone==s.chest && s.chestLate;
-        const int candidateSide=stowed?2:bone==s.hand[1]?1:bone==s.hand[0]?0:-1;
-        if(candidateSide<0||(!map&&!gadget&&!mortarRound&&candidateSide!=1)
-            ||!Near(stowed?s.chestWorld:s.handWorld[candidateSide],referenceHand,0.0005f))continue;
+        const bool onBody=holster && s.frame.leftHanded && s.chestLate && bone>=0 && unsigned(bone)<pose.count
+            && bone!=s.hand[0] && bone!=s.hand[1] && pose.side[bone]<=2
+            && Near(Multiply(pose.models[bone],s.root),referenceHand,.0005f);
+        if(holster && !onBody)continue;
+        const int candidateSide=(stowed||onBody)?2:bone==s.hand[1]?1:bone==s.hand[0]?0:-1;
+        if(candidateSide<0||(!onBody&&!map&&!gadget&&!mortarRound&&candidateSide!=1)
+            ||(!onBody&&!Near(stowed?s.chestWorld:s.handWorld[candidateSide],referenceHand,0.0005f)))continue;
         if(match && (side!=candidateSide || !Equivalent(*match,s,side))) { ambiguous=true;continue; }
         if(!match) { match=&s;side=candidateSide; }
     }
     const bool ordinary=match&&!ambiguous;
+    const auto* heldProfile=weaponParts?fc2vr::physical_scope::Find(g_typeKey):nullptr;
+    if(weaponParts && ordinary && side==1 && CrossbowPresentationEnabled()
+        && !IsBadReadPtr(gfx+0x100,16)) {
+        const auto* bones=*(Bone**)(gfx+0x100);
+        const auto n=*(int*)(gfx+0x10c);
+        if(n==fc2vr::crossbow_attachment::Count && bones && !IsBadReadPtr(bones,n*sizeof(Bone))
+            && fc2vr::crossbow_attachment::Model(bones,n)) {
+            auto socket=Multiply(Affine(Read(bones[fc2vr::crossbow_attachment::Socket].model)),world);
+            for(int i=0;i<3;++i)socket[12+i]+=.22f*socket[4+i];
+            if(detail::Rigid(socket))boltSeat={*match,socket,reinterpret_cast<uintptr_t>(gfx)};
+        }
+    }
+    if(optic_trials::ObserveLens() && heldProfile && ordinary && side==1 && !IsBadReadPtr(gfx+0x100,16)) {
+        // Resolve the socket on the actual held model. A skinned mesh has no
+        // rigid FRAME render part, even when every lens vertex uses that bone.
+        const auto* bones=*(Bone**)(gfx+0x100);
+        const unsigned n=*(unsigned*)(gfx+0x10c);
+        const unsigned index=unsigned(heldProfile->frameBone);
+        if(bones && index<n && n<=64 && !IsBadReadPtr(bones,n*sizeof(Bone))
+            && bones[index].hash==heldProfile->frameName
+            && (!heldProfile->skinned || fc2vr::crossbow_attachment::Model(bones,n))) {
+            const auto frame=Multiply(Affine(Read(bones[index].model)),world);
+            if(detail::Rigid(frame))
+                physicalLens={*match,frame,frame,{},g_typeKey,reinterpret_cast<uintptr_t>(gfx),true,heldProfile->skinned};
+        }
+    }
     if(ordinary||support) {
         if(ordinary&&(map||gadget)) QueueGadgetDepth(gfx,ent);
         if(ordinary&&map&&direct) RememberMapGraphics(ent,gfx);
@@ -436,6 +724,8 @@ static void __fastcall Publish(uint8_t* gfx,void* edx) {
             auto primitive=writeGet((void*)sites.primitivePool,nullptr,(uint64_t*)(proxy+0x1C));
             if(!primitive || IsBadReadPtr(primitive+0x70,8)) continue;
             const uint64_t handle=*(uint64_t*)(primitive+0x70);
+            const bool bindWrist=!detached && weaponParts && support && !support->rightWristPinned
+                && !support->contact.valid && detail::Rigid(offset);
             if(!detached&&!ordinary) {
                 // A return to the gun retires the detached draw even if the
                 // right-hand publication is missing on this frame.
@@ -443,17 +733,47 @@ static void __fastcall Publish(uint8_t* gfx,void* edx) {
                     prior.source.frame.source={};
                     prior.shell={};
                 }
-                continue;
+                if(!bindWrist) continue;
             }
             const auto resource=writeGet((void*)sites.worldPool,nullptr,&handle);
             if(!resource || IsBadReadPtr(resource+0x10,0x4C)) continue;
             const auto raw=Affine(Read(resource+0x10));const auto fraction=Read3((float*)(resource+0x50));
             auto combined=raw;combined[12]+=fraction.x;combined[13]+=fraction.y;combined[14]+=fraction.z;
-            if(!detached&&!Near(combined,Multiply(Affine(Read(part+0x40)),world),0.0005f)) continue;
+            const auto partModel=Affine(Read(part+0x40));
+            if(!detached&&!Near(combined,Multiply(partModel,world),0.0005f)) continue;
+            const auto wristLocal=bindWrist?Multiply(partModel,offset):Matrix{};
+            const bool verifiedWrist=bindWrist && detail::Affine(wristLocal);
+            if(!detached&&!ordinary&&!verifiedWrist) continue;
+            if(optic_trials::ObserveLens() && ordinary && weaponParts && !detached && side==1) {
+                const auto* profile=fc2vr::physical_scope::Find(g_typeKey);
+                // FRAME is CRC32 of the exact authored node name. The source is
+                // this same resource's final native publication, not a second
+                // reconstruction from a controller or a cached rest pose.
+                Matrix lensRaw=raw,lensCombined=combined;
+                bool framePart=profile && !profile->skinned && partBone==profile->frameBone
+                    && *(uint32_t*)(part+0x0c)==profile->frameName;
+                if(framePart && detail::Rigid(lensCombined)) {
+                    if(physicalLens.source.body==match->body && physicalLens.key==g_typeKey
+                        && physicalLens.graphics==reinterpret_cast<uintptr_t>(gfx)) {
+                        if(!Near(physicalLens.frame,lensCombined,0.0005f))physicalLens.valid=false;
+                    } else physicalLens={*match,lensCombined,lensRaw,fraction,g_typeKey,reinterpret_cast<uintptr_t>(gfx),true,false};
+                }
+            }
             // Display markers cannot evict the accepted direct attachment path.
-            auto& w=(direct||launcherRound) ? worlds[worldNext++%Resources] : markerWorlds[markerWorldNext++%MarkerResources];
-            w.source=detached&&!launcherRound&&!mortarRound?*support:*match;w.handle=handle;w.raw=raw;w.fraction=fraction;
-            w.side=detached?0:side;w.nested=!direct;w.shell=ammo;
+            auto& w=(direct||loadedRound) ? worlds[worldNext++%Resources] : markerWorlds[markerWorldNext++%MarkerResources];
+            w.wristBoundOnly=!ordinary&&!detached;
+            w.source=w.wristBoundOnly || (detached&&!launcherRound&&!mortarRound)?*support:*match;
+            w.handle=handle;w.raw=raw;w.fraction=fraction;
+            w.holsterGraphics=holster?gfx:nullptr;
+            if(holster) {
+                const auto& chest=match->chestWorld;
+                const auto lateral=Read3(chest.data()+8);
+                const auto fromChest=Subtract(Read3(world.data()+12),Read3(chest.data()+12));
+                w.holsterShift=Scale(lateral,-2.f*DotProduct(fromChest,lateral));
+            }
+            w.side=detached?0:w.wristBoundOnly?1:side;w.nested=!direct;w.shell=ammo;
+            w.weaponGraphics=verifiedWrist?gfx:nullptr;
+            w.wristLocal=wristLocal;
             w.roundGraphics=launcherRound||mortarRound?gfx:nullptr;w.mortarRound=mortarRound?attachment:nullptr;
             // Detached ammo can change hand/pouch/hidden state without a
             // native part-matrix change (the animation may already have restored
@@ -482,11 +802,20 @@ static bool SameRigidPart(const World& w,const Matrix& raw,Vec3 fraction) {
     return nearPosition(12,w.fraction.x,fraction.x) && nearPosition(13,w.fraction.y,fraction.y)
         && nearPosition(14,w.fraction.z,fraction.z);
 }
+static bool StowedOnBack(const ReloadAmmoPresentation& ammo) {
+    return ammo.active && !ammo.held && (ammo.specialBack || (ammo.launcherBack && !ammo.magazinePouch));
+}
+static bool StowedOnChest(const World& w) {
+    return w.shell.active && !w.shell.held && !StowedOnBack(w.shell) && w.source.chestLate;
+}
 static void PresentWorld(uint8_t* resource,const uint64_t* handle,unsigned slot) {
     if(!resource || !handle || IsBadReadPtr(resource,0x5C)||IsBadReadPtr(handle,8)) return;
     const auto raw=Affine(Read(resource+0x10));const auto fraction=Read3((float*)(resource+0x50));
     Lock();const World* match=nullptr;bool owned=false,ambiguous=false;
-    const World* rounded=nullptr;bool roundedAmbiguous=false;
+    const World* rounded=nullptr;
+    const World* firingPart=nullptr;
+    bool roundedAmbiguous=false, newestPublication=true;
+    bool captureOwned=false;
     const unsigned bit=MarkerBit(*handle);
     const unsigned markers=(markerMask[bit/64]&(uint64_t(1)<<(bit%64))) ? (std::min)(markerWorldNext,MarkerResources) : 0;
     for(unsigned i=0;i<Resources+markers;++i) {
@@ -494,6 +823,17 @@ static void PresentWorld(uint8_t* resource,const uint64_t* handle,unsigned slot)
             : markerWorlds[(markerWorldNext+MarkerResources-1-(i-Resources))%MarkerResources];
         if(!w.source.body || w.handle!=*handle) continue;
         owned=true;
+        if(CaptureSource(w.source))captureOwned=true;
+        if(newestPublication) {
+            newestPublication=false;
+            // The native firing animation can displace the world part from
+            // the wrist snapshot. The exact local weapon/attachment publisher
+            // still knows its wrist-local mount for this handle.
+            if(recoilDraw.pitch>0 && w.weaponGraphics && w.weaponGraphics==g_wGfx
+                && w.source.frame.weapon==g_curWeapon && Compatible(w.source)) firingPart=&w;
+        }
+        if(w.wristBoundOnly) continue;
+        if(w.holsterGraphics && (!render.leftHanded || !fc2vr::stowed_graphics::Contains(w.holsterGraphics)))continue;
         if(w.mortarRound && (special_reload::HeldMortarRound(w.roundGraphics)!=w.mortarRound
             || !render.source.supportSqueeze || w.source.frame.source.supportSqueeze!=render.source.supportSqueeze))continue;
         if(w.shell.launcherBack) {
@@ -502,7 +842,8 @@ static void PresentWorld(uint8_t* resource,const uint64_t* handle,unsigned slot)
                 || live.visible!=w.shell.visible || live.magazinePouch!=w.shell.magazinePouch)continue;
         }
         const bool sameWorld=!memcmp(w.raw.data(),raw.data(),64)&&!memcmp(&w.fraction,&fraction,sizeof fraction);
-        if(!Compatible(w.source)) continue;
+        const bool chest=w.side==2 || StowedOnChest(w);
+        if(chest?!CompatibleChest(w.source):!Compatible(w.source)) continue;
         // A held part gets its entire pose from the wrist. Native simulation
         // and eye rendering can publish different raw transforms for that
         // same part. The publisher retires older records for this handle.
@@ -521,10 +862,15 @@ static void PresentWorld(uint8_t* resource,const uint64_t* handle,unsigned slot)
         }
     }
     if(!match && !roundedAmbiguous) match=rounded;
+    const bool fromWrist=(!match || ambiguous) && firingPart;
+    if(fromWrist) {
+        match=firingPart;
+        ambiguous=false;
+    }
     Matrix delta[3],worldDelta;
     const bool stowed=match && match->shell.active && !match->shell.held;
-    const bool back=stowed && (match->shell.specialBack || (match->shell.launcherBack && !match->shell.magazinePouch));
-    const bool moveWithChest=stowed && !back && match->source.chestLate;
+    const bool back=stowed && StowedOnBack(match->shell);
+    const bool moveWithChest=match && StowedOnChest(*match);
     for(auto& d:delta)d=Identity();
     const bool correct=match && !ambiguous && ((stowed && !moveWithChest)
         || Deltas(match->source,delta,&worldDelta,moveWithChest?2:match->side));
@@ -536,7 +882,7 @@ static void PresentWorld(uint8_t* resource,const uint64_t* handle,unsigned slot)
                 auto corrected=raw;
                 if(correct) {
                     if(match->shell.active&&!match->shell.held) {
-                        if(back) corrected=fc2vr::launchers::BackRoundPose(render);
+                        if(back) corrected=fc2vr::launchers::BackRoundPose(render,render.leftHanded);
                         else {
                             const auto& pouch=match->shell.pouch;
                             corrected=match->source.chest>=0 ? Multiply(fc2vr::body_gear::ShellOffset(pouch.center,render.worldScale),
@@ -552,10 +898,14 @@ static void PresentWorld(uint8_t* resource,const uint64_t* handle,unsigned slot)
                         if(match->shell.beltBox)corrected=Multiply(match->shell.grip,corrected);
                         corrected[12]-=fraction.x;corrected[13]-=fraction.y;corrected[14]-=fraction.z;
                     } else {
-                        auto relative=match->shell.active?match->source.handWorld[0]:raw;
+                        auto relative=fromWrist?Multiply(match->wristLocal,match->source.handWorld[1])
+                            :match->shell.active?match->source.handWorld[0]:raw;
+                        if(match->holsterGraphics) {
+                            relative[12]+=match->holsterShift.x;relative[13]+=match->holsterShift.y;relative[14]+=match->holsterShift.z;
+                        }
                         relative[12]-=match->source.root[12];relative[13]-=match->source.root[13];relative[14]-=match->source.root[14];
                         if(match->shell.active)relative=Multiply(match->shell.grip,relative);
-                        else {relative[12]+=fraction.x;relative[13]+=fraction.y;relative[14]+=fraction.z;}
+                        else if(!fromWrist) {relative[12]+=fraction.x;relative[13]+=fraction.y;relative[14]+=fraction.z;}
                         corrected=Multiply(relative,worldDelta);
                         corrected[12]+=match->source.root[12]-fraction.x;corrected[13]+=match->source.root[13]-fraction.y;corrected[14]+=match->source.root[14]-fraction.z;
                         if(!match->shell.active && match->roundGraphics && !match->mortarRound) {
@@ -568,10 +918,12 @@ static void PresentWorld(uint8_t* resource,const uint64_t* handle,unsigned slot)
                 if(detail::Affine(corrected) && Dirty(provider)) {
                     float transpose[16];for(unsigned r=0;r<4;++r) for(unsigned c=0;c<4;++c) transpose[r*4+c]=corrected[c*4+r];
                     memcpy(provider+0x30,transpose,64);
+                    if(captureOwned)MaskCaptureProvider(provider,64);
                     if(correct) {
                         InterlockedIncrement(&worldDraws);
                         if(match->side<2) InterlockedIncrement(&worldHandDraws[match->side]);
-                        Record(2,provider,match->source,delta,match->side);
+                        Record(2,provider,match->source,delta,moveWithChest?2:match->side);
+                        if(match->side==1 && !match->shell.active)ReportRecoilDraw(match->source,2);
                         if(match->nested)InterlockedIncrement(&nestedDraws);
                         if(!match->source.frame.weapon && !match->source.frame.map)InterlockedIncrement(&gadgetDraws);
                         static bool mortarDrawReported=false;
@@ -597,6 +949,156 @@ static uint8_t* __fastcall Get(void* pool,void* edx,const uint64_t* handle) {
 }
 } // namespace late
 
+bool CrossbowBoltForEye(float world[16]) {
+    using namespace late;
+    if(!world || !g_csInit || !CrossbowPresentationEnabled())return false;
+    Lock();
+    const auto& seat=boltSeat;
+    Matrix delta[3],motion;
+    const bool valid=seat.graphics==reinterpret_cast<uintptr_t>(g_wGfx) && seat.source.frame.weapon==g_curWeapon
+        && Deltas(seat.source,delta,&motion,1);
+    if(valid) {
+        auto local=seat.world;
+        for(int i=0;i<3;++i)local[12+i]-=seat.source.root[12+i];
+        auto placed=Multiply(local,motion);
+        for(int i=0;i<3;++i)placed[12+i]+=seat.source.root[12+i];
+        memcpy(world,placed.data(),64);
+    }
+    Unlock();
+    return valid;
+}
+
+bool GetPhysicalScopeLens(PhysicalScopeLens& output,bool presentation) {
+    using namespace late;
+    if(!g_csInit || !PhysicalScopesReady() || freecam::BlocksGameplay())return false;
+    PhysicalScopeLens result;Lock();
+    const auto saved=physicalLens;const auto* profile=fc2vr::physical_scope::Find(saved.key);
+    bool valid=saved.valid && profile && saved.graphics==reinterpret_cast<uintptr_t>(g_wGfx)
+        && saved.source.frame.weapon==g_curWeapon && saved.key==g_typeKey && ModeAllowed(saved.source.frame);
+    auto world=saved.frame;
+    if(valid && presentation) {
+        Matrix delta[3],worldDelta;
+        valid=eye && Deltas(saved.source,delta,&worldDelta,1);
+        if(valid) {
+            world=saved.raw;
+            for(int k=0;k<3;++k)world[12+k]-=saved.source.root[12+k];
+            world[12]+=saved.fraction.x;world[13]+=saved.fraction.y;world[14]+=saved.fraction.z;
+            world=Multiply(world,worldDelta);
+            world[12]+=saved.source.root[12]-saved.fraction.x;
+            world[13]+=saved.source.root[13]-saved.fraction.y;
+            world[14]+=saved.source.root[14]-saved.fraction.z;
+            world[12]+=saved.fraction.x;world[13]+=saved.fraction.y;world[14]+=saved.fraction.z;
+            result.late=true;
+        }
+    }
+    fc2vr::physical_scope::Lens lens;
+    if(valid && fc2vr::physical_scope::BuildLens(*profile,world.data(),lens)) {
+        result.key=saved.key;memcpy(result.frameWorld,world.data(),64);
+        result.center=lens.center;result.right=lens.right;result.up=lens.up;result.forward=lens.forward;result.radius=lens.radius;
+        result.context={presentation?render.source:saved.source.frame.source,saved.source.frame.weapon};
+    } else valid=false;
+    Unlock();
+    if(!valid || !ShotCurrent(result.context.source,result.context.weapon))return false;
+    output=result;return true;
+}
+
+void ClearPhysicalScopeStabilization(bool resetHistory) {
+    if(resetHistory){late::stockFilter.Clear();}
+    if(g_csInit){Lock();g_adsAim={};Unlock();}
+    late::scopeShift={};
+    late::scopeCorrection=fc2vr::presentation::Identity();late::scopeCorrected=false;
+    late::scopeCorrectionWeapon=nullptr;
+    for(auto& c:late::cached)c=late::DeltaCache{};late::cacheNext=0;
+}
+bool StabilizeAdsWeapon() {
+    using namespace late;
+    if(!optic_trials::Stabilization() || !g_csInit || !ready || !controls::SightsUp() || !fc2vr::physical_scope::Find(g_typeKey)
+        || ReloadActive() || ClimbingActive() || controls::MotionSprintCurrent()
+        || freecam::BlocksGameplay()){ClearPhysicalScopeStabilization();return false;}
+    Lock();
+    const Source* source=nullptr;
+    for(unsigned p=0;p<History;++p) {
+        const auto& s=poses[(poseNext+History-1-p)%History].source;
+        if(s.frame.weapon==g_curWeapon && !s.rightWristPinned && !s.contact.valid
+            && s.support.mode!=SupportMode::Charging && Compatible(s)){source=&s;break;}
+    }
+    Matrix target[3],correction=Identity();bool updated=false,stock=false;Vec3 shift{};
+    if(source && !render.fittingHands) {
+        const Vec3 origin{source->root[12],source->root[13],source->root[14]};
+        const fc2vr::physical_scope::StabilizationOwner owner{reinterpret_cast<uintptr_t>(render.weapon),
+            source->skeleton,source->graphics,render.source.generation,
+            {render.source.handGeneration[0],render.source.handGeneration[1]},render.roomEpoch,render.twoHand};
+        const bool controllers=ControllersAt(render,source->support,origin,target);
+        stock=optic_trials::Gunstock() && fc2vr::virtual_gunstock::Sniper(g_typeKey) && render.twoHand && source->support.mode==SupportMode::Rifle;
+        if(controllers && stock) {
+            auto reference=target[1];
+            for(unsigned row=0;row<3;++row){const auto v=render.game.ReferenceDirection({reference[row*4],reference[row*4+1],reference[row*4+2]});reference[row*4]=v.x;reference[row*4+1]=v.y;reference[row*4+2]=v.z;}
+            const auto p=render.game.ReferencePosition({target[1][12]+origin.x,target[1][13]+origin.y,target[1][14]+origin.z});
+            reference[12]=p.x;reference[13]=p.y;reference[14]=p.z;
+            Matrix smoothed,inverse;
+            updated=stockFilter.Update(owner,render.source.sequence,GetTickCount64()*.001,render.worldScale,reference,smoothed);
+            if(updated) {
+                for(unsigned row=0;row<3;++row){const auto v=render.game.Direction({smoothed[row*4],smoothed[row*4+1],smoothed[row*4+2]});smoothed[row*4]=v.x;smoothed[row*4+1]=v.y;smoothed[row*4+2]=v.z;}
+                const auto point=render.game.Position({smoothed[12],smoothed[13],smoothed[14]});
+                shift={point.x-origin.x-target[1][12],point.y-origin.y-target[1][13],point.z-origin.z-target[1][14]};
+                auto raw=target[1];raw[12]=raw[13]=raw[14]=0;smoothed[12]=smoothed[13]=smoothed[14]=0;
+                updated=Inverse(raw,inverse);if(updated)correction=Multiply(inverse,smoothed);
+            }
+        } else {
+            stockFilter.Clear();
+        }
+    }
+    if(updated){
+        scopeCorrection=correction;scopeCorrected=true;scopeCorrectionWeapon=render.weapon;
+        scopeShift=shift;
+        const Vec3 pivot{target[1][12]+source->root[12],target[1][13]+source->root[13],target[1][14]+source->root[14]};
+        g_adsAim={correction,render.game,render.gameplay,
+            render.gameplay.Position(render.game.ReferencePosition(pivot)),render.gameplay.Direction(render.game.ReferenceDirection(shift)),stock,render.source,render.weapon,GetTickCount64(),optic_trials::CorrectionGeneration()};
+    } else {g_adsAim={};scopeCorrected=false;scopeShift={};scopeCorrectionWeapon=nullptr;}
+    for(auto& c:cached)c=DeltaCache{};cacheNext=0;
+    static uint64_t last=0;static unsigned samples=0,applied=0;static float total=0,peak=0;
+    ++samples;
+    if(updated){++applied;const float degrees=fc2vr::physical_scope::RotationAngle(Identity(),correction)*57.29578f;total+=degrees;peak=std::max(peak,degrees);}
+    const auto now=GetTickCount64();
+    if(now-last>3000){last=now;LOG("ADS smoothing: key=%08x stock=%d applied=%u/%u meanDeg=%.3f peakDeg=%.3f shiftMm=%.2f",g_typeKey,int(stock),applied,samples,applied?total/applied:0.f,peak,1000*std::sqrt(shift.x*shift.x+shift.y*shift.y+shift.z*shift.z));samples=applied=0;total=peak=0;}
+    Unlock();return updated;
+}
+bool BeginPhysicalScopeCapture() {
+    using namespace late;
+    if(scopeCapture.active || !physical_scope_native::Enabled())return false;
+    if(!captureProviders)captureProviders.reset(new(std::nothrow) CaptureProvider[MaxCaptureProviders]);
+    if(!captureProviders)return false;
+    PhysicalScopeLens lens;if(!GetPhysicalScopeLens(lens,false))return false;
+    Lock();
+    const auto& source=physicalLens.source;
+    uint64_t weaponHandles[64];unsigned weaponCount=0;
+    const bool weaponSkinsValid=!physicalLens.skinned || WeaponSkinHandles(weaponHandles,weaponCount);
+    const bool valid=physicalLens.valid && source.frame.weapon==lens.context.weapon && skinHandleCount>0 && weaponSkinsValid
+        && source.graphics==reinterpret_cast<uintptr_t>(g_playerGfx)
+        && source.skeleton==reinterpret_cast<uintptr_t>(g_playerSkel);
+    if(valid) {
+        scopeCapture={};scopeCapture.active=true;scopeCapture.weapon=lens.context.weapon;
+        scopeCapture.skeleton=source.skeleton;scopeCapture.graphics=source.graphics;
+        scopeCapture.source=source.frame.source;scopeCapture.skins=skinHandleCount;
+        memcpy(scopeCapture.skin,skinHandles,skinHandleCount*sizeof skinHandles[0]);captureProviderCount=0;
+        for(unsigned i=0;i<weaponCount;++i)scopeCapture.skin[scopeCapture.skins++]=weaponHandles[i];
+    }
+    Unlock();return valid;
+}
+void EndPhysicalScopeCapture() {
+    using namespace late;
+    scopeCapture.active=false;
+    for(unsigned i=captureProviderCount;i>0;--i) {
+        auto& lease=captureProviders[i-1];const auto& id=lease.identity;
+        auto* p=reinterpret_cast<uint8_t*>(id.provider);
+        if(!p||IsBadReadPtr(p,0x30+id.size)||IsBadWritePtr(p+0x30,id.size))continue;
+        const fc2vr::physical_scope::ProviderIdentity current{reinterpret_cast<uintptr_t>(p),
+            *(uintptr_t*)p,*(uintptr_t*)(p+0x24),p[0x28],id.size};
+        if(lease.CanRestore(current,p+0x30)&&Dirty(p))lease.Restore(current,p+0x30);
+    }
+    captureProviderCount=0;scopeCapture={};
+}
+
 bool PresentationMapWorld(uint8_t* graphics,float world[16]) {
     using namespace late;
     if(!installed || !ready || !render.map || !graphics || !world || IsBadReadPtr(graphics+0x170,64)) return false;
@@ -612,11 +1114,76 @@ bool PresentationMapWorld(uint8_t* graphics,float world[16]) {
     memcpy(world,corrected.data(),64);return true;
 }
 
-static void RememberPresentation(uint8_t* skel,uint8_t* gfx,Bone* bones,int n,const M4& root,const float* origin,const Frame& frame,uint64_t bodySequence,const fc2vr::presentation::SupportHold& support,const unjam_contact::Applied& contact,bool rightWristPinned,const fc2vr::tracking::Vec3 (&bendHints)[2]) {
+static void StabilizeTorso(late::Source& source,const fc2vr::presentation::Matrix& chest,
+                            const fc2vr::tracking::NativeViewSample& native) {
+    using namespace fc2vr::tracking;
+    using namespace fc2vr::presentation;
+    static struct {
+        Matrix chest{};
+        uintptr_t skeleton=0, graphics=0, pawn=0, weapon=0;
+        uint64_t room=0;
+        uint32_t stance=0;
+        bool valid=false;
+        double lastShot=0,burstStart=0,burstLast=0;
+    } neutral;
+    const auto& frame=source.frame;
+    if(!frame.bodyYaw.onFoot || !frame.weapon || !native.valid || !native.pawnData
+        || native.weapon!=(uintptr_t)frame.weapon || native.desiredStance!=native.effectiveStance
+        || !detail::Rigid(chest) || source.contact.valid) {
+        neutral.valid=false;
+        return;
+    }
+    const bool same=neutral.skeleton==source.skeleton && neutral.graphics==source.graphics
+        && neutral.pawn==native.pawnData && neutral.weapon==native.weapon
+        && neutral.room==frame.roomEpoch && neutral.stance==native.effectiveStance;
+    if(!same) neutral.valid=false;
+    const double age=native.timeMs-native.shotTimeMs;
+    if(!native.shotSequence || age>=630) {
+        neutral={chest,source.skeleton,source.graphics,native.pawnData,native.weapon,
+                 frame.roomEpoch,native.effectiveStance,true};
+        return;
+    }
+    if(!neutral.valid || age<0) return;
+    // Isolated shots only animate the hands and held gun. Sustained fire can
+    // also drive the stock chest into the eyes. Cancel that lean only after
+    // the same rig has fired two distinct shots in quick succession.
+    if(native.shotTimeMs>neutral.lastShot) {
+        if(neutral.lastShot>0 && native.shotTimeMs-neutral.lastShot<=220) {
+            if(!neutral.burstLast || native.shotTimeMs-neutral.burstLast>=630)
+                neutral.burstStart=native.shotTimeMs;
+            neutral.burstLast=native.shotTimeMs;
+        }
+        neutral.lastShot=native.shotTimeMs;
+    }
+    const double burstAge=native.timeMs-neutral.burstLast;
+    if(!neutral.burstLast || burstAge<0 || burstAge>=630) return;
+
+    // The stock firing pose can pitch the upper torso into the HMD after the
+    // eye has already been stabilized. Restore the quiet chest in model space.
+    // Keep the live pawn root, leg solver, and independent tracked arms.
+    Matrix inv;
+    if(!Inverse(chest,inv)) return;
+    const auto shift=Subtract(Read3(neutral.chest.data()+12),Read3(chest.data()+12));
+    if(DotProduct(shift,shift)>.75f*.75f) return;
+    const float attack=std::clamp(float((native.timeMs-neutral.burstStart)/60),0.f,1.f);
+    const float weight=attack*(1.f-std::clamp(float((burstAge-300)/330),0.f,1.f));
+    const auto torso=weight>=1.f ? neutral.chest : hold_detail::Blend(chest,neutral.chest,weight);
+    source.torsoCorrection=Multiply(inv,torso);
+    source.quietTorso=detail::Rigid(source.torsoCorrection);
+    if(g_diagLog && g_c.cameraKickTrace==1 && source.quietTorso && DotProduct(shift,shift)>.0004f) {
+        static double last=0;
+        if(native.timeMs-last>250) {
+            last=native.timeMs;
+            LOG("recoil torso: restored %.1fmm chest travel",1000.f*std::sqrt(DotProduct(shift,shift))*weight);
+        }
+    }
+}
+
+static void RememberPresentation(uint8_t* skel,uint8_t* gfx,Bone* bones,int n,const M4& root,const float* origin,const Frame& frame,uint64_t bodySequence,const fc2vr::presentation::SupportHold& support,const unjam_contact::Applied& contact,bool rightWristPinned,const fc2vr::tracking::Vec3 (&bendHints)[2],const fc2vr::tracking::NativeViewSample& native) {
     using namespace late;
     const bool boat=BoatFreeLeft(frame);
-    if(!installed || n<=0 || n>int(MaxBones) || !frame.valid || !frame.handValid || !frame.leftValid || !frame.headValid
-        || (!boat && (frame.bonePubSeat || !ModeAllowed(frame))) || (ReloadActive() && !contact.valid)
+    if(freecam::Active() || !installed || n<=0 || n>int(MaxBones) || !frame.valid || !frame.handValid || !frame.leftValid || !frame.headValid
+        || (!boat && (frame.bonePubSeat || !ModeAllowed(frame))) || (!contact.valid && ReloadBlocksShotPresentation(frame))
         || (frame.twoHand && support.mode==SupportMode::None)) return;
     Lock();auto& p=poses[poseNext++%History];p=Pose{};
     p.source.frame=frame;p.source.skeleton=(uintptr_t)skel;p.source.graphics=(uintptr_t)gfx;p.source.body=bodySequence;
@@ -656,6 +1223,7 @@ static void RememberPresentation(uint8_t* skel,uint8_t* gfx,Bone* bones,int n,co
     if(g_chestBone>=0 && g_chestBone<n && bones[g_chestBone].hash==fc2vr::body_gear::ChestKey) {
         p.source.chest=g_chestBone;p.source.chestLate=p.side[g_chestBone]==2;
         p.source.chestWorld=Multiply(p.models[g_chestBone],p.source.root);
+        if(p.source.chestLate && !native.shotKickIsolated) StabilizeTorso(p.source,p.models[g_chestBone],native);
     }
     for(int side=0;side<2;++side) if(p.source.hand[side]>=0 && p.source.hand[side]<n)
         p.source.handWorld[side]=Multiply(p.models[p.source.hand[side]],p.source.root);
@@ -671,13 +1239,25 @@ static void RememberPresentation(uint8_t* skel,uint8_t* gfx,Bone* bones,int n,co
     }
     Unlock();
 }
+RecoilDrawTrace LastRecoilDraw() {
+    return {late::render.frameSequence,late::recoilDraw.pitch,late::recoilReports};
+}
 void PreparePresentation(bool enabled) {
+    static thread_local uint32_t correctionGeneration=0;
+    const auto generation=optic_trials::CorrectionGeneration();
+    if(correctionGeneration!=generation){
+        ClearPhysicalScopeStabilization();correctionGeneration=generation;
+    }
+    late::scopeShift={};
     late::eye=false;late::ready=false;late::renderThread=true;late::overlayViewNext=0;
+    late::recoilDraw={};late::recoilReports=0;
+    late::scopeCorrection=fc2vr::presentation::Identity();late::scopeCorrected=false;
     for(auto& c:late::cached) c=late::DeltaCache{};late::cacheNext=0;
-    if(!late::installed || !enabled) return;
+    if(freecam::Active() || !late::installed || !enabled) return;
     Lock();late::render=g_frame;Unlock();const auto& f=late::render;
     unjam_contact::Snapshot contact;
-    if(ReloadActive() && (f.twoHand || !unjam_contact::Read(f,contact))) return;
+    const bool reloadBlocksShot=ReloadBlocksShotPresentation(f);
+    if(reloadBlocksShot && (f.twoHand || !unjam_contact::Read(f,contact))) return;
     // SteadyCamera=0 deliberately keeps a native-camera anchor (root=false).
     // It must not turn off current-frame gun/arm presentation. Every draw still
     // proves the independent local rig, source freshness and native provenance
@@ -685,6 +1265,7 @@ void PreparePresentation(bool enabled) {
     const bool boat=BoatFreeLeft(f);
     late::ready=f.valid && f.leftValid && f.headValid && f.leftAuthority && f.headAuthority && f.bonePubValid
         && (boat || (f.handValid && f.handAuthority && !f.bonePubSeat && late::ModeAllowed(f)));
+    if(late::ready && !boat && !reloadBlocksShot)late::recoilDraw=SampleDrawRecoil(f);
     static ULONGLONG last=0;const auto now=GetTickCount64();
     if(now-last>5000) { last=now;LOG("interaction-21 late presentation: ready=%d twoHand=%d map=%d phone=%d worker=%ld/%ld skin=%ld supported=%ld mapSkin=%ld phoneSkin=%ld gadgetDraws=%ld worldSources=%ld/%ld worldDraws=%ld left=%ld right=%ld overlaySources=%ld/%ld overlayLeft=%ld overlayRight=%ld markerSources=%ld markerDraws=%ld screenDepth=%ld boatLeft=%ld",late::ready,f.twoHand,f.map,f.phone,
         late::workerMatched,late::workerSeen,late::skinDraws,late::supportedDraws,late::mapDraws,late::phoneDraws,late::gadgetDraws,late::worldMatched,late::worldSeen,late::worldDraws,late::worldHandDraws[0],late::worldHandDraws[1],late::overlayMatched,late::overlaySeen,late::overlayDraws[0],late::overlayDraws[1],late::nestedMatched,late::nestedDraws,late::overlayDepthDraws,late::boatLeftDraws);

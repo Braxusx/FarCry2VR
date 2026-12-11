@@ -1,8 +1,26 @@
 #pragma once
-#include "late_pose.h"
+#include "hold_transition.h"
 
 namespace fc2vr::presentation {
 using FingerPose=std::array<Matrix,15>;
+template<class Bone> inline bool MatchPlayerFingers(const Bone* bones,int n,int wrist,int side,int* ids) {
+    static const uint32_t hashes[15][2]={
+        {0x708401f6,0x14869815},{0xe98d504c,0x8d8fc9af},{0x9e8a60da,0xfa88f939},
+        {0x07e83889,0x3e8f89d2},{0x9ee16933,0xa786d868},{0xe9e659a5,0xd081e8fe},
+        {0x1930e6cb,0x7001c5d2},{0x8039b771,0xe9089468},{0xf73e87e7,0x9e0fa4fe},
+        {0x346aedf6,0x50687415},{0xad63bc4c,0xc96125af},{0xda648cda,0xbe661539},
+        {0x2951af9e,0x4d53367d},{0xb058fe24,0xd45a67c7},{0xc75fceb2,0xa35d5751}};
+    if(n<=0 || n>512 || wrist<0 || wrist>=n)return false;
+    for(int i=0;i<15;++i) {
+        ids[i]=-1;
+        for(int b=0;b<n;++b) if(bones[b].hash==hashes[i][side]) {
+            if(ids[i]>=0)return false;
+            ids[i]=b;
+        }
+        if(ids[i]<0 || bones[ids[i]].parent!=(i%3?ids[i-1]:wrist))return false;
+    }
+    return true;
+}
 // Learn one settled native free-hand shape for this rig. A weapon switch must
 // not replace it with a draw/reload grip. Held items bypass this presentation
 // cache; no local animation matrices or gameplay state are changed.
@@ -81,4 +99,159 @@ inline bool RelaxMonocularFingers(const FingerPose& source,FingerPose& out) {
     out=result;
     return true;
 }
+
+namespace finger_detail {
+using namespace fc2vr::tracking;
+inline Vec3 Position(const Matrix& m) {return {m[12],m[13],m[14]};}
+inline Vec3 Cross(Vec3 a,Vec3 b) {return {a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x};}
+inline float Length(Vec3 v) {return std::sqrt(DotProduct(v,v));}
+inline Vec3 Unit(Vec3 v) {const auto l=Length(v);return l>1e-6f?Scale(v,1/l):Vec3{};}
+struct HandAxes {
+    Vec3 forward{},thumbSide{},palm{};
+    explicit HandAxes(const FingerPose& hand) {
+        const auto index=Position(hand[0]),pinky=Position(hand[9]),thumb=Position(hand[12]);
+        forward=Unit(Add(index,pinky));
+        const auto across=Subtract(index,pinky);
+        thumbSide=Unit(Subtract(across,Scale(forward,DotProduct(across,forward))));
+        palm=Cross(thumbSide,forward);
+        if(DotProduct(Subtract(thumb,index),palm)<0)palm=Scale(palm,-1);
+    }
+};
+inline bool Fits(const FingerPose& pose) {
+    for(unsigned i=0;i<pose.size();++i) {
+        if(!detail::Rigid(pose[i]))return false;
+        const auto d=Subtract(Position(pose[i]),i%3?Position(pose[i-1]):Vec3{});
+        const auto length=Length(d);
+        if(length<.004f || length>(i%3?.09f:.18f))return false;
+    }
+    return true;
+}
+// Align a phalanx while keeping its roll and the original joint spacing.
+inline bool AimDigit(FingerPose& pose,unsigned root,Vec3 proximal,Vec3 middle) {
+    const Vec3 direction[]{Unit(proximal),Unit(middle)};
+    Vec3 anchor=Position(pose[root]);
+    Vec3 axis{};float cosine=1;
+    for(unsigned joint=0;joint<3;++joint) {
+        auto& bone=pose[root+joint];
+        float length=0;
+        if(joint<2) {
+            const auto segment=Subtract(Position(pose[root+joint+1]),Position(bone));
+            length=Length(segment);
+            if(length<.004f)return false;
+            const auto from=Scale(segment,1/length);
+            axis=Cross(from,direction[joint]);cosine=DotProduct(from,direction[joint]);
+            if(cosine<-.995f)return false;
+        }
+        for(unsigned row=0;row<3;++row) {
+            const Vec3 v{bone[row*4],bone[row*4+1],bone[row*4+2]};
+            const auto turn=Cross(axis,v);
+            const auto r=Add(Add(v,turn),Scale(Cross(axis,turn),1/(1+cosine)));
+            bone[row*4]=r.x;bone[row*4+1]=r.y;bone[row*4+2]=r.z;
+        }
+        bone[12]=anchor.x;bone[13]=anchor.y;bone[14]=anchor.z;
+        if(joint<2)anchor=Add(anchor,Scale(direction[joint],length));
+    }
+    return true;
+}
+// Meet at a common target if both digits can reach it. The index and thumb
+// bend in different directions, keeping an opening between their pads.
+inline bool AimTip(FingerPose& pose,unsigned root,Vec3 target,Vec3 bend) {
+    const auto start=Position(pose[root]),first=Position(pose[root+1]),tip=Position(pose[root+2]);
+    const float a=Length(Subtract(first,start)),b=Length(Subtract(tip,first));
+    const auto delta=Subtract(target,start);
+    const auto axis=Unit(delta);
+    bend=Unit(Subtract(bend,Scale(axis,DotProduct(axis,bend))));
+    const float distance=std::clamp(Length(delta),std::fabs(a-b)+.001f,a+b-.001f);
+    const float along=(a*a-b*b+distance*distance)/(2*distance);
+    const auto joint=Add(Scale(axis,along),Scale(bend,std::sqrt(std::max(0.f,a*a-along*along))));
+    return AimDigit(pose,root,joint,Subtract(Scale(axis,distance),joint));
+}
+inline bool ParentSpace(const FingerPose& wrist,FingerPose& local) {
+    for(unsigned i=0;i<wrist.size();++i) {
+        local[i]=wrist[i];
+        if(i%3) {
+            Matrix inverse;
+            if(!Inverse(wrist[i-1],inverse))return false;
+            local[i]=Multiply(wrist[i],inverse);
+        }
+    }
+    return true;
+}
+}
+class FingerGestures {
+    FingerPose rest{},pinch{},point{},fist{},native{};
+    bool ready=false,haveNative=false;
+    float grip=0,trigger=0;
+    double last=0;
+public:
+    bool Ready() const {return ready;}
+    void Release() {grip=trigger=0;last=0;}
+    bool SetRest(const FingerPose& sampled) {
+        using namespace finger_detail;
+        if(!Fits(sampled))return false;
+        const HandAxes h(sampled);
+        if(Length(h.palm)<.9f)return false;
+        auto closed=sampled,pinched=sampled,pointing=sampled;
+        for(unsigned digit=0;digit<4;++digit) {
+            const auto direction=Unit(Add(h.forward,Scale(h.thumbSide,.10f-.065f*digit)));
+            const auto curled=AimDigit(closed,digit*3,Add(Scale(direction,.44f),Scale(h.palm,.90f)),
+                Add(Scale(direction,-.75f),Scale(h.palm,.66f)));
+            if(!curled)return false;
+            if(digit) {
+                for(unsigned joint=0;joint<3;++joint)pointing[digit*3+joint]=closed[digit*3+joint];
+                if(!AimDigit(pinched,digit*3,Add(Scale(direction,.76f),Scale(h.palm,.65f)),
+                    Add(Scale(direction,.12f),Scale(h.palm,.99f))))return false;
+            } else if(!AimDigit(pointing,0,direction,Add(direction,Scale(h.palm,.13f))))return false;
+        }
+        const auto thumb=Position(sampled[12]), index=Position(sampled[0]);
+        const float indexLength=Length(Subtract(Position(sampled[1]),index))
+            +Length(Subtract(Position(sampled[2]),Position(sampled[1])));
+        const auto pinchTarget=Add(Add(index,Scale(h.forward,indexLength*.57f)),
+            Add(Scale(h.palm,indexLength*.64f),Scale(h.thumbSide,indexLength*.13f)));
+        if(!AimTip(pinched,0,pinchTarget,Scale(h.palm,-1))
+            || !AimTip(pinched,12,Subtract(pinchTarget,Scale(h.thumbSide,.009f)),h.thumbSide))return false;
+        const auto thumbRest=Add(Scale(Subtract(index,thumb),.56f),Scale(h.palm,indexLength*.66f));
+        const auto tuck=Add(thumb,thumbRest);
+        if(!AimTip(closed,12,tuck,h.thumbSide) || !AimTip(pointing,12,tuck,h.thumbSide))return false;
+        ready=ParentSpace(sampled,rest)&&ParentSpace(pinched,pinch)&&ParentSpace(pointing,point)&&ParentSpace(closed,fist);
+        return ready;
+    }
+    bool SetNativeFist(const FingerPose& pose) {
+        using namespace finger_detail;
+        if(haveNative || !Fits(pose))return false;
+        const HandAxes axes(pose);
+        // Accept only the curled driving shape. A straight or incomplete
+        // native pose can occur during vehicle entry and changes of owner.
+        unsigned curled=0;
+        for(unsigned i=0;i<12;i+=3) {
+            const auto a=Unit(Subtract(Position(pose[i+1]),Position(pose[i])));
+            const auto b=Unit(Subtract(Position(pose[i+2]),Position(pose[i+1])));
+            if(DotProduct(a,b)<.85f && std::fabs(DotProduct(b,axes.palm))>.28f)++curled;
+        }
+        return haveNative=curled>=3 && ParentSpace(pose,native);
+    }
+    bool Apply(double now,float squeeze,float pull,FingerPose& wrist,bool seated=false) {
+        if(!ready || !std::isfinite(now) || !std::isfinite(squeeze) || !std::isfinite(pull)) {Release();return false;}
+        const double dt=last>0 && now>=last?std::min(now-last,.05):1./90.;
+        last=now;
+        const float amount=1-std::exp(-float(dt)/.045f);
+        auto filter=[amount](float current,float input) {
+            const float target=std::clamp(input,0.f,1.f);
+            const float value=current+(target-current)*amount;
+            return std::fabs(value-target)<.002f?target:value;
+        };
+        grip=filter(grip,squeeze);trigger=filter(trigger,seated?0.f:pull);
+        if(grip==0 && trigger==0 && !seated)return false;
+        for(unsigned i=0;i<wrist.size();++i) {
+            const auto open=hold_detail::Blend(rest[i],pinch[i],grip);
+            auto closed=haveNative?native[i]:fist[i];
+            // The open rig is authoritative for segment lengths and knuckles.
+            for(unsigned k=12;k<15;++k)closed[k]=rest[i][k];
+            const auto active=hold_detail::Blend(point[i],closed,grip);
+            const auto joint=seated?hold_detail::Blend(rest[i],closed,grip):hold_detail::Blend(open,active,trigger);
+            wrist[i]=i%3?Multiply(joint,wrist[i-1]):joint;
+        }
+        return true;
+    }
+};
 }

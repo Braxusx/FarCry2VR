@@ -5,7 +5,7 @@
 #include "pose_authority.h"
 
 namespace fc2vr::special_reload {
-enum class Kind : std::uint8_t {None,Spas,Dart,Pkm,M249,Mgl,Mortar,Flare,Flame};
+enum class Kind : std::uint8_t {None,Spas,Dart,Pkm,M249,Mgl,Mortar,Flare,Flame,Crossbow};
 enum class Grip : std::uint8_t {Free,Action,Ammo,OldBox,Belt};
 enum class Stage : std::uint8_t {Idle,Opened,Seated,Charge,BeltReady};
 
@@ -63,7 +63,7 @@ struct Cycle {
     bool CanTakeAmmo(Kind kind,int missing,int reserve) const {
         if(grip!=Grip::Free || swingStarted || missing<=0 || reserve<=0)return false;
         if(BeltFed(kind))return stage==Stage::Opened && boxRemoved;
-        if(kind==Kind::Spas || kind==Kind::Mortar || kind==Kind::Flame)
+        if(kind==Kind::Spas || kind==Kind::Mortar || kind==Kind::Flame || kind==Kind::Crossbow)
             return stage==Stage::Idle || (kind==Kind::Spas && stage==Stage::Charge);
         return stage==Stage::Opened || (kind==Kind::Mgl && stage==Stage::Seated);
     }
@@ -144,7 +144,7 @@ struct Cycle {
             } else if(actionPress && in.action && CanGrabAction(kind,in.clip,in.missing,in.reserve)) {
                 gripUntil=0;
                 grip=Grip::Action;atStop=false;start=in.motion;out.actionGrab=true;
-            } else if(in.pouch && (press || (kind==Kind::Mortar && !mortarGripUsed))
+            } else if(in.pouch && (press || (kind==Kind::Crossbow && actionPress) || (kind==Kind::Mortar && !mortarGripUsed))
                 && CanTakeAmmo(kind,in.missing,in.reserve)) {
                 mortarGripUsed=kind==Kind::Mortar;
                 gripUntil=0;

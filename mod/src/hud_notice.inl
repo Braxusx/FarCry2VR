@@ -112,6 +112,56 @@ struct Binding {
     }
 };
 static Binding floating,objective,ammo,grenade;
+static Binding reload;
+static Geometry reloadOriginal{};
+static ULONGLONG reloadRetryAt=0;
+
+static bool OwnsReloadMovie(const Binding& placement,const uint8_t* native) {
+    uint8_t **first,**end;
+    if(!native || !UiChildren(placement.area,first,end) || end-first!=2) return false;
+    unsigned index=0;
+    if(!Child(placement.area,0x47cc8c92,index)) return false; // Action metadata.
+    auto* movie=Child(placement.area,0x7f2649f0,index);
+    auto* instance=movie?Read<uint8_t*>(movie,0x14):nullptr;
+    return instance && !IsBadReadPtr(instance,0x40) && Read<uint8_t*>(instance,4)==movie
+        && Read<uint8_t*>(instance,0x3c)==native && !IsBadReadPtr(native,0x54)
+        && Read<uint32_t>(native,8)==0x41de1a6d;
+}
+static void RestoreReload(uint8_t* root) {
+    if(reload.live && ammo.AreaAttached(root)) reload.RestoreReachable(ammo.area,reloadOriginal);
+    reload={};reloadRetryAt=0;
+}
+static void BindReload(uint8_t* ammoArea,const uint8_t* native) {
+    // The prompt movie has four animated placement keys. Its dedicated
+    // wrapper has one static key shared by the prompt and its action metadata.
+    unsigned index=0;
+    constexpr uint32_t elementId=0x9136ee8b;
+    auto* element=Child(ammoArea,elementId,index);
+    if(!element) return;
+    auto** keys=Read<uint8_t**>(element,0x1c);
+    if(!keys || Read<uint8_t**>(element,0x20)!=keys+1 || IsBadReadPtr(keys,sizeof(void*))
+        || !*keys || IsBadReadPtr(*keys,0x18)) return;
+    auto* state=Read<uint8_t*>(*keys,0x14);
+    if(!state || IsBadReadPtr(state,0x34)) return;
+    const auto original=ReadGeometry(state);
+    if(original.scaleX!=1 || original.scaleY!=1) return;
+    Binding found;
+    if(found.Bind(ammoArea,elementId,Read<uint32_t>(*keys,8),0,original) && OwnsReloadMovie(found,native)) {
+        reload=found;reloadOriginal=original;
+    }
+}
+static void UpdateReload(uint8_t* root,const uint8_t* native,bool wrist) {
+    if(reload.live && (!wrist || !ammo.AreaAttached(root) || !reload.OwnedBy(ammo.area)
+        || !OwnsReloadMovie(reload,native))) RestoreReload(root);
+    if(!reload.live && wrist && native && ammo.AreaAttached(root)) {
+        const auto now=GetTickCount64();
+        if(now>=reloadRetryAt) {
+            reloadRetryAt=now+500;
+            BindReload(ammo.area,native);
+        }
+    }
+    if(reload.live) reload.Set({reloadOriginal.x,reloadOriginal.y,0,0});
+}
 static constexpr Geometry grenadeOriginal{79,0,1,1};
 static constexpr Geometry objectiveOriginal{129,18,1,1};
 static bool styled=false,inkAvailable=false;
@@ -185,14 +235,16 @@ static void BeforeSetup(uint8_t* root) {
     // keys still reached from the incoming root, before the game rebinds them.
     if(root && root==boundRoot) {
         RestoreInk(root);
+        RestoreReload(root);
         floating.RestoreReachable(root,fc2vr::hud_notice::FloatingOriginal);
         ReleaseObjective(root);
         if(ammo.AreaAttached(root)) grenade.RestoreReachable(ammo.area,grenadeOriginal);
     }
     Forget();
 }
-static void Update(uint8_t* root,bool wrist,float aspect,uint8_t* nativeObjective=nullptr,uint8_t* nativeGrenade=nullptr) {
-    if(root!=boundRoot) {Forget();boundRoot=root;}
+static void Update(uint8_t* root,bool wrist,float aspect,uint8_t* nativeObjective=nullptr,
+    uint8_t* nativeGrenade=nullptr,uint8_t* nativeReload=nullptr) {
+    if(root!=boundRoot) {RestoreReload(root);Forget();boundRoot=root;}
     if(!root) return;
     if(floating.live && (!floating.OwnedBy(root) || (styled && Read<uint8_t*>(floating.text,8)!=editStates[0]))) {
         RestoreInk(root);
@@ -201,6 +253,7 @@ static void Update(uint8_t* root,bool wrist,float aspect,uint8_t* nativeObjectiv
     }
     if(objective.live && !objective.OwnedBy(root)) {ReleaseObjective(root);retryAt=0;}
     if(ammo.live && !ammo.OwnedBy(root)) {
+        RestoreReload(root);
         if(ammo.AreaAttached(root)) grenade.RestoreReachable(ammo.area,grenadeOriginal);
         ammo={};grenade={};retryAt=0;
     }
@@ -211,14 +264,14 @@ static void Update(uint8_t* root,bool wrist,float aspect,uint8_t* nativeObjectiv
         ReleaseObjective(root);
         lastNativeObjective=nativeObjective;retryAt=0;
     }
-    if(!floating.live || !objective.live || (nativeGrenade && !grenade.live)) {
+    if(!floating.live || !objective.live || (nativeGrenade && !grenade.live) || (wrist && nativeReload && !ammo.live)) {
         const auto now=GetTickCount64();
         if(now>=retryAt) {
             retryAt=now+500;
             if(!IsBadReadPtr(root,0x4c) && Read<uint32_t>(root,8)==0xf2cdba4c) {
                 // The animated counter and both throwable icons live in this
                 // single static placement in the standard and widescreen HUDs.
-                if(nativeGrenade && !ammo.live && !ammo.Bind(root,0x4fa801e9,0x3160d7f8,0,{835,666,1,1}))
+                if((nativeGrenade || (wrist && nativeReload)) && !ammo.live && !ammo.Bind(root,0x4fa801e9,0x3160d7f8,0,{835,666,1,1}))
                     ammo.Bind(root,0x4fa801e9,0x3160d7f8,0,{965,682,1,1});
                 if(nativeGrenade && ammo.live && !grenade.live) {
                     Binding found;
@@ -238,6 +291,7 @@ static void Update(uint8_t* root,bool wrist,float aspect,uint8_t* nativeObjectiv
     }
     floating.Set(wrist?fc2vr::hud_notice::FloatingGeometry(aspect):fc2vr::hud_notice::FloatingOriginal);
     grenade.Set(wrist?Geometry{79,0,0,0}:grenadeOriginal);
+    UpdateReload(root,nativeReload,wrist);
     SetFloatingInk(wrist);
     const unsigned objectiveFrame=objective.Frame();
     const bool showObjective=nativeObjective==objective.area && objectiveFrame>0 && objectiveFrame<30

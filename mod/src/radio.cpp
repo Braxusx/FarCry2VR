@@ -331,20 +331,27 @@ fc2vr::radio::Gestures g_gestures;
 fc2vr::radio::Presence g_presence;
 
 DWORD WINAPI Run(LPVOID) {
+    const auto tracks=Scan(g_root);
+    if(tracks.empty()) {
+        g_count.store(0);
+        LOG("radio: no music found in %s", Utf8(g_root).c_str());
+        return 0;
+    }
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     const bool mf = g_mf.Load() && SUCCEEDED(g_mf.startup(MF_VERSION, MFSTARTUP_LITE));
-    std::vector<std::wstring> tracks;
-    if (mf) tracks = Scan(g_root);
-    else LOG("radio: Windows Media Foundation is not available (Windows N without the Media Feature Pack?); the radio is off");
+    if(!mf) {
+        LOG("radio: Windows Media Foundation unavailable");
+        CoUninitialize();
+        return 0;
+    }
     g_count.store(int(tracks.size()));
-    if (tracks.empty()) LOG("radio: no music found in %s", Utf8(g_root).c_str());
-    else LOG("radio: %u tracks in %s", unsigned(tracks.size()), Utf8(g_root).c_str());
+    LOG("radio: %u tracks in %s",unsigned(tracks.size()),Utf8(g_root).c_str());
 
     std::vector<ArchivedAnnouncement> gameAnnouncements;
     std::vector<std::wstring> extraAnnouncements;
     if (!g_settings.announceEvery) {
         LOG("radio: announcements disabled by configuration");
-    } else if (mf) {
+    } else {
         try {
             gameAnnouncements = LoadGameAnnouncements(g_bin);
         } catch (const std::exception& error) {
@@ -408,7 +415,6 @@ DWORD WINAPI Run(LPVOID) {
     };
 
     while (!g_quit.load()) {
-        if (!count) { Sleep(200); continue; }
         const TrackChange change = TakeTrackChange();
         if (change.requested) {
             completedTracks = 0;
@@ -519,7 +525,7 @@ void Init(const char* modDir, const Settings& settings) {
     g_settings = settings;
     g_volume.store(std::max(0.f, std::min(1.f, settings.volume)));
     if (!settings.enabled || g_started) {
-        if (!settings.enabled) { g_count.store(0); LOG("radio: off (Radio=0)"); }
+        if (!settings.enabled) LOG("radio: off (Radio=0)");
         return;
     }
     wchar_t wide[MAX_PATH] = {};
@@ -532,7 +538,7 @@ void Init(const char* modDir, const Settings& settings) {
     CreateDirectoryW(g_root.c_str(), nullptr);   // so players can find where the music goes
     g_started = true;
     if (HANDLE thread = CreateThread(nullptr, 0, Run, nullptr, 0, nullptr)) CloseHandle(thread);
-    else { g_count.store(0); LOG("radio: could not start its thread"); return; }
+    else { LOG("radio: could not start its thread"); return; }
     LOG("radio: ready (volume %.2f, hold %u ms; up = next, down = previous, two quick downs = on/off)",
         g_volume.load(), settings.holdMs);
 }

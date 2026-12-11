@@ -37,7 +37,7 @@ static bool DrawWeaponTestMenu(const xr::FrameViews& fv) {
     } else {
         snprintf(row,sizeof row,"Held weapon condition: %d%%",fc2vr::weapon_test::Conditions[menu.condition]);line(row,99);
         line("Right stick: left/right gun, up/down condition",142);
-        line("A: give selected weapon (then draw it)",180);
+        line(fc2vr::weapon_test::Weapons[menu.weapon].pickup ? "A: place pickup on clear ground ahead" : "A: give selected weapon (then draw it)",180);
         line("X: apply condition   |   Right stick click: vehicles",214);
     }
     line("B: close",250);

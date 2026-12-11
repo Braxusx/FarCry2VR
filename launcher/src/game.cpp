@@ -1,6 +1,7 @@
 // game.cpp - see game.h
 #include "game.h"
 #include "assets/install.h"
+#include "assets/driver_install.h"
 #include "assets/assets.h"
 #include "launch_target.h"
 #include "../../mod/src/notebook_persistence.h"
@@ -343,6 +344,7 @@ static const char* LegacyVersion(const std::string& digest) {
 State Check(const Game& g) {
     State s;
     if (!g.valid) return s;
+    s.driverPatch = InspectDriverPatch(g);
     std::string rec, bytes;
     ReadFileAll(Join(g.bin, kRecord), rec);
     s.installedVersion = RecordValue(rec, "version");
@@ -472,6 +474,11 @@ Report Install(const Game& g) {
     try { proxyHash = assets::Sha256(proxy.data, proxy.size); }
     catch (const std::exception& e) { Add(r, 'x', e.what()); return r; }
     if (!InstallRuntimeAndAssets(g, proxy, s.foreignDinput, r)) return r;
+    if (s.driverPatch == DriverPatch::Stock || s.driverPatch == DriverPatch::Recovery) {
+        if (!ChangeDriverPatch(g, DriverOperation::ModInstall, r)) return r;
+    } else if (s.driverPatch == DriverPatch::Unsupported || s.driverPatch == DriverPatch::Overridden) {
+        Add(r, '!', "Driver sidearm unavailable with the current vehicle files.");
+    }
     CreateDirectoryW(Join(g.bin, L"fc2vr_dlss").c_str(), nullptr);
     for (const auto& f : kFiles) {
         if (f.id == IDR_DINPUT8 || f.id == IDR_OPENXR) continue;
@@ -513,6 +520,7 @@ Report Uninstall(const Game& g, bool deleteIni) {
     if (!lock.Acquire(g, r)) return r;
     const State s = Check(g);
     if (s.unreadableDinput) { Add(r, 'x', "Couldn't read dinput8.dll. Close applications using it and retry."); return r; }
+    if (!ChangeDriverPatch(g,DriverOperation::ModUninstall,r)) return r;
     if (!s.installed && !s.backupPresent && !Exists(Join(g.bin, kRecord)) && !Exists(Join(g.bin, L"fc2vr_assets.txt")) && !Exists(Join(g.bin, SharedRuntimeLedger))) {
         Add(r, '+', "No Far Cry 2 VR installation was found to remove.");
         return r;
@@ -560,6 +568,18 @@ static bool ReadResult(const std::wstring& path, Report& r) {
     size_t p = s.find('\n'); while (p != std::string::npos && p + 1 < s.size()) { size_t e = s.find('\n', p + 1); r.lines.push_back(s.substr(p + 1, e == std::string::npos ? std::string::npos : e - p - 1)); p = e; }
     return true;
 }
+static Report Dispatch(const Game& game,const std::string& operation,bool deleteIni) {
+    if(operation=="install") return Install(game);
+    if(operation=="uninstall") return Uninstall(game,deleteIni);
+    Report result;
+    if(operation!="driver-on" && operation!="driver-off") { Add(result,'x',"Unknown launcher operation."); return result; }
+    if(!game.valid) { Add(result,'x',"Select a Far Cry 2 installation first."); return result; }
+    if(GameRunning()) { Add(result,'x',"Close Far Cry 2 before changing driver sidearm support."); return result; }
+    InstallLock lock;
+    if(lock.Acquire(game,result))
+        ChangeDriverPatch(game,operation=="driver-on" ? DriverOperation::Enable : DriverOperation::Restore,result);
+    return result;
+}
 int ElevatedMain(int argc, wchar_t** argv);   // used by main.cpp
 int ElevatedMain(int argc, wchar_t** argv) {
     std::wstring op, game, result; bool delIni = false;
@@ -571,7 +591,7 @@ int ElevatedMain(int argc, wchar_t** argv) {
     }
     Game g = Inspect(game);
     bool savedPrefs = !g.valid || UseGameProfile(g);
-    Report r = op == L"install" ? Install(g) : op == L"uninstall" ? Uninstall(g, delIni) : Report{ false, false, { "x unknown operation" } };
+    Report r = Dispatch(g,Narrow(op),delIni);
     if (!savedPrefs) r.lines.push_back("! Launcher preferences for this game are available for this session only.");
     if (!result.empty()) WriteResult(result, r);
     return r.ok ? 0 : r.accessDenied ? 3 : 2;
@@ -617,7 +637,7 @@ Report RunPackageInstaller(const Game& game, const std::wstring& package, bool e
 }
 Report RunOperation(const Game& g, const char* op, bool deleteIni) {
     if (!Check(g).needsElevation) {
-        Report r = !strcmp(op, "install") ? Install(g) : Uninstall(g, deleteIni);
+        Report r = Dispatch(g,op,deleteIni);
         if (!(r.accessDenied && !IsElevated())) return r;
     }
     wchar_t self[MAX_PATH];
@@ -641,18 +661,25 @@ bool Launch(const Game& g, const LaunchOptions& o, std::string& err) {
     std::vector<wchar_t> buf(cmd.begin(), cmd.end()); buf.push_back(0);
     Log("launch: %s (core limit %d)", Narrow(cmd).c_str(), o.coreLimit);
     std::vector<wchar_t> environment;
-    if (!o.xrRuntime.empty() && Exists(o.xrRuntime)) {
+    const bool overrideRuntime = !o.xrRuntime.empty() && Exists(o.xrRuntime);
+    if (overrideRuntime || o.freecam || GetEnvironmentVariableW(L"FC2VR_FREECAM", nullptr, 0)) {
         const auto inherited = GetEnvironmentStringsW();
         if (!inherited) { err = ErrText(GetLastError()); return false; }
         std::vector<std::wstring> entries;
-        for (auto* p = inherited; *p; p += wcslen(p) + 1)
-            if (_wcsnicmp(p, L"XR_RUNTIME_JSON=", 16) != 0) entries.emplace_back(p);
+        constexpr wchar_t captureKey[] = L"FC2VR_FREECAM=";
+        for (auto* p = inherited; *p; p += wcslen(p) + 1) {
+            if (!_wcsnicmp(p, captureKey, _countof(captureKey) - 1)) continue;
+            if (overrideRuntime && !_wcsnicmp(p, L"XR_RUNTIME_JSON=", 16)) continue;
+            entries.emplace_back(p);
+        }
         FreeEnvironmentStringsW(inherited);
-        entries.emplace_back(L"XR_RUNTIME_JSON=" + o.xrRuntime);
+        if (o.freecam) entries.emplace_back(L"FC2VR_FREECAM=1");
+        if (overrideRuntime) entries.emplace_back(L"XR_RUNTIME_JSON=" + o.xrRuntime);
         std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) { return _wcsicmp(a.c_str(), b.c_str()) < 0; });
         for (const auto& entry : entries) environment.insert(environment.end(), entry.c_str(), entry.c_str() + entry.size() + 1);
+        if (entries.empty()) environment.push_back(0);
         environment.push_back(0);
-        Log("launch: OpenXR runtime %s", Narrow(o.xrRuntime).c_str());
+        if (overrideRuntime) Log("launch: OpenXR runtime %s", Narrow(o.xrRuntime).c_str());
     }
     BOOL created = CreateProcessW(exe.c_str(), buf.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
                                   environment.empty() ? nullptr : environment.data(), g.bin.c_str(), &si, &pi);

@@ -3,6 +3,7 @@
 namespace wrist_ammo {
 using Microsoft::WRL::ComPtr;
 struct Panel { V3 center{},right{},up{}; float width=0; };
+static constexpr float FirearmAspect=float(xr::WAmmoH)/xr::WAmmoW;
 struct Params {
     float center[4],right[4],up[4],distance[4],depthMapping[4];
 };
@@ -164,7 +165,7 @@ static void Draw(const Panel& weapon,const Panel& throwable,const Panel& volume,
         g_dev10->PSSetShaderResources(1,1,&ink);
         g_dev10->Draw(4,0);
     };
-    if(weapon.width>0) drawPanel(weapon,float(xr::WAmmoH)/xr::WAmmoW,firearm.Bind(g_dev10));
+    if(weapon.width>0) drawPanel(weapon,FirearmAspect,firearm.Bind(g_dev10));
     if(throwable.width>0) drawPanel(throwable,float(xr::GrenH)/xr::GrenW,grenade.Bind(g_dev10));
     if(volume.width>0)drawPanel(volume,4,slider.Bind(g_dev10));
     if(buttons.width>0)drawPanel(buttons,4,radioButtons.Bind(g_dev10));

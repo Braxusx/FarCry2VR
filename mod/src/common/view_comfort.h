@@ -5,6 +5,7 @@
 namespace fc2vr::tracking {
 struct ViewComfortResult {
     GameBasis basis{};
+    BodyAnchor bodyAnchor{};
     bool active=false, yawSuppressed=false, positionSuppressed=false;
 };
 
@@ -19,8 +20,9 @@ class ShotViewComfort {
     std::uint32_t desiredStance=0, effectiveStance=0;
     std::uint64_t lastSequence=0, lastShot=0;
     double lastTime=0, latestShotTime=0, settledSince=-1;
-    Vec3 baselineOffset{}; // right, forward, up in native LookAngles heading
+    Vec3 baselineOffset{},previousRoot{},previousOffset{}; // baseline offset in native right, forward and up
     float baselineYaw=0;
+    bool trackingOwnsHeading=false;
     ViewComfortResult cached{};
 
     static bool Finite(Vec3 v) { return std::isfinite(v.x)&&std::isfinite(v.y)&&std::isfinite(v.z); }
@@ -38,7 +40,7 @@ class ShotViewComfort {
         const auto offset=Subtract(raw.P,Root(scene));
         return {DotProduct(offset,source.R),DotProduct(offset,source.F),offset.z};
     }
-    static bool Valid(const GameBasis& raw,const BodyPose& scene) {
+    static bool Valid(const GameBasis& raw,const BodyPose& scene,bool exactCamera=true) {
         const auto& native=scene.nativeView;
         if(!scene.valid || !scene.sequence || !scene.skeleton || !scene.graphics || !native.valid
             || !native.pawnData || !native.weapon || !std::isfinite(scene.timeMs)
@@ -51,7 +53,8 @@ class ShotViewComfort {
         if(native.shotSequence && (!std::isfinite(native.shotTimeMs) || native.shotTimeMs<=0
             || native.shotTimeMs>scene.timeMs+2)) return false;
         const auto error=Subtract(raw.P,scene.camera);
-        if(DotProduct(error,error)>0.0000011f) return false; // preserve the 1 mm native match
+        const float matchRadiusSquared=exactCamera?.0000011f:.0064f;
+        if(DotProduct(error,error)>matchRadiusSquared) return false;
         // Desired/effective LookAngles agreed throughout the measured GOG run.
         // A different native control blend needs its own evidence, not a guess.
         return std::fabs(Wrap(native.angles[2]-native.angles[8]))<=0.000872665f;
@@ -72,25 +75,50 @@ class ShotViewComfort {
 public:
     void Reset() { *this=ShotViewComfort{}; }
 
-    ViewComfortResult Update(const GameBasis& raw,const BodyPose& scene,bool eligible) {
+    ViewComfortResult Update(const GameBasis& raw,const BodyPose& queued,bool eligible,
+                             const BodyPose* newest=nullptr,double now=0,bool trackedHeading=false) {
+        if(haveOwner && trackingOwnsHeading!=trackedHeading) Reset();
         ViewComfortResult result{raw};
-        if(!eligible || !Valid(raw,scene)
+        const bool exact=Valid(raw,queued);
+        const bool freshRoot=eligible && haveBaseline && newest
+            && SameOwner(*newest) && Valid(raw,*newest,false)
+            && newest->sequence>=lastSequence && now>=newest->timeMs && now-newest->timeMs<=50;
+        const bool recentShot=freshRoot && newest->nativeView.shotSequence
+            && newest->nativeView.shotTimeMs<=now && now-newest->nativeView.shotTimeMs<350;
+        const bool queuedUsable=exact && (!SameOwner(queued) || queued.sequence>=lastSequence);
+        const bool queuedBehindShot=recentShot && queued.nativeView.shotSequence<newest->nativeView.shotSequence;
+        // A queued draw can still identify the pre-shot Camera bone after the
+        // local rig has fired. Once following a firing rig, an older queued
+        // sample must not reset the pre-shot baseline or reintroduce the kick.
+        const auto rootStep=freshRoot ? Subtract(Root(*newest),previousRoot) : Vec3{};
+        const bool recover=freshRoot && (active || recentShot)
+            && (!queuedUsable || queuedBehindShot) && DotProduct(rootStep,rootStep)<.01f;
+        const BodyPose& scene=recover?*newest:queued;
+        if(!eligible || (!queuedUsable && !recover)
             || scene.nativeView.desiredStance!=scene.nativeView.effectiveStance) {
             Reset();return result;
         }
         const auto& native=scene.nativeView;
         if(!SameOwner(scene) || scene.sequence<lastSequence || scene.timeMs<lastTime
             || (lastTime>0 && scene.timeMs-lastTime>250) || native.shotSequence<lastShot) {
-            Reset();SeedOwner(scene);
+            Reset();SeedOwner(scene);trackingOwnsHeading=trackedHeading;
         }
-        if(scene.sequence==lastSequence) return active ? cached : result;
+        if(scene.sequence==lastSequence) {
+            if(!active) return result;
+            result=cached;
+            if(trackedHeading) { result.basis.R=raw.R;result.basis.U=raw.U;result.basis.F=raw.F; }
+            return result;
+        }
 
         // Static Euler evidence and 240 captured deliberate-turn frames establish
         // this conversion: native LookAngles Z rotates a +Y forward direction.
         const float yaw=Wrap(native.angles[2]+pi*.5f);
         const auto source=Heading(yaw,Root(scene));
         const auto offset=Offset(raw,scene,source);
-        const float residual=Wrap(std::atan2(raw.F.y,raw.F.x)-yaw);
+        // With headset body turning, BodyYawBasis has already removed the
+        // physical turn from the camera. LookAngles still includes it.
+        // Use that angle only to carry the eye offset around the pawn.
+        const float residual=trackedHeading ? 0.f : Wrap(std::atan2(raw.F.y,raw.F.x)-yaw);
         const double age=native.shotSequence ? scene.timeMs-native.shotTimeMs : maximumRecoveryMs+1;
         const bool newShot=native.shotSequence>lastShot;
         if(newShot && haveBaseline && age>=-2 && age<250) {
@@ -101,11 +129,15 @@ public:
         if(active) {
             const auto difference=Subtract(offset,baselineOffset);
             const float distance2=DotProduct(difference,difference);
+            const auto step=Subtract(offset,previousOffset);
             const float angle=std::fabs(Wrap(residual-baselineYaw));
             const double sinceShot=scene.timeMs-latestShotTime;
-            // A stance/posture change missed by the enum, incompatible camera,
-            // or stale shot must never freeze a native transition in the headset.
-            if(distance2>0.08f*0.08f || angle>15*pi/180 || sinceShot>maximumRecoveryMs) {
+            // Sustained fire produces a gradual stock camera offset, well above
+            // 8 cm with the M249. Keep the pre-shot offset through that drift.
+            // A discontinuous step or posture change still ends the correction.
+            const bool discontinuity=DotProduct(step,step)>.07f*.07f;
+            if(discontinuity || distance2>.40f*.40f || std::fabs(difference.z)>.12f
+                || angle>15*pi/180 || sinceShot>maximumRecoveryMs) {
                 active=false;haveBaseline=false;settledSince=-1;
             } else {
                 const bool settled=sinceShot>=minimumRecoveryMs
@@ -116,17 +148,20 @@ public:
                 if(active) {
                     const auto position=Add(Add(Add(Root(scene),Scale(source.R,baselineOffset.x)),
                         Scale(source.F,baselineOffset.y)),Vec3{0,0,baselineOffset.z});
-                    result.basis=Heading(Wrap(yaw+baselineYaw),position);
-                    result.active=result.yawSuppressed=result.positionSuppressed=true;
+                    if(!trackedHeading) result.basis=Heading(Wrap(yaw+baselineYaw),position);
+                    result.basis.P=position;
+                    result.bodyAnchor=AnchorFor(scene,true);
+                    result.active=result.positionSuppressed=true;
+                    result.yawSuppressed=!trackedHeading;
                 }
             }
         }
         // Never learn a baseline from the first frame of an already active shot.
         // Between confirmed shots retain the exact native view, including turns.
-        if(!active && age>=minimumRecoveryMs && std::fabs(residual)<=15*pi/180) {
+        if(exact && !active && age>=minimumRecoveryMs && std::fabs(residual)<=15*pi/180) {
             baselineOffset=offset;baselineYaw=residual;haveBaseline=true;
         }
-        lastSequence=scene.sequence;lastTime=scene.timeMs;cached=result;
+        previousRoot=Root(scene);previousOffset=offset;lastSequence=scene.sequence;lastTime=scene.timeMs;cached=result;
         return result;
     }
 };

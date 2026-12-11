@@ -1,7 +1,6 @@
 #pragma once
 #include <cstdint>
 #include <cmath>
-#include <algorithm>
 
 namespace fc2vr::turret {
 // Generates native Use edges only. Never owns native mount state or position.
@@ -18,7 +17,7 @@ class Grab {
     Phase phase=Phase::Rearm;
     uint64_t deadline=0, target=0, releaseSince=0, exitEarliest=0;
     uint64_t generation=0,handGeneration[2]{};
-    bool steadyEntry=false;
+    bool steadyEntry=false,exitArmed=false;
 public:
     void Reset() { *this={}; }
     void Pause() {
@@ -57,7 +56,7 @@ public:
         }
         if (phase==Phase::Ready) {
             if(!both) {target=deadline=0;return {false,candidate};}
-            if (i.mounted) {phase=Phase::Held;releaseSince=0;return {false,true};}
+            if (i.mounted) {phase=Phase::Held;exitArmed=true;releaseSince=0;return {false,true};}
             if (target && (target!=i.target || i.now>=deadline)) {Reset();return {false,candidate,true};}
             if (candidate) {
                 phase=Phase::Entering;target=i.target;deadline=i.now+2000;
@@ -73,15 +72,20 @@ public:
         }
         if (phase==Phase::Entering) {
             if (i.mounted) {
-                phase=Phase::Held;releaseSince=0;
-                if(released) exitEarliest=std::max(exitEarliest,i.now+180);
+                target=deadline=0;
+                // A tap used to enter often ends before the native animation
+                // does. Only two grips held while mounted can arm release-to-exit.
+                if(released) {phase=Phase::Ready;return {false,false,true};}
+                phase=Phase::Held;exitArmed=both;releaseSince=0;
             }
             else if (i.now>=deadline || (target && i.target && i.target!=target)) { Reset(); return {false,candidate,true}; }
             else return {false,true};
         }
         if (phase==Phase::Held) {
             if (!i.mounted) { Reset(); return {false,candidate,true}; }
+            if (both) exitArmed=true;
             if (!released) releaseSince=0;
+            else if (!exitArmed) {phase=Phase::Ready;return {false,false};}
             else if (!releaseSince) releaseSince=i.now;
             // Brief debounce avoids sending use twice during entry/grip noise.
             else if (i.now-releaseSince>=80 && i.now>=exitEarliest) {

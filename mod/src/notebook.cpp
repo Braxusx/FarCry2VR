@@ -139,7 +139,7 @@ constexpr size_t kMaxControls = 14; // Plus Apply, Discard and hint: 17 visible 
 constexpr unsigned kChoiceValues[] = {0,1,2,3,4,5,6,7,8};
 
 struct PageState;
-enum class Action { Open, Apply, Discard, HandFit, FitActor, Alignment, SaveAlignment, ReloadAlignment, LiveAlignment, OpenSetup, Immersive, Classic, NextSetup, FinishSetup, Back };
+enum class Action { Open, Apply, Discard, HandFit, FitActor, OpenSetup, KeepSetup, Immersive, Classic, NextSetup, FinishSetup, Back };
 struct Handler {
     void** table = nullptr;
     PageState* owner = nullptr;
@@ -158,13 +158,8 @@ struct PageState {
     Values staged{};
     notebook::Mask visibleMask = 0;
     Handler children[kPageCount - 1]{};
-    Handler actorButton{}, apply{}, discard{}, alignment{}, saveAlignment{}, reloadAlignment{}, liveAlignment{};
-    bool showingAlignment=false, rebuild=false;
-    Values returnEdits{};
-    Mask returnMask{};
-    fc2vr::alignment::Weapon alignmentWeapon{};
-    std::array<void*,4> angles{};
-    fc2vr::alignment::Sliders seededAngles{};
+    Handler actorButton{}, apply{}, discard{}, handFit{};
+    bool rebuild=false;
     wchar_t titleText[128]{};
     void* pendingPage = nullptr;
     void* resumeFitPage = nullptr;
@@ -511,41 +506,6 @@ int ActionButton(PageState& state, Handler& handler, Action action, const wchar_
     return Native<AddButtonFn>(0x00ca2920)(state.object,label,1,&handler);
 }
 #include "notebook_setup.inl"
-bool BuildAlignment(PageState& state) {
-    SetTitle(state,L"Weapon alignment");
-    state.alignmentWeapon={};
-    state.angles={};
-    if(g_callbacks.readAlignment && g_callbacks.readAlignment(state.alignmentWeapon)) {
-        static constexpr const wchar_t* labels[]={L"Gun left / right",L"Gun down / up",L"Dot left / right",L"Dot down / up"};
-        const auto values=fc2vr::alignment::Display(state.alignmentWeapon);
-        for(size_t i=0;i<values.size();++i) {
-            char slot[16];std::snprintf(slot,sizeof slot,"FCSE_SLIDER_%02u",unsigned(i+1));
-            auto* slider=Native<SliderFn>(0x00ca4da0)(state.object,labels[i],"SETTING_LABEL_LIST",slot,-100,100,1,nullptr);
-            if(!BoundSlider(slider)) return false;
-            state.angles[i]=slider;SetValue(slider,values[i]);
-            if(!GetValue(slider,state.seededAngles[i])) return false;
-            Native<VisibleFn>(0x00aa0a90)(state.cells[1][i],1);
-        }
-        ActionButton(state,state.saveAlignment,Action::SaveAlignment,L"Save for this gun");
-        ActionButton(state,state.reloadAlignment,Action::ReloadAlignment,L"Discard changes");
-    } else SetTitle(state,L"Draw a gun to edit");
-    ActionButton(state,state.liveAlignment,Action::LiveAlignment,L"Adjust while aiming");
-    ActionButton(state,state.alignment,Action::Alignment,L"Back to weapons");
-    return true;
-}
-void SaveAlignment(PageState& state) {
-    fc2vr::alignment::Sliders values{};
-    for(size_t i=0;i<values.size();++i)
-        if(!state.angles[i] || !GetValue(state.angles[i],values[i])) return;
-    const auto edits=fc2vr::alignment::Edits(state.alignmentWeapon,state.seededAngles,values);
-    if(!g_callbacks.saveAlignment || !g_callbacks.saveAlignment(state.alignmentWeapon,edits)) {
-        SetTitle(state,L"Could not save - reopen with the gun drawn");
-        return;
-    }
-    g_callbacks.readAlignment(state.alignmentWeapon);
-    state.seededAngles=values;
-    SetTitle(state,L"Alignment saved for this gun");
-}
 void BuildRows(PageState& state) {
     state.building = true;
     state.rowsValid = false;
@@ -563,12 +523,11 @@ void BuildRows(PageState& state) {
     bool built = true;
     if(state.kind==Page::Root && g_setup.step!=setup::Step::Closed) {
         built=BuildSetup(state);
-    } else if(state.showingAlignment) {
-        built=BuildAlignment(state);
     } else if (state.kind == Page::Root) {
         SetupButton(state,0,Action::OpenSetup,L"Play style setup");
-        for (size_t i = 1; i < kPageCount; ++i) {
-            Handler& handler = state.children[i - 1];
+        for (size_t row = 0; row < kMenuPages.size(); ++row) {
+            const auto i = size_t(kMenuPages[row]);
+            Handler& handler = state.children[row];
             handler = {g_handlerTable, &state, &g_pages[i], Action::Open};
             Native<AddButtonFn>(0x00ca2920)(state.object, PageTitle(g_pages[i].kind), 1, &handler);
         }
@@ -584,23 +543,19 @@ void BuildRows(PageState& state) {
             built = Valid(state.accepted, state.visibleMask);
         }
         if (built) {
-            auto shown=state.accepted;
-            Merge(shown,state.returnEdits,state.returnMask & state.visibleMask);state.returnMask={};
-            SeedControls(state,shown);
+            SeedControls(state,state.accepted);
             for (size_t i = 0; i < state.count; ++i) {
                 const size_t bank = Def(state.controls[i].id).kind == Kind::Slider ? 1 : 0;
                 Native<VisibleFn>(0x00aa0a90)(state.cells[bank][i], 1);
             }
             if(state.kind==Page::Controls && g_callbacks.requestHandFit) {
-                ActionButton(state,state.alignment,Action::HandFit,L"Calibrate controllers");
+                ActionButton(state,state.handFit,Action::HandFit,L"Calibrate controllers");
                 if(g_callbacks.titleFitContext && g_callbacks.titleFitContext()) {
                     if(!fitActorChosen)fitActor=LatestCampaignActor();
                     wchar_t label[64];FitActorLabel(label);
                     state.actorRow=ActionButton(state,state.actorButton,Action::FitActor,label);
                 }
             }
-            if(state.kind==Page::Weapons && g_callbacks.alignInPlay)
-                ActionButton(state,state.alignment,Action::Alignment,L"Weapon alignment");
             state.apply = {g_handlerTable, &state, nullptr, Action::Apply};
             state.discard = {g_handlerTable, &state, nullptr, Action::Discard};
             if (state.count) {
@@ -632,7 +587,7 @@ void BuildRows(PageState& state) {
 // Display/Back/Apply/Refresh have no stack args; Update/Changed have one (RET 4).
 void __thiscall Display(void* page) {
     PageState* state = State(page);
-    if (state && state->ready) {state->showingAlignment=false;state->rebuild=false;state->returnMask={};BuildRows(*state);}
+    if (state && state->ready) {state->rebuild=false;BuildRows(*state);}
     At<uint32_t>(page, 0x200) = 0;
     Native<PageFn>(0x00871ec0)(page);
     if (state && state->ready)
@@ -646,7 +601,6 @@ void __thiscall Back(void* page) {
         BackFromSetup(*state);
         return;
     }
-    if(state->showingAlignment) {state->showingAlignment=false;state->rebuild=true;state->rowsValid=false;return;}
     void* parent = At<void*>(page, 0xec);
     if (!parent) return;
     state->pendingPage = parent;
@@ -698,17 +652,7 @@ void __thiscall OnChanged(void* page, void*) {
             At<uint8_t>(page,0x1b8)=0;
             return;
         }
-        if(state->showingAlignment) {
-            fc2vr::alignment::Sliders v{};
-            bool valid=true;
-            for(size_t i=0;i<v.size();++i) valid=valid && state->angles[i] && GetValue(state->angles[i],v[i]);
-            if(valid) {
-                v=fc2vr::alignment::Edits(state->alignmentWeapon,state->seededAngles,v);
-                wchar_t title[96];
-                std::swprintf(title,96,L"Gun H %+.1f  V %+.1f    Dot H %+.1f  V %+.1f",v[0]*.1,v[1]*.1,v[2]*.1,v[3]*.1);
-                SetTitle(*state,title);
-            }
-        } else SetTitle(*state,state->kind==Page::Controls?g_fitNotice:nullptr);
+        SetTitle(*state,state->kind==Page::Controls?g_fitNotice:nullptr);
     }
     At<uint8_t>(page, 0x1b8) = 0;
 }
@@ -810,18 +754,7 @@ unsigned __thiscall ActivateHandler(Handler* handler, unsigned) {
             }
         }
         SetTitle(state,L"Open calibration from Story or the pause menu");
-    } else if(handler->action==Action::Alignment) {
-        if(!state.showingAlignment) {
-            state.returnEdits=state.accepted;
-            if(!ReadControls(state,state.returnEdits)) {SetTitle(state,L"Reopen the Weapons page");return 0;}
-            state.returnMask=Changed(state.accepted,state.returnEdits,state.visibleMask);
-        }
-        state.showingAlignment=!state.showingAlignment;state.rebuild=true;state.rowsValid=false;
-        LOG("notebook: weapon alignment page %s",state.showingAlignment?"open":"back");
-    } else if(handler->action==Action::SaveAlignment) SaveAlignment(state);
-    else if(handler->action==Action::ReloadAlignment) {state.rebuild=true;state.rowsValid=false;}
-    else if(handler->action==Action::LiveAlignment && g_callbacks.alignInPlay)
-        SetTitle(state,g_callbacks.alignInPlay()?L"Resume to align - A again cancels":L"Live alignment canceled");
+    }
     else if (handler->action == Action::Apply) ApplyControls(state);
     else if (handler->action == Action::Discard) DiscardControls(state);
     else if (handler->target && handler->target->ready) state.pendingPage = handler->target->object;
@@ -851,6 +784,7 @@ static void OfferSetup(void* menu) {
         || At<uint32_t>(page,0x3c)!=sizeof(title)-1 || At<uint32_t>(page,0x40)!=15
         || std::memcmp(static_cast<uint8_t*>(page)+0x2c,title,sizeof title)!=0) return;
     if(!g_setup.Start(true,g_callbacks.setupVersion())) return;
+    g_setupHand=g_callbacks.read()[Id::WeaponHand];
     BindRoot(menu,page);
     At<void*>(menu,0x3c)=Root().object;
     LOG("notebook: opening first-run play setup from title");
@@ -897,6 +831,8 @@ void __fastcall OptionsSetup(void* options, void*) {
 }
 
 uint32_t VisibleMenuOwner();
+
+#include "notebook_pointer.inl"
 
 struct NativeFooter {
     uint32_t page=0;
@@ -947,6 +883,7 @@ NativeFooter ReadOptionsFooter() {
 
 void __fastcall PageTick(void* page,void*) {
     g_originalPageTick(page);
+    DispatchPointer(page);
     AcquireSRWLockExclusive(&g_optionsFooterLock);
     auto& input=g_optionsFooter;
     const unsigned action=input.page==reinterpret_cast<uint32_t>(page) ? input.pending : 0;
@@ -1022,6 +959,18 @@ bool Install(uintptr_t duniaBase, PatchFn patch, Callbacks callbacks) {
         g_optionsFooterReady=patch(duniaBase+gameaddr::LocalRva(kPageTickRva),kPageTickPrefix,sizeof kPageTickPrefix,
             reinterpret_cast<void*>(&PageTick),reinterpret_cast<void**>(&g_originalPageTick));
     }
+    constexpr uint8_t move[]={0x56,0x8b,0x74,0x24,0x08,0x0f,0xb6,0x46,0x08,0x57,0x8b,0xf9};
+    constexpr uint8_t button[]={0x6a,0xff,0x68,0xd8,0x1e,0xd2,0x10,0x64,0xa1,0,0,0,0,0x50,0x83,0xec};
+    constexpr uint8_t cellHit[]={0x83,0xec,0x10,0x53,0x55,0x56,0x8b,0xf1,0x33,0xdb,0x39,0x5e,0x3c};
+    constexpr uint8_t pageLocal[]={0x8b,0x01,0x8b,0x50,0x20,0x56,0x57,0xff,0xd2};
+    constexpr uint8_t childPoint[]={0x8b,0x49,0x14,0x56,0x8b,0x74,0x24,0x08,0x8b,0x46,0x04};
+    g_pointerReady=g_optionsFooterReady && gameaddr::LocalMatch(duniaBase,kMouseMove,move,sizeof move)
+        && gameaddr::LocalMatch(duniaBase,kMouseDown,button,sizeof button)
+        && gameaddr::LocalMatch(duniaBase,kMouseUp,button,sizeof button);
+    g_pauseListReady=g_pointerReady && gameaddr::LocalMatch(duniaBase,0x00a8b450,cellHit,sizeof cellHit)
+        && gameaddr::LocalMatch(duniaBase,0x00a906c0,pageLocal,sizeof pageLocal)
+        && gameaddr::LocalMatch(duniaBase,0x00ac0a80,childPoint,sizeof childPoint);
+    LOG("notebook: native pointer dispatch %s",g_pointerReady?"ready":"unavailable");
     LOG("notebook: options footer navigation %s",g_optionsFooterReady?"installed":"unavailable");
     LOG("capture-menu-109: native notebook observation %s", g_captureReady ? "installed" : "unavailable");
     return g_installed;
@@ -1148,6 +1097,26 @@ bool TitlePageVisible() {
     return owner && Read(owner+0x40,&page,sizeof page) && page
         && Read(page+0x3c,&size,sizeof size) && size==sizeof(title)-1
         && Read(page+0x2c,name,sizeof name) && !memcmp(name,title,sizeof title);
+}
+
+static bool IsSplash(uint32_t page) {
+    constexpr char name[]="SPLASH_PAGE";
+    char actual[sizeof name]{};
+    uint32_t size=0;
+    return page && Read(page+0x3c,&size,4) && size==sizeof(name)-1
+        && Read(page+0x2c,actual,sizeof actual) && !memcmp(actual,name,sizeof name);
+}
+bool SplashOwnsInput() {return IsSplash(CurrentPointerPage());}
+uint32_t PointerPage() {
+    if(!g_pointerReady)return 0;
+    uint32_t page=CurrentPointerPage();
+    return IsSplash(page)?0:page;
+}
+void SubmitPointer(uint32_t page,float u,float v,uint64_t generation,bool press) {
+    AcquireSRWLockExclusive(&g_pointerLock);
+    g_hover={page,u,v,GetTickCount64(),generation};
+    if(!page || press || g_click.page!=page)g_click=press?g_hover:PointerSample{};
+    ReleaseSRWLockExclusive(&g_pointerLock);
 }
 
 bool MenuOwnsInput() {

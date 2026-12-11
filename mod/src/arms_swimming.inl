@@ -47,7 +47,7 @@ static uint8_t* __fastcall SwimDesiredState(void* pawn,void* edx) {
     XrPosef head{};
     xr::InputStamp stamp;
     bool headValid=false;
-    if(mode==Mode::Land || !g_csInit || LoadingTransition() || !controls::Active()
+    if(mode==Mode::Land || freecam::BlocksGameplay() || !g_csInit || LoadingTransition() || !controls::Active()
         || !controls::NormalControls() || controls::MenuControls() || controls::CinematicControls()
         || controls::VehicleMode()!=0 || controls::MountedWeapon()
         || !xr::InputSnapshot(hands,head,headValid,&stamp) || !headValid || !xr::HeadCurrent(stamp)) {

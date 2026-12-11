@@ -21,8 +21,15 @@ static void __cdecl Hook_PumpCasingSpawn(void* pawn,const void* particle,const v
         && fc2vr::weapons::CaptureCasing(args,PumpRead,descriptor,fc2vr::weapons::CasingKind::M1903)
         && manual_pistol::CaptureBoltCasing(rifle,descriptor))return;
     bool handled=false;
-    if(pawn && pawn==g_pawn && PumpCasingOwner(owner)
-        && fc2vr::weapons::CaptureIthacaCasing(args,PumpRead,descriptor)) {
+    if(pawn && pawn==g_pawn && fc2vr::weapons::CaptureIthacaCasing(args,PumpRead,descriptor)) {
+        if(manual_shotgun::EmptyInsertionCasing(pawn)) {
+            DLOG("Ithaca: suppressed native empty-reload casing during physical shell insertion");
+            return;
+        }
+        if(!PumpCasingOwner(owner)) {
+            o_PumpCasingSpawn(pawn,particle,bone,position,rotation,eventName,part);
+            return;
+        }
         AcquireSRWLockExclusive(&g_pumpLock);
         const int index=FindPumpOwner(owner,false);
         const auto now=GetTickCount64();
@@ -64,8 +71,9 @@ static void PumpCasingFeedback() {
     // location. Calling the original avoids re-capture and touches no ammo.
     fc2vr::weapons::AttachmentOwner current;
     if(ready && pawn && pawn==g_pawn && PumpCasingOwner(current)
-        && fc2vr::weapons::SameAttachment(owner,current))
-        fc2vr::weapons::ReplayIthacaCasing(descriptor,reinterpret_cast<uintptr_t>(pawn),o_PumpCasingSpawn);
+        && fc2vr::weapons::SameAttachment(owner,current)
+        && fc2vr::weapons::ReplayIthacaCasing(descriptor,reinterpret_cast<uintptr_t>(pawn),o_PumpCasingSpawn))
+        DLOG("Ithaca: native casing emitted at physical pump rear");
 }
 static bool InstallPumpCasing(uintptr_t base,bool knownImage,PatchFn patch) {
     if(!knownImage) return false;

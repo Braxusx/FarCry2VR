@@ -12,15 +12,15 @@ enum class Lesson : uint8_t {
     None, Map, Holsters, AmmoPouch, Magazine, Pump, Shells, Spas, Breech, Rocket,
     Dart, Belt, Revolver, Flare, Fuel, Mortar, Jam, Grenade, Steering, Boat,
     Turret, Repair, Swim, Sprint, Climb, Flashlight, Machete, Support, Gustaf, Swap, Ied, ButtonReload, ButtonJam, ButtonMortar,
-    GripInteract, Count
+    GripInteract, DriverSidearm, Crossbow, VehicleRadio, RadioLibrary, Count
 };
 
 struct Settings {
     gameplay_bindings::Bindings bindings=gameplay_bindings::Defaults();
     bool hold=true, separate=true, physicalGrenades=true, arc=true, scopeGrip=true;
-    bool steering=false, handbrakeA=false, turret=true, repair=false, armSprint=false;
+    bool manualPistol=false, steering=false, handbrakeA=false, turret=true, repair=false, armSprint=false;
     bool physicalJam=false,gripUse=false, chargingTrigger=false, monocular=true,mapStatus=true,machete=true;
-    bool iedHandAim=true,steamVr=false,driver=false;
+    bool iedHandAim=true,steamVr=false,driver=false,radioDashboard=true;
     Lesson reload=Lesson::None;
 };
 
@@ -63,6 +63,22 @@ inline std::wstring SwapConsequence(uint32_t category,bool occupied,const wchar_
     return std::wstring(L"Replaces ")+outgoing+L" in your "+slot+L".";
 }
 
+inline std::wstring HandedText(std::wstring text,bool leftHanded) {
+    if(!leftHanded) return text;
+    constexpr const wchar_t* anatomy[]={L" hand",L" grip",L" trigger",L" shoulder",L" hip",L" chest",L" temple",L" wrist",L" arm"};
+    for(size_t pos=0;pos<text.size();++pos) {
+        if(pos && ((text[pos-1]>=L'a' && text[pos-1]<=L'z') || (text[pos-1]>=L'A' && text[pos-1]<=L'Z')))continue;
+        const bool upper=text[pos]==L'L' || text[pos]==L'R';
+        const bool right=text.compare(pos,5,upper?L"Right":L"right")==0;
+        if(!right && text.compare(pos,4,upper?L"Left":L"left")!=0)continue;
+        const size_t length=right?5:4;
+        for(const auto part:anatomy) if(text.compare(pos+length,std::char_traits<wchar_t>::length(part),part)==0) {
+            text.replace(pos,length,right?(upper?L"Left":L"left"):(upper?L"Right":L"right"));
+            break;
+        }
+    }
+    return text;
+}
 inline std::wstring SwapInstructions(const Settings& s) {
     using A=gameplay_bindings::Action;
     const auto* button=Button(s,A::WeaponCycle);
@@ -86,7 +102,7 @@ inline std::wstring HolsterInstructions(const Settings& s) {
         text=s.hold?L"Hold the right grip at a holster to draw. Keep it squeezed. ":L"Classic cycling: ";
         text+=WithButton(s,A::WeaponCycle,L"Tap ",L" to cycle your weapons.",L"Cycle / swap weapon");
     }
-    return text+L" Change grip or holster layout in VR Settings > Weapons.";
+    return text+L" Change grip or holster layout in VR Settings > Weapons and holsters.";
 }
 
 inline std::wstring NativeText(uint32_t key,const Settings& s) {
@@ -237,6 +253,7 @@ inline Card Instructions(Lesson lesson,const Settings& s) {
         case Lesson::Belt: return {L"Belt-fed reload", L"Lift the cover and remove the old box. Seat a fresh box from your vest. Place its belt on the feed tray, then close the cover."};
         case Lesson::Revolver: return {L"MGL-140 reload", L"Open the launcher and grab rounds from your vest. Seat them in the cylinder and close the launcher."};
         case Lesson::Flare: return {L"Flare gun reload", L"Open the breech and insert a fresh flare from your vest. Close the breech."};
+        case Lesson::Crossbow: return {L"Crossbow reload", L"Take a bolt from your ammo pouch with the left grip. Keep holding it, bring it to the front of the rail, then pull it back until it seats."};
         case Lesson::Fuel: return {L"Flamethrower reload", L"Grip a fresh tank from behind your left shoulder and seat it on the weapon."};
         case Lesson::Mortar: {
             using A=gameplay_bindings::Action;
@@ -266,11 +283,21 @@ inline Card Instructions(Lesson lesson,const Settings& s) {
         case Lesson::Jam: return {L"Clear a jam", L"Tap the gun firmly with your open support hand, or hold it with both hands and shake. Repeat until it clears."};
         case Lesson::Grenade: return {L"Physical throw", L"Grip the item at your left chest. The count follows the holding wrist. Swing and release to throw, or release back at the chest to put it away."};
         case Lesson::Steering: if(!s.steering) return {L"Driving",NativeText(Crc("TU12_MESSAGE"),s)};
-            return {L"Motion steering", L"Grip and turn the wheel or steer with a thumbstick, even while gripping. Right trigger accelerates. Left trigger brakes or reverses."};
+            return {L"Motion steering", L"Grab the rim with either hand and keep the grip held to steer. The thumbstick also steers, even while gripping. Right trigger accelerates. Left trigger brakes or reverses."};
+        case Lesson::DriverSidearm:
+            return {L"Driver sidearm",std::wstring(s.steering ? L"Steer with your left hand on the wheel. " : L"Steer with the left stick. ")
+                +L"Hold right grip at your hip to draw. Release the gas, then pull to fire. "
+                +(s.manualPistol ? L"B ejects a pistol mag. Use your left hand to reload. " : L"B reloads. ")
+                +L"Brake to end speed hold. Release right grip to holster."};
+        case Lesson::VehicleRadio:
+            return {L"Vehicle radio", std::wstring(L"Flick the right stick straight down twice for power. Hold it up for the next track or down for the previous track.")
+                +(s.radioDashboard ? L" If you see controls beside the GPS, touch them with a free thumb." : L"")};
+        case Lesson::RadioLibrary:
+            return {L"Bring your own music", L"Put your music files in the game's bin\\Radio folder, then restart the game. MP3, FLAC and WAV all work."};
         case Lesson::Boat: if(!s.steering) return {L"Boat steering",L"Use the thumbstick to steer. Right trigger accelerates. Left trigger brakes or reverses."};
             return {L"Boat steering", L"Grip the lever with your right hand and move it side to side. A thumbstick also steers, even while gripping. The triggers control throttle and reverse."};
-        case Lesson::Turret: return {L"Mounted gun", L"Hold the handles to aim the turret. Move the hands sideways to traverse, and fire with the right trigger. Release both grips to leave."};
-        case Lesson::Repair: return {L"Manual vehicle repair", L"Lift the hood with a grip. Seat the ratchet on the engine and work the handle sideways. Lift the tool clear when done."};
+        case Lesson::Turret: return {L"Mounted gun", L"Hold the handles to aim. Move your hands sideways to turn, and fire with the right trigger. Squeeze both grips, then release both to leave."};
+        case Lesson::Repair: return {L"Manual vehicle repair", L"Open the hood if there is one. Seat the ratchet, release and grip the handle again. Swing sideways and back. Pull the tool clear when done."};
         case Lesson::Swim: return {L"Motion swimming", L"Reach forward and pull the water back with your hands. The left stick still moves you while swimming."};
         case Lesson::Sprint: return {L"Arm-swing sprint", L"Push the left stick forward and swing your arms. Stop swinging to return to a walk while holding the stick forward."};
         case Lesson::Climb: return {L"Climbing", L"Reach to a ledge, squeeze a grip, and pull yourself up. Move the free hand to another hold before releasing the first."};
@@ -300,7 +327,8 @@ struct IntroTiming {
     bool Readable(Lesson lesson,double now) {
         if(visible!=lesson) {visible=lesson;visibleSince=now;}
         if(lesson==Lesson::None) return false;
-        if(lesson==Lesson::GripInteract || lesson==Lesson::Map || lesson==Lesson::Holsters)
+        if(lesson==Lesson::GripInteract || lesson==Lesson::Map || lesson==Lesson::Holsters || lesson==Lesson::DriverSidearm
+            || lesson==Lesson::VehicleRadio || lesson==Lesson::RadioLibrary)
             return now-visibleSince>=ReadableMs;
         return true;
     }
@@ -314,6 +342,11 @@ struct Session {
     double until=0,next=0;
 
     bool Seen(Lesson lesson) const {return (shown & (uint64_t(1)<<unsigned(lesson)))!=0;}
+    Lesson RadioFieldNote(int tracks) const {
+        if(tracks>0) return Lesson::VehicleRadio;
+        if(tracks==0 && !Seen(Lesson::VehicleRadio)) return Lesson::RadioLibrary;
+        return Lesson::None;
+    }
     bool Presented(Lesson lesson) {
         if(lesson==Lesson::None || lesson!=active || Seen(lesson)) return false;
         shown|=uint64_t(1)<<unsigned(lesson);
@@ -337,7 +370,7 @@ struct Session {
         }
         if(active!=Lesson::None || now<next) return active;
         for(auto lesson:eligible) if(lesson!=Lesson::None && !Seen(lesson)) {
-            active=lesson;until=now+DisplayMs;break;
+            active=lesson;until=now+(lesson==Lesson::DriverSidearm ? 12000 : DisplayMs);break;
         }
         return active;
     }

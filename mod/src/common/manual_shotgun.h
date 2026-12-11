@@ -16,28 +16,24 @@ struct Output { bool pickup=false,insert=false,returned=false; };
 struct State {
     Chamber chamber=Chamber::Empty;
     Shell shell=Shell::Pouch;
-    bool down=true,open=false,portArmed=false,haveSequence=false;
+    bool down=true,portArmed=false,haveSequence=false;
     uint64_t sequence=0,generation=0,leftGeneration=0,rightGeneration=0;
 
     void Init(int clip) { *this={};AutomaticCycle(clip); }
     void AutomaticCycle(int clip) {
-        open=false;chamber=ValidClip(clip)&&clip>0?Chamber::Live:Chamber::Empty;
+        chamber=ValidClip(clip)&&clip>0?Chamber::Live:Chamber::Empty;
     }
-    bool CanFire(int clip) const { return ValidClip(clip)&&clip>0&&!open&&chamber==Chamber::Live; }
+    bool CanFire(int clip) const { return ValidClip(clip)&&clip>0&&chamber==Chamber::Live; }
     void Shot(int after) {
         // Call only after the native observer confirms a successful shot.
-        if(ValidClip(after)) { chamber=Chamber::Spent;open=false; }
+        if(ValidClip(after)) chamber=Chamber::Spent;
     }
-    bool Rear(int clip) {
-        if(open) return false;
-        const bool ejectLive=ValidClip(clip)&&clip>0&&chamber==Chamber::Live;
-        chamber=Chamber::Empty;open=true;
-        return ejectLive; // Adapter removes exactly one native live round.
+    bool NeedsChamber(int clip) const {
+        return ValidClip(clip) && clip>0 && chamber!=Chamber::Live;
     }
-    bool Front(int clip) {
-        if(!open) return false; // A short stroke cannot create a chamber round.
-        open=false;chamber=ValidClip(clip)&&clip>0?Chamber::Live:Chamber::Empty;
-        return chamber==Chamber::Live;
+    void PumpCompleted(int clip) {
+        // Only the confirmed rear-and-forward stroke can ready the chamber.
+        AutomaticCycle(clip);
     }
     void CancelGesture() {
         shell=Shell::Pouch;down=true;portArmed=false;
@@ -67,7 +63,7 @@ struct State {
         }
         if(release) {shell=Shell::Pouch;portArmed=false;out.returned=true;return out;}
         if(!in.port) portArmed=true;
-        if(in.grip && in.port && portArmed && in.actionClosed && !open && in.missing>0 && in.reserve>0) {
+        if(in.grip && in.port && portArmed && in.actionClosed && in.missing>0 && in.reserve>0) {
             out.insert=true;portArmed=false;
         }
         return out;

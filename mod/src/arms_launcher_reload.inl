@@ -21,6 +21,7 @@ struct Lease {
 static Lease lease;
 static RoundHold grip;
 static BreechCycle breech;
+static fc2vr::tracking::Vec3 bellContact{};
 static M79Flick flick;
 static float stagedTravel=0;
 static std::uint64_t stagedAt=0;
@@ -33,6 +34,7 @@ struct Visual {
     fc2vr::authority::Stamp stamp{};
     Rig rig=Rig::None;
     float breechFraction=0.f,stagedTravel=0.f;
+    fc2vr::tracking::Vec3 bellContact{};
     fc2vr::body_gear::Pouch pouch{};
     std::uint64_t stagedAt=0;
     bool available=false,held=false,seated=false,doorOpen=false,doorHeld=false,swinging=false,pouchValid=false;
@@ -104,6 +106,35 @@ static bool Mounted(const Lease& item) {
     return native_throw::Entity(parent)&&parent->ent==item.owner.entity
         && *(int*)(at+0x1C)==(item.rig==Rig::Gustaf?5:3);
 }
+// The loaded shell is a separate native entity. Hiding only its parent
+// leaves it on the wrist until inventory finishes the put-away animation.
+static void StowRound(uint8_t* weapon,uint8_t* parent,bool hide) {
+    static uint8_t* hiddenOwner=nullptr;
+    static uint64_t hiddenId=0;
+    using manual_pistol::Readable;
+    if(!lookup || (!hide && weapon!=hiddenOwner) || !Readable(weapon,0x28))return;
+    if(hide && weapon!=hiddenOwner && (weapon!=g_curWeapon || HeldLauncherRig()!=Rig::Gustaf))return;
+    auto* controller=*(uint8_t**)(weapon+0x24);
+    if(!Readable(controller,0x58))return;
+    auto* strategy=*(uint8_t**)(controller+0x54);
+    if(!Readable(strategy,0x188) || *(uintptr_t*)strategy!=strategyTable || *(uint8_t**)(strategy+0x40)!=weapon
+        || !*(void**)manager)return;
+    Handle* round=nullptr;
+    lookup(*(void**)manager,nullptr,&round,*(uint32_t*)(strategy+0x178),*(uint32_t*)(strategy+0x17c));
+    auto* entity=native_throw::Entity(round)?round->ent:nullptr;
+    auto* at=Readable(entity,0x7c)?*(uint8_t**)(entity+0x78):nullptr;
+    auto* mount=Readable(at,0x20)?*(Handle**)(at+0x18):nullptr;
+    if(native_throw::Entity(mount) && mount->ent==parent && RoundSocket(Rig::Gustaf,*(int*)(at+0x1c))) {
+        const uint64_t id=(uint64_t(round->idHi)<<32)|round->idLo;
+        if(hide && (*(uint32_t*)(entity+0x70)&0x100)) {
+            stowed::setVisible(entity,nullptr,0);hiddenOwner=weapon;hiddenId=id;
+        } else if(!hide && id==hiddenId && *(int*)(controller+0x20)>0 && !(*(uint32_t*)(entity+0x70)&0x100)) {
+            stowed::setVisible(entity,nullptr,1);
+        }
+    }
+    if(!hide) {hiddenOwner=nullptr;hiddenId=0;}
+    HandleRelease(round);
+}
 static bool Visible(const Lease& item) {
     return (*(uint32_t*)(item.object->ent+0x70)&0x100)!=0;
 }
@@ -114,7 +145,8 @@ static M4 BreechModel(const Owner& owner,Rig rig,int bone,float fraction) {
     else memcpy(root.m,owner.bones[0].model,64);
     return Mul(native_throw::Read(part.data()),root);
 }
-static bool BreechReach(const Owner& owner,Rig rig,const Frame& f,float fraction,float* sweep=nullptr) {
+static bool BreechReach(const Owner& owner,Rig rig,const Frame& f,float fraction,float* sweep=nullptr,
+                        fc2vr::tracking::Vec3* contact=nullptr) {
     if(!manual_pistol::Graph(owner) || !f.leftValid || !f.leftAuthority
         || !std::isfinite(f.worldScale) || f.worldScale<=.01f)return false;
     const bool m79=rig==Rig::M79;
@@ -145,6 +177,14 @@ static bool BreechReach(const Owner& owner,Rig rig,const Frame& f,float fraction
         return DotProduct(gap,gap)<reach*reach || DotProduct(nearLatch,nearLatch)<reach*reach;
     }
     Matrix bellPose;memcpy(bellPose.data(),bell.m,64);
+    if(contact) {
+        const auto delta=Subtract(hand,Read3(bell.m[3]));
+        const float x=DotProduct(delta,Read3(bell.m[0]))+.045f;
+        const float z=DotProduct(delta,Read3(bell.m[2]));
+        const float radius=std::sqrt(x*x+z*z);
+        const float along=std::clamp(DotProduct(delta,Read3(bell.m[1])),-.24f,0.f);
+        *contact={-.045f+(radius>.001f?.055f*x/radius:-.055f),along,radius>.001f?.055f*z/radius:0.f};
+    }
     if(GustafBellReach(hand,bellPose,f.worldScale))return true;
     const auto latch=Mul(BreechModel(owner,rig,GustafLatchBone,fraction),world);
     Matrix latchPose;memcpy(latchPose.data(),latch.m,64);
@@ -156,7 +196,7 @@ static void Publish(const Frame* f=nullptr) {
         next.owner=lease.owner;next.gfx=lease.graphics;next.stamp=f->source;next.rig=lease.rig;
         next.available=true;next.held=grip.held;
         if(HasBreech(lease.rig)) {
-            next.breechFraction=breech.Fraction();next.seated=breech.seated;
+            next.bellContact=bellContact;next.breechFraction=breech.Fraction();next.seated=breech.seated;
             next.doorOpen=breech.open;next.doorHeld=breech.Held();
             next.swinging=breech.Swinging();
             next.stagedTravel=stagedTravel;next.stagedAt=stagedAt;
@@ -275,7 +315,7 @@ static bool Prepare(const Owner& owner,uint8_t* strategy,Rig rig) {
 }
 static bool NearBack(const Frame& f) {
     return f.headValid && f.leftValid
-        && BehindNeck(f.game.Position(Read3(f.lgripO)),BackRoundPose(f),f.worldScale);
+        && BehindNeck(f.game.Position(Read3(f.lgripO)),BackRoundPose(f,f.leftHanded),f.worldScale,false,f.leftHanded);
 }
 static bool NearPouch() {
     fc2vr::body_gear::Pouch pose{};bool nearPouch=false;
@@ -292,10 +332,11 @@ static bool PouchAvailable() {
 static bool ClaimsReach(const Frame& f) {
     AcquireSRWLockShared(&lock);const auto v=visual;ReleaseSRWLockShared(&lock);
     return v.available && v.owner.weapon==f.weapon && f.weapon==g_curWeapon
-        && !v.swinging && f.lTrigger<.15f && f.leftAuthority && !f.leftSynth
+        && !v.swinging && f.leftAuthority && !f.leftSynth
         && fc2vr::authority::Fresh(v.stamp,f.source,GetTickCount64(),0)
-        && ((!v.seated && (v.rig==Rig::RPG || v.doorOpen) && AmmoReach(v.rig,f))
-            || (HasBreech(v.rig) && BreechReach(v.owner,v.rig,f,v.breechFraction)));
+        && ((f.lTrigger<.15f && !v.seated && (v.rig==Rig::RPG || v.doorOpen) && AmmoReach(v.rig,f))
+            || (HasBreech(v.rig) && (v.doorHeld || ((v.rig==Rig::Gustaf || f.lTrigger<.15f)
+                && BreechReach(v.owner,v.rig,f,v.breechFraction)))));
 }
 static Matrix RoundGrip(Rig rig) {
     if(rig==Rig::M79)return poses.Find(4)->wrist;
@@ -318,19 +359,34 @@ static float StagedTravel(uint8_t* gfx) {
     return GustafSeatTravel(v.stagedTravel,v.stagedAt,GetTickCount64());
 }
 static bool BarrelGrip(const Frame& f,const Visual& v) {
-    return v.available && v.rig==Rig::M79 && v.doorHeld && v.owner.weapon==f.weapon
+    return v.available && HasBreech(v.rig) && v.doorHeld && v.owner.weapon==f.weapon
         && v.owner.weapon==g_curWeapon && f.lSqueeze>.35f && f.leftAuthority && !f.leftSynth
         && xr::InputCurrent(v.stamp,0) && xr::InputCurrent(f.source,0);
 }
-static bool BarrelWrist(const Frame& f,const M4& right,const float* localOrigin,M4& left) {
+static bool BarrelWrist(const Frame& f,const Bone* bones,int count,int wristIndex,const M4& right,const float* localOrigin,M4& left) {
     AcquireSRWLockShared(&lock);const auto v=visual;ReleaseSRWLockShared(&lock);
     const auto* grasp=poses.Find(6);
-    if(!grasp || !BarrelGrip(f,v) || !manual_pistol::Graph(v.owner))return false;
+    if(!BarrelGrip(f,v) || !manual_pistol::Graph(v.owner) || (v.rig==Rig::M79 && !grasp))return false;
     M4 weapon;
     if(g_wfActive)weapon=Mul(g_wfOff,right);
     else {
         weapon=native_throw::Read(v.owner.gfx+0x170);
         for(int i=0;i<3;++i)weapon.m[3][i]-=localOrigin[i];
+    }
+    if(v.rig==Rig::Gustaf) {
+        const auto bell=Mul(BreechModel(v.owner,v.rig,GustafBellBone,v.breechFraction),weapon);
+        if(!native_throw::Rigid(bell))return false;
+        M4 attachment{};
+        attachment.m[0][0]=attachment.m[1][1]=attachment.m[2][2]=attachment.m[3][3]=1;
+        Put3(attachment.m[3],v.bellContact);
+        const auto contact=Mul(attachment,bell);
+        fc2vr::tracking::Vec3 palmOffset{};
+        if(!HandPalmOffset(bones,count,wristIndex,palmOffset))return false;
+        fc2vr::presentation::Matrix wrist,placed;
+        memcpy(wrist.data(),left.m,sizeof(left.m));
+        if(!fc2vr::presentation::PlaceSupportPalm(wrist,palmOffset,Read3(contact.m[3]),placed))return false;
+        memcpy(left.m,placed.data(),sizeof(left.m));
+        return true;
     }
     const auto barrel=Mul(BreechModel(v.owner,v.rig,M79BarrelBone,v.breechFraction),weapon);
     M4 relative;memcpy(relative.m,grasp->wrist.data(),64);
@@ -351,12 +407,11 @@ static bool BarrelWrist(const Frame& f,const M4& right,const float* localOrigin,
 static const fc2vr::presentation::NativePistolPose* HandPose(const Frame& f) {
     if(!busy || f.lSqueeze<=.35f || !f.leftAuthority || f.leftSynth)return nullptr;
     AcquireSRWLockShared(&lock);const auto v=visual;ReleaseSRWLockShared(&lock);
-    if(BarrelGrip(f,v))return poses.Find(5);
+    if(v.rig==Rig::M79 && BarrelGrip(f,v))return poses.Find(5);
     if(f.twoHand || v.owner.weapon!=f.weapon || v.owner.weapon!=g_curWeapon
         || !fc2vr::authority::Fresh(v.stamp,f.source,GetTickCount64(),0))return nullptr;
     if(v.doorHeld) {
-        // Reuse the authored cylindrical grasp. Only the finger matrices
-        // are consumed here, leaving the tracked wrist and arm in place.
+        // The finger pose is independent of the wrist contact on the moving part.
         const auto* grasp=native_throw::poses.Find(2);
         return grasp?grasp:poses.Find(3);
     }
@@ -374,7 +429,8 @@ static bool Commit(const Owner& owner,uint8_t* props) {
 }
 static void Tick(const Frame& f) {
     Owner owner;uint8_t* strategy=nullptr;Rig rig=Rig::None;
-    if(!manual_pistol::Mode() || !Inspect(owner,strategy,rig) || owner.weapon!=f.weapon) {
+    if(!manual_pistol::Mode() || !Inspect(owner,strategy,rig) || owner.weapon!=f.weapon
+        || owner.weapon==stowed::hiddenWeapon.load() || controls::WeaponHoldIntent()==int(fc2vr::holsters::Intent::Away)) {
         ResetRack(!controls::LoadingControls());return;
     }
     if(rackWeapon!=owner.weapon){ResetRack(true);rackWeapon=owner.weapon;}
@@ -414,15 +470,18 @@ static void Tick(const Frame& f) {
     bool doorReach=false, articulated=false;
     if(hasBreech && available && !breech.Ready()) {
         float sweep=NAN;
-        doorReach=!breech.Swinging() && freeSupport && f.lTrigger<.15f
-            && BreechReach(owner,rig,f,breech.Fraction(),&sweep);
-        // Reserve an overlapping reach for ammo once the empty breech is open.
-        if(inRack && breech.open && !breech.seated && !breech.Held())doorReach=false;
         const bool wasHeld=breech.Held();
         const bool gustaf=rig==Rig::Gustaf;
-        const bool doorInput=freeSupport && !grip.held && (!gustaf || wasHeld || f.lTrigger<.15f);
+        fc2vr::tracking::Vec3 contact{};
+        doorReach=!breech.Swinging() && freeSupport && (gustaf || f.lTrigger<.15f)
+            && BreechReach(owner,rig,f,breech.Fraction(),&sweep,gustaf && !wasHeld?&contact:nullptr);
+        // Reserve an overlapping reach for ammo once the empty breech is open.
+        if(inRack && breech.open && !breech.seated && !breech.Held())doorReach=false;
+        const bool doorInput=freeSupport && !grip.held;
         articulated=breech.Update(f.source,doorInput,f.lSqueeze,doorReach,sweep,gustaf);
-        if(!wasHeld && breech.Held())xr::Haptic(0,.3f,.03f);
+        if(!wasHeld && breech.Held()) {
+            bellContact=contact;xr::Haptic(0,.3f,.03f);
+        }
         bool flicked=false;
         if(rig==Rig::M79) {
             const bool canFlick=freeSupport && !breech.Swinging() && !breech.Held() && !grip.held

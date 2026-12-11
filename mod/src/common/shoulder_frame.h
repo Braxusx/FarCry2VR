@@ -1,5 +1,6 @@
 #pragma once
 #include "pose_frame.h"
+#include <algorithm>
 #include <cmath>
 
 namespace fc2vr::shoulder {
@@ -32,6 +33,13 @@ inline bool Anchor(tracking::Vec3 eyes,tracking::Vec3 headForward,tracking::Vec3
     const auto anchor=tracking::Add(neck,tracking::Scale(tracking::Add(torsoForward,{0,1,0}),.08f*scale));
     if(!Finite(anchor)) return false;
     out=anchor;return true;
+}
+// Give the eyes room above the native collar during steep downward looks.
+// Only the neck skin uses this shift. The tracked eyes and physics stay put.
+inline float CollarDrop(float headUp,float clearance,float scale) {
+    if(!std::isfinite(clearance) || !std::isfinite(headUp) || !std::isfinite(scale) || scale<=0) return 0;
+    const float look=std::clamp((-headUp-.45f)/.35f,0.f,1.f);
+    return look*std::clamp(.085f*scale-clearance,0.f,.16f*scale);
 }
 inline bool Basis(float* forward,const float* up,float* right) {
     float dot=0;for(int i=0;i<3;++i)dot+=forward[i]*up[i];

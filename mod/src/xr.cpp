@@ -1,6 +1,7 @@
 // xr.cpp - OpenXR session, D3D11 device, keyed-mutex shared eye textures, layer submission.
 #include "xr.h"
 #include "arms.h"
+#include "notebook.h"
 #include "log.h"
 #include "diag.h"
 #include <vector>
@@ -89,6 +90,7 @@ static Chain g_screen;
 static Chain g_hud, g_ret;
 static bool g_retOn = false; static XrPosef g_retPose{}; static float g_retWidth = 0.1f, g_retFrac = 0.3f;
 // aiming dot: a tiny static texture shown as a quad
+static bool g_pointerDotReleased=false;
 static Chain g_dot; static ID3D11Texture2D* g_dotTex = nullptr;
 static bool g_dotOn = false; static XrPosef g_dotPose{}; static float g_dotSize = 0.06f;
 static Chain g_menu; static ID3D11Texture2D* g_menuTex = nullptr; static bool g_menuOn = false, g_menuDirty = false, g_menuReleased = false; static XrPosef g_menuPose{}; static float g_menuWidth = 0.6f;
@@ -546,6 +548,8 @@ static char g_fitSystem[XR_MAX_SYSTEM_NAME_SIZE]{},g_fitRuntime[XR_MAX_RUNTIME_N
 static uint64_t g_fitIdentity[2]{};
 static int g_detectedModel[2]={-1,-1},g_outlineModel[2]={-2,-2};
 static bool g_captureFit=false;
+static bool g_preferLeft=false;
+using fc2vr::handedness::useLeft;
 uint64_t ControllerFitIdentity(int side) {return g_fitIdentity[side];}
 // The detected profile belongs to the device; cycling the hologram is visual only.
 bool IsIndexController(int side) { return g_detectedModel[side]==4; }
@@ -578,7 +582,8 @@ static uint64_t FitIdentity(const char* profile) {
 }
 static bool g_profilesDirty=true;
 static ULONGLONG g_profileRetryAt=0;
-static HandState g_hs[2];
+static HandState g_hs[2]; // Physical OpenXR slots.
+static HandState g_visualRole[2]; // Same role/buttons as gameplay, with visual fallback for tracking loss.
 // game-thread copy (XInputGetState runs on the game thread)
 struct CsInit { CRITICAL_SECTION cs; CsInit() { InitializeCriticalSection(&cs); } };
 static CsInit g_inCsHolder; static CRITICAL_SECTION& g_inCs = g_inCsHolder.cs;
@@ -684,8 +689,8 @@ static XrVector2f GetV(XrAction a, int h, bool* anyActive) { XrActionStateGetInf
     XrActionStateVector2f st{ XR_TYPE_ACTION_STATE_VECTOR2F }; const bool active = p_xrGetActionStateVector2f(g_sess,&gi,&st) == XR_SUCCESS && st.isActive;
     *anyActive |= active; return active ? XrVector2f{fc2vr::authority::FiniteAxis(st.currentState.x),fc2vr::authority::FiniteAxis(st.currentState.y)} : XrVector2f{0,0}; }
 
-static bool g_holdLost = true;
 static fc2vr::authority::PoseCache<XrPosef> g_poseCache[2][2];
+static uint8_t g_titleArmed[2]{},g_titleTrigger[2]{};
 static fc2vr::authority::RearmGate g_buttonGate[2], g_poseGate[2];
 static fc2vr::authority::SupportSqueeze g_supportSqueeze;
 static bool g_wasTracked[2]{};
@@ -699,7 +704,6 @@ static uint64_t g_publicationGaps=0;
 void SetWeaponHoldForInputGap(bool held) { g_heldWeaponForGap.store(held); }
 bool WeaponHoldInputGap() { return g_weaponHoldInputGap.load(); }
 static std::vector<XrTime> g_referenceChanges;
-void SetHoldLostPose(bool on) { g_holdLost = on; }
 static void ClearButtons(HandState& s) {
     s.trigger = s.squeeze = 0; s.stick = {0,0};
     s.stickClick = s.btn1 = s.btn2 = s.menu = false;
@@ -736,9 +740,12 @@ static void PublishInput(bool synced, const XrPosef& head, bool headValid, XrTim
         const bool tracked = headValid && g_hs[h].gripEvidence.Tracked() && g_hs[h].aimEvidence.Tracked();
         if (g_wasTracked[h] && !tracked) ++g_handGeneration[h];
         g_wasTracked[h] = tracked;
-        g_stamp.handGeneration[h] = g_handGeneration[h];
-        g_snap[h] = g_hs[h];
-        if (g_captureFit) ClearButtons(g_snap[h]);
+        const int role=PhysicalSide(h);
+        g_stamp.handGeneration[role] = g_handGeneration[h];
+        auto& sample=g_snap[role];
+        sample=fc2vr::handedness::ForRole(g_hs,role,LeftHanded());
+        g_visualRole[role]=sample;
+        if (g_captureFit) ClearButtons(sample);
     }
     g_snapHeadValid = headValid && synced && g_stamp.focused;
     g_snapHead = g_snapHeadValid ? head : XrPosef{{0,0,0,1},{0,0,0}};
@@ -762,6 +769,7 @@ static void InvalidateInput(const char* reason, bool clearPoses = false,bool pub
     g_supportSqueeze.Update(0);
     const auto nowMs = GetTickCount64();
     for (int h = 0; h < 2; ++h) {
+        g_titleArmed[h]=0;g_titleTrigger[h]=0;
         g_buttonGate[h].Clear(); g_poseGate[h].Clear();
         g_hs[h] = HandState{};
         // Held visual poses retain their calibration through focus/tracking loss.
@@ -772,7 +780,7 @@ static void InvalidateInput(const char* reason, bool clearPoses = false,bool pub
         g_hs[h].palmOffsetValid=g_palmCalibration[h].Valid();g_hs[h].palmOffset=g_palmCalibration[h].Offset();
         for (int k = 0; k < 2; ++k) {
             if (clearPoses) g_poseCache[h][k].Clear();
-            const auto kept = g_poseCache[h][k].Resolve(XrPosef{}, {}, g_holdLost, nowMs);
+            const auto kept = g_poseCache[h][k].Resolve(XrPosef{}, {}, true, nowMs);
             if (k) { g_hs[h].aim = kept.pose; g_hs[h].aimValid = kept.visualValid; g_hs[h].aimHeld = kept.held; }
             else { g_hs[h].grip = kept.pose; g_hs[h].gripValid = kept.visualValid; g_hs[h].gripHeld = kept.held; }
         }
@@ -791,9 +799,17 @@ static void InvalidateInput(const char* reason, bool clearPoses = false,bool pub
     ReleaseSRWLockExclusive(&g_hapticLock);
     if (wasCurrent) LOG("XR: input authority invalidated (%s)", reason);
 }
+void SetLeftHanded(bool left) {
+    g_preferLeft=left;
+    if(useLeft.exchange(left && !g_captureFit)!=(left && !g_captureFit)) {
+        InvalidateInput("weapon hand changed",true);
+        LOG("XR: weapon hand=%s",left?"left":"right");
+    }
+}
 void CaptureHandFitInput(bool capture) {
     if (g_captureFit==capture) return;
     g_captureFit=capture;
+    useLeft.store(g_preferLeft && !capture);
     InvalidateInput("live controller calibration");
 }
 void InvalidateForRecenter() { InvalidateInput("recenter"); }
@@ -906,7 +922,7 @@ static void SyncInput(XrTime t,FrameViews& views) {
             XrSpaceLocation l{XR_TYPE_SPACE_LOCATION};
             const bool located = active && p_xrLocateSpace(k ? g_aimSpace[h] : g_gripSpace[h],g_local,t,&l) == XR_SUCCESS;
             const auto evidence = Evidence(active,located,l);
-            const auto visual = g_poseCache[h][k].Resolve(l.pose, evidence, g_holdLost, poseNowMs);
+            const auto visual = g_poseCache[h][k].Resolve(l.pose, evidence, true, poseNowMs);
             if (k) { s.aim = visual.pose; s.aimEvidence = evidence; s.aimValid = visual.visualValid; s.aimHeld = visual.held; }
             else { s.grip = visual.pose; s.gripEvidence = evidence; s.gripValid = visual.visualValid; s.gripHeld = visual.held; }
             s.active |= active;
@@ -936,20 +952,30 @@ static void SyncInput(XrTime t,FrameViews& views) {
         s.fitInputsActive=triggerActive && gripActive;
         buttonsActive=triggerActive || gripActive;
         s.stick = GetV(g_aStick,h,&buttonsActive);
-        s.stickClick = GetB(g_aStickClick,h,&buttonsActive); s.btn1 = GetB(g_aBtn1,h,&buttonsActive); s.btn2 = GetB(g_aBtn2,h,&buttonsActive);
+        s.stickClick = GetB(g_aStickClick,h,&buttonsActive);
+        bool lowerActive=false,upperActive=false;
+        s.btn1 = GetB(g_aBtn1,h,&lowerActive); s.btn2 = GetB(g_aBtn2,h,&upperActive);
+        buttonsActive|=lowerActive || upperActive;
+        if(!triggerActive || s.trigger<.25f)g_titleTrigger[h]=0;
+        else if(s.trigger>.60f)g_titleTrigger[h]=1;
+        const uint8_t active=uint8_t(lowerActive)|(uint8_t(upperActive)<<1)|(uint8_t(triggerActive)<<2);
+        const uint8_t held=uint8_t(s.btn1)|(uint8_t(s.btn2)<<1)|(g_titleTrigger[h]<<2);
+        g_titleArmed[h]=active & (g_titleArmed[h] | ~held);
+        s.titleButtons=g_titleArmed[h] & held;
         s.menu = h == 0 && GetB(g_aMenu,-1,&buttonsActive);
         s.active |= buttonsActive;
         const bool tracked=headOk&&s.active&&s.gripEvidence.Tracked()&&s.aimEvidence.Tracked();
-        if(h==0)g_supportSqueeze.Update(s.squeeze);
-        if(h==1&&!tracked)g_weaponHoldInputGap.store(false);
-        const bool continuingGrip=h==1&&tracked&&WeaponHoldInputGap()&&g_heldWeaponForGap.load();
+        const int role=PhysicalSide(h);
+        if(role==0)g_supportSqueeze.Update(s.squeeze);
+        if(role==1&&!tracked)g_weaponHoldInputGap.store(false);
+        const bool continuingGrip=role==1&&tracked&&WeaponHoldInputGap()&&g_heldWeaponForGap.load();
         const bool neutral = Neutral(s,continuingGrip);
         const bool poseNeutral = s.trigger <= 0.15f && (continuingGrip||s.squeeze <= 0.2f);
         s.poseAuthority = g_poseGate[h].Update(tracked,poseNeutral);
         // Recover only a previously claimed support grip. Other uses of the hand
         // still require a neutral pose sample after tracking has returned.
-        const bool mortarGrip=h==0 && !s.poseAuthority && g_supportSqueeze.ResumePose(previous,tracked,
-            g_wasTracked[0],s.trigger,now,arms::ContinueMortarSupportGrip);
+        const bool mortarGrip=role==0 && !s.poseAuthority && g_supportSqueeze.ResumePose(previous,tracked,
+            g_wasTracked[h],s.trigger,now,arms::ContinueMortarSupportGrip);
         s.poseAuthority|=mortarGrip;
         if (!g_buttonGate[h].Update(s.active,neutral)) {
             s.fitInputsActive=false;
@@ -975,14 +1001,14 @@ bool InputSnapshot(HandState out[2], XrPosef& head, bool& headValid, InputStamp*
     head = headValid ? g_snapHead : XrPosef{{0,0,0,1},{0,0,0}};
     for (int h = 0; h < 2; ++h) {
         out[h] = fresh ? g_snap[h] : HandState{};
-        // This API is physical input; the render-only Hand() accessor retains visual fallback.
+        // Gameplay uses current tracked evidence. Hand() also retains visual fallback.
         out[h].gripValid = fresh && out[h].poseAuthority && out[h].gripEvidence.Tracked();
         out[h].aimValid = fresh && out[h].poseAuthority && out[h].aimEvidence.Tracked();
     }
     LeaveCriticalSection(&g_inCs); return fresh;
 }
-void SetRumble(float left, float right) { EnterCriticalSection(&g_inCs); g_rumble[0] = left; g_rumble[1] = right; LeaveCriticalSection(&g_inCs); }
-const HandState& Hand(int side) { return g_hs[side ? 1 : 0]; }
+void SetRumble(float left, float right) { EnterCriticalSection(&g_inCs); g_rumble[PhysicalSide(0)] = left; g_rumble[PhysicalSide(1)] = right; LeaveCriticalSection(&g_inCs); }
+const HandState& Hand(int side) { return g_visualRole[side ? 1 : 0]; }
 static void SubmitHaptic(int side,const fc2vr::haptics::Command& command) {
     if(!command.submit)return;
     XrHapticActionInfo hi{ XR_TYPE_HAPTIC_ACTION_INFO }; hi.action = g_aHaptic; hi.subactionPath = g_hand[side ? 1 : 0];
@@ -993,6 +1019,7 @@ static void SubmitHaptic(int side,const fc2vr::haptics::Command& command) {
     p_xrApplyHapticFeedback(g_sess, &hi, (const XrHapticBaseHeader*)&v);
 }
 void Haptic(int side, float amplitude, float seconds, float frequency) {
+    side=PhysicalSide(side?1:0);
     if (!g_inputOk || !g_running) return;
     AcquireSRWLockExclusive(&g_hapticLock);
     if(amplitude<=0||InputCurrent())SubmitHaptic(side,g_hapticChannel[side?1:0].Pulse(GetTickCount64(),amplitude,seconds,frequency));
@@ -1012,6 +1039,7 @@ static void Teardown() {
     for (Shared& e : g_extra) ReleaseShared(e);
     for (auto& q : g_frameQ) SafeRelease(q); g_frameQPending[0] = g_frameQPending[1] = false;
     g_hud = Chain{}; g_ret = Chain{}; g_dot = Chain{}; SafeRelease(g_dotTex); g_menu = Chain{}; SafeRelease(g_menuTex); g_ammo = Chain{}; SafeRelease(g_ammoTex); g_clk = Chain{}; SafeRelease(g_clkTex); g_hp = Chain{}; SafeRelease(g_hpTex); g_vig = Chain{}; SafeRelease(g_vigTex); SafeRelease(g_vigPlainTex); SafeRelease(g_vigMonoTex[0]); SafeRelease(g_vigMonoTex[1]);
+    g_pointerDotReleased=false;
     g_menuFooterRows=0;g_menuFooterRevision=0;g_menuOn=false;g_menuReleased=false;g_menuDirty=true;
     ++g_menuPixelsRevision;
     g_fitLoading=Chain{};g_fitCardUploaded=false;g_fitEyeTime=0;g_fitEyeMask=0;
@@ -1458,6 +1486,7 @@ static bool BlitToChain(Chain& c, Shared& s, int arcEye = -1, const XrRect2Di* a
 // ---------------------------------------------------------------- throwing arc overlay (drawn into the eye images)
 static XrVector3f g_arcPts[96]; static int g_arcN = 0; static bool g_arcLand = false, g_arcOk = true; static XrVector3f g_arcNrm{ 0, 1, 0 };
 static bool g_arcFrame = false; static XrView g_arcViews[2];
+static float g_mountCover=0;
 static fc2vr::damage::Frame g_damageFrame{};
 static XrQuaternionf g_damageHead{0,0,0,1};
 void SetDamageFeedback(const fc2vr::damage::Frame& damage,const XrQuaternionf& head) {
@@ -1550,7 +1579,8 @@ static XrVector3f QRotX(const XrQuaternionf& q, const XrVector3f& v) {   // rota
 static void DrawEyeFeedback(ID3D11Texture2D* tex, int e, const XrRect2Di& rect,bool transparent) {
     const int arcPoints=!transparent && g_arcFrame?g_arcN:0;
     const bool outlines=!transparent && g_captureFit && (g_outlineModel[0]>=-1 || g_outlineModel[1]>=-1);
-    if ((arcPoints<2 && !g_damageFrame.confirmation && !outlines) || !ArcInit()) return;
+    const float cover=transparent?0:g_mountCover;
+    if ((arcPoints<2 && !g_damageFrame.confirmation && !outlines && cover<=0) || !ArcInit()) return;
     ID3D11RenderTargetView* rtv = ArcRtvFor(tex);
     if (!rtv) return;
     const XrView& v = g_arcViews[e];
@@ -1676,6 +1706,11 @@ static void DrawEyeFeedback(ID3D11Texture2D* tex, int e, const XrRect2Di& rect,b
             if ((front>=0)!=(other>=0)) line(a,b,.81f);
             else if (front>0 && edge.nx*edge.mx+edge.ny*edge.my+edge.nz*edge.mz<10500) line(a,b,.32f);
         }
+    }
+    if(cover>0) {
+        const ArcVtx a{-1,-1,.5f,1,0,0,0,cover},b{1,-1,.5f,1,0,0,0,cover},
+            c{-1,1,.5f,1,0,0,0,cover},d{1,1,.5f,1,0,0,0,cover};
+        vb[0]=a;vb[1]=b;vb[2]=c;vb[3]=b;vb[4]=d;vb[5]=c;nv=6;
     }
     if (!nv) return;
     D3D11_MAPPED_SUBRESOURCE m;
@@ -1806,7 +1841,9 @@ static void ReleaseFeedbackGraphics() {
     g_arcInitTried=g_arcReady=false;
 }
 
-void EndFrame(const FrameViews& fv, bool submittedEyes, bool loadingPanel) {
+#include "xr_menu_pointer.inl"
+
+void EndFrame(const FrameViews& fv, bool submittedEyes, bool loadingPanel,float mountCover) {
     bool rectSet[2] = { g_eyeRectSet[0], g_eyeRectSet[1] }; g_eyeRectSet[0] = g_eyeRectSet[1] = false;
     if (!g_frameBegun) return;
     XrCompositionLayerProjectionView pv[2]{};
@@ -1814,7 +1851,8 @@ void EndFrame(const FrameViews& fv, bool submittedEyes, bool loadingPanel) {
     XrCompositionLayerQuad hq{ XR_TYPE_COMPOSITION_LAYER_QUAD };
     XrCompositionLayerQuad rq{ XR_TYPE_COMPOSITION_LAYER_QUAD };
     XrCompositionLayerQuad dq{ XR_TYPE_COMPOSITION_LAYER_QUAD }, mq{ XR_TYPE_COMPOSITION_LAYER_QUAD }, bq{ XR_TYPE_COMPOSITION_LAYER_QUAD }, cq{ XR_TYPE_COMPOSITION_LAYER_QUAD }, hq2{ XR_TYPE_COMPOSITION_LAYER_QUAD };
-    const XrCompositionLayerBaseHeader* layers[11] = { (XrCompositionLayerBaseHeader*)&layer, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr };
+    XrCompositionLayerQuad pointer[2]{};
+    const XrCompositionLayerBaseHeader* layers[13] = { (XrCompositionLayerBaseHeader*)&layer, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr };
     uint32_t layerCount = 0;
     if(loadingPanel && fv.shouldRender) {
         // The native engine can render sky/scene viewports behind its loading
@@ -1830,9 +1868,11 @@ void EndFrame(const FrameViews& fv, bool submittedEyes, bool loadingPanel) {
         if (g_hudOn && g_hudBandOn && g_hudDrop > 0) HudBandScan();
         XrRect2Di used[2];
         for (int e = 0; e < 2; ++e) g_arcViews[e] = fv.views[e];
+        g_mountCover=mountCover;
         const bool ok = Sync10() && fc2vr::presentation::WriteStereoImages([&](int eye) {
             return BlitEye(eye, rectSet[eye] ? g_eyeRect[eye] : XrRect2Di{{0,0},{g_eye[eye].w,g_eye[eye].h}}, used[eye]);
         });
+        g_mountCover=0;
         if (ok) {
             for (int e = 0; e < 2; ++e) {
                 pv[e].type = XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW;
@@ -1931,6 +1971,9 @@ void EndFrame(const FrameViews& fv, bool submittedEyes, bool loadingPanel) {
             }
         }
     }
+    if(!loadingPanel && mountCover>0 && layerCount>1) layerCount=1;
+    if(g_hudMenu && !g_hudBandOn && hq.subImage.swapchain && mountCover<=0 && layerCount)
+        AddMenuPointer(fv,hq,pointer,layers,layerCount);
     g_hudOn = false; g_retOn = false; g_dotOn = false; g_menuOn = false; g_menuFooterRows=0; g_clkOn = false; g_hpOn = false; g_arcFrame = false;
     g_outlineModel[0]=g_outlineModel[1]=-2;
     g_ctx11->Flush();
@@ -1969,10 +2012,11 @@ void EndFrame(const FrameViews& fv, bool submittedEyes, bool loadingPanel) {
 }
 
 // Ends the frame begun by BeginFrame with only a flat quad showing src (scope / binocular view); everything else black.
-void EndFrameScreen(const FrameViews& fv, ID3D10Texture2D* src, const XrPosef& pose, float width, bool loadingPanel) {
+void EndFrameScreen(const FrameViews& fv, ID3D10Texture2D* src, const XrPosef& pose, float width, bool loadingPanel, bool menu) {
     if (!g_frameBegun) return;
     XrCompositionLayerQuad quad{ XR_TYPE_COMPOSITION_LAYER_QUAD };
-    const XrCompositionLayerBaseHeader* layers[1] = { (XrCompositionLayerBaseHeader*)&quad };
+    XrCompositionLayerQuad pointer[2]{};
+    const XrCompositionLayerBaseHeader* layers[3] = { (XrCompositionLayerBaseHeader*)&quad };
     uint32_t layerCount = 0;
     if (src && fv.shouldRender) {
         CopyInto(g_shared[2], src, g_bbMsaa, g_bbFormat);
@@ -1985,6 +2029,7 @@ void EndFrameScreen(const FrameViews& fv, ID3D10Texture2D* src, const XrPosef& p
         }
     }
     g_hudOn = false; g_retOn = false;
+    if(menu && layerCount)AddMenuPointer(fv,quad,pointer,layers,layerCount);
     g_ctx11->Flush();
     XrFrameEndInfo ei{ XR_TYPE_FRAME_END_INFO };
     ei.displayTime = fv.displayTime; ei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
@@ -2134,7 +2179,8 @@ void SubmitScreen(ID3D10Texture2D* src, const XrPosef* pose, float width, float 
     if (!BeginFrame(fv)) return;
     const XrPosef fixed=loadingPanel?LoadingPanelPose(fv,distance):FixedPanelPose(fv,0,distance);
     XrCompositionLayerQuad quad{ XR_TYPE_COMPOSITION_LAYER_QUAD };
-    const XrCompositionLayerBaseHeader* layers[1] = { (XrCompositionLayerBaseHeader*)&quad };
+    XrCompositionLayerQuad pointer[2]{};
+    const XrCompositionLayerBaseHeader* layers[3] = { (XrCompositionLayerBaseHeader*)&quad };
     uint32_t layerCount = 0;
     if (fv.shouldRender && fv.valid && fv.positionValid) {
         CopyInto(g_shared[2], src, g_bbMsaa, g_bbFormat);
@@ -2149,6 +2195,7 @@ void SubmitScreen(ID3D10Texture2D* src, const XrPosef* pose, float width, float 
             layerCount = 1;
         }
     }
+    if(layerCount)AddMenuPointer(fv,quad,pointer,layers,layerCount);
     g_ctx11->Flush();
     XrFrameEndInfo ei{ XR_TYPE_FRAME_END_INFO };
     ei.displayTime = fv.displayTime; ei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;

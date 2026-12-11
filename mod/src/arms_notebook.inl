@@ -2,7 +2,7 @@
 static SRWLOCK g_notebookArmsLock=SRWLOCK_INIT;
 static notebook::Values g_notebookArmsPending;
 static notebook::Mask g_notebookArmsChanged=0,g_notebookArmsReady=0;
-static constexpr notebook::Mask kNotebookArmsMask=notebook::Bit(notebook::Id::RoomScale) | notebook::Bit(notebook::Id::SteadyHands) | notebook::Bit(notebook::Id::FreezeReload) | notebook::Bit(notebook::Id::NoIdle) | notebook::Bit(notebook::Id::MacheteHits) | notebook::Bit(notebook::Id::ContactPush) | notebook::Bit(notebook::Id::Climbing) | notebook::Bit(notebook::Id::NpcGrab) | notebook::Bit(notebook::Id::NoColorFilter) | notebook::Bit(notebook::Id::NoRimLight) | notebook::Bit(notebook::Id::HeadsetBodyYaw) | notebook::Bit(notebook::Id::ChargingInput)
+static constexpr notebook::Mask kNotebookArmsMask=notebook::Bit(notebook::Id::RoomScale) | notebook::Bit(notebook::Id::MacheteHits) | notebook::Bit(notebook::Id::ContactPush) | notebook::Bit(notebook::Id::Climbing) | notebook::Bit(notebook::Id::NpcGrab) | notebook::Bit(notebook::Id::NoColorFilter) | notebook::Bit(notebook::Id::NoRimLight) | notebook::Bit(notebook::Id::HeadsetBodyYaw) | notebook::Bit(notebook::Id::ChargingInput)
     | notebook::Bit(notebook::Id::PistolReload) | notebook::Bit(notebook::Id::RifleReload)
     | notebook::Bit(notebook::Id::ShotgunReload) | notebook::Bit(notebook::Id::PhysicalUnjam) | notebook::Bit(notebook::Id::ManualRepair);
 static fc2vr::notebook_controls::ReleaseGate g_notebookPhysicalRearm[2];
@@ -23,9 +23,6 @@ void ReadNotebookSettings(notebook::Values& value) {
     using notebook::Id;
     AcquireSRWLockShared(&g_notebookArmsLock);
     value[Id::RoomScale]=int(g_c.roomScale)!=0;
-    value[Id::SteadyHands]=int(g_c.steadyHands)!=0;
-    value[Id::FreezeReload]=int(g_c.freezeReload)!=0;
-    value[Id::NoIdle]=int(g_c.noIdleBreak)!=0;
     value[Id::MacheteHits]=int(g_c.macheteHits)!=0;
     value[Id::ContactPush]=int(g_c.contactPush)!=0;
     value[Id::Climbing]=int(g_c.climbing)!=0;
@@ -50,9 +47,6 @@ static void ConsumeNotebookArms() {
     const auto changed=g_notebookArmsChanged;const auto v=g_notebookArmsPending;
     g_notebookArmsChanged=0;
     if(changed&Bit(Id::RoomScale)) g_c.roomScale=v[Id::RoomScale];
-    if(changed&Bit(Id::SteadyHands)) g_c.steadyHands=v[Id::SteadyHands];
-    if(changed&Bit(Id::FreezeReload)) g_c.freezeReload=v[Id::FreezeReload];
-    if(changed&Bit(Id::NoIdle)) g_c.noIdleBreak=v[Id::NoIdle];
     if(changed&Bit(Id::MacheteHits)) g_c.macheteHits=v[Id::MacheteHits];
     if(changed&Bit(Id::ContactPush)) g_c.contactPush=v[Id::ContactPush];
     if(changed&Bit(Id::Climbing)) g_c.climbing=v[Id::Climbing];
@@ -82,11 +76,5 @@ static void ConsumeNotebookArms() {
         // Keep compensation for rotations already transferred to the pawn.
         // Clearing it on disable would abruptly rotate the headset view.
         ReleaseSRWLockExclusive(&g_bodyYawLock);
-    }
-    if(changed&Bit(Id::FreezeReload)) {
-        g_reloadOn=false;g_reloadState=nullptr;
-        // Cancel the gesture and queued cues; native pose hooks restore any
-        // owned slide lease, never the notebook or frame producer.
-        ManualPumpLoading(true);ManualPumpLoading(false);
     }
 }

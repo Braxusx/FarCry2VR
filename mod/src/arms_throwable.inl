@@ -180,7 +180,9 @@ static void Update(const Frame& f,uint8_t* gadget,int kind) {
         const auto grip=fc2vr::throwing::HeldOffset(kind,hand);
         memcpy(offset.m,grip.data(),64);
         if(hand<0) {
-            auto placed=fc2vr::body_gear::Upright(fc2vr::body_gear::ShellOffset(fc2vr::throwing::PouchCenter,f.worldScale));
+            auto center=fc2vr::throwing::PouchCenter;
+            if(f.leftHanded) center.right=-center.right;
+            auto placed=fc2vr::body_gear::Upright(fc2vr::body_gear::ShellOffset(center,f.worldScale));
             const float scale=fc2vr::throwing::DisplayScale(kind);
             for(int r=0;r<3;++r) for(int c=0;c<3;++c) placed[r*4+c]*=scale;
             if(kind==2) for(int c=0;c<3;++c) placed[12+c]-=.15f*placed[8+c];

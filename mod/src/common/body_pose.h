@@ -15,6 +15,10 @@ struct NativeViewSample {
     bool valid=false;
     std::uint64_t bodyYawReference=0;
     float transferredBodyYaw=0;
+    bool shotKickIsolated=false;
+    std::uintptr_t driverSeat=0;
+    bool driverSidearmAnimation=false;
+    Vec3 driverCameraForward{}; // native Camera bone, paired with this same seat transform
 };
 struct BodyPose {
     Vec3 camera{};
@@ -24,6 +28,8 @@ struct BodyPose {
     double timeMs = 0;
     bool valid = false;
     NativeViewSample nativeView{};
+    Vec3 anatomicalEye{};
+    bool anatomicalEyeValid=false;
 };
 // Local rig identity is independent of matching a queued camera position to
 // an animation snapshot. No transform is carried or guessed by this lease.
@@ -80,7 +86,8 @@ class BodyPoseHistory {
     std::uint64_t sequence = 0;
 public:
     void Publish(Vec3 camera, const float* root, std::uintptr_t skeleton,
-                 std::uintptr_t graphics, double timeMs, const NativeViewSample& nativeView = {}) {
+                 std::uintptr_t graphics, double timeMs, const NativeViewSample& nativeView = {},
+                 Vec3 anatomicalEye = {}, bool anatomicalEyeValid = false) {
         const bool sameOwner = poses.latest.valid && poses.latest.skeleton == skeleton && poses.latest.graphics == graphics;
         if (sameOwner) {
             for (unsigned i=5;i>0;--i) poses.older[i]=poses.older[i-1];
@@ -93,6 +100,7 @@ public:
         next.sequence = ++sequence; next.skeleton = skeleton; next.graphics = graphics;
         next.timeMs = timeMs; next.valid = true;
         next.nativeView=nativeView;
+        next.anatomicalEye=anatomicalEye;next.anatomicalEyeValid=anatomicalEyeValid;
         poses.latest = next;
     }
     BodyPoses Capture() const { return poses; }
@@ -106,6 +114,7 @@ struct BodyAnchor {
     bool followSeat = false; // full vehicle transform; on-foot roots use upright yaw
     NativeViewSample nativeView{};
     double timeMs=0;
+    bool driverSeatEye=false;
 };
 inline BodyAnchor AnchorFor(const BodyPose& pose, bool root, bool followSeat = false) {
     return {root ? Vec3{pose.root[12],pose.root[13],pose.root[14]} : pose.camera,

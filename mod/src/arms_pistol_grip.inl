@@ -1,4 +1,5 @@
 #include "common/native_pistol_pose.h"
+#include "common/free_fingers.h"
 // Hash pairs and parent chains observed in the native 107-bone player capture.
 // Never infer finger identity from array ordering (left thumb precedes index;
 // right thumb follows the little finger). Unknown rigs retain native fingers.
@@ -7,27 +8,17 @@ struct PistolGripPose {
 };
 static bool CapturePistolGrip(Bone* bones,int n,int leftHand,int rightHand,PistolGripPose& out) {
     using namespace fc2vr::presentation;
-    static const uint32_t hashes[15][2]={
-        {0x708401f6,0x14869815},{0xe98d504c,0x8d8fc9af},{0x9e8a60da,0xfa88f939},
-        {0x07e83889,0x3e8f89d2},{0x9ee16933,0xa786d868},{0xe9e659a5,0xd081e8fe},
-        {0x1930e6cb,0x7001c5d2},{0x8039b771,0xe9089468},{0xf73e87e7,0x9e0fa4fe},
-        {0x346aedf6,0x50687415},{0xad63bc4c,0xc96125af},{0xda648cda,0xbe661539},
-        {0x2951af9e,0x4d53367d},{0xb058fe24,0xd45a67c7},{0xc75fceb2,0xa35d5751}};
     if(n<=0 || n>512 || leftHand<0 || rightHand<0 || leftHand>=n || rightHand>=n) return false;
     auto read=[&](int i) { Matrix m;memcpy(m.data(),bones[i].model,64);m[3]=m[7]=m[11]=0;m[15]=1;return m; };
     Matrix inverse[2];if(!Inverse(read(leftHand),inverse[0]) || !Inverse(read(rightHand),inverse[1])) return false;
-    PistolGripPose pose;int previous[2]={leftHand,rightHand};
+    PistolGripPose pose;
+    if(!MatchPlayerFingers(bones,n,leftHand,0,pose.left)||!MatchPlayerFingers(bones,n,rightHand,1,pose.right))return false;
     Matrix relative[2][15];
     for(int finger=0;finger<15;++finger) {
-        int ids[2]={-1,-1};
-        for(int side=0;side<2;++side) {
-            for(int b=0;b<n;++b) if(bones[b].hash==hashes[finger][side]) { if(ids[side]>=0) return false;ids[side]=b; }
-            const int parent=finger%3?previous[side]:(side?rightHand:leftHand);
-            if(ids[side]<0 || bones[ids[side]].parent!=parent) return false;
-            previous[side]=ids[side];relative[side][finger]=Multiply(read(ids[side]),inverse[side]);
-            if(!detail::Affine(relative[side][finger])) return false;
-        }
-        pose.left[finger]=ids[0];pose.right[finger]=ids[1];pose.local[finger]=MirrorFinger(relative[1][finger]);
+        relative[0][finger]=Multiply(read(pose.left[finger]),inverse[0]);
+        relative[1][finger]=Multiply(read(pose.right[finger]),inverse[1]);
+        if(!detail::Affine(relative[0][finger]) || !detail::Affine(relative[1][finger]))return false;
+        pose.local[finger]=MirrorFinger(relative[1][finger]);
         const auto position=[](const Matrix& m) { return Vec3{m[12],m[13],m[14]}; };
         if(finger%3==0) {
             const auto d=fc2vr::tracking::Subtract(position(relative[0][finger]),position(pose.local[finger]));

@@ -2,7 +2,13 @@
 #include <cstdint>
 #include <cmath>
 namespace fc2vr::weapon_test {
-struct Weapon {const char* name;const char* command;};
+struct TestSpawn {
+    const char* name;const char* archetype;
+    float halfLength,halfWidth,clearanceHeight=2.2f,standOff=3.5f;
+};
+// Dealer script dlc1weaponsspawn.lua places this collectible with SpawnEntityFromArchetype.
+inline constexpr TestSpawn CrossbowPickup{"Crossbow (DLC)","DLC1Weapons.DLC1.Pickup_Crossbow",.55f,.4f,.65f,1.f};
+struct Weapon {const char* name;const char* command;const TestSpawn* pickup=nullptr;};
 inline constexpr Weapon Weapons[]={
     {"Makarov","domino_Makarov"},{"Star .45","domino_Star45"},{"Desert Eagle","domino_DesertEagle"},
     {"Silenced 6P9","domino_SilencedMakarov_6P9"},{"Ithaca","domino_Ithaca"},{"SPAS-12","domino_SPAS12"},
@@ -12,15 +18,18 @@ inline constexpr Weapon Weapons[]={
     {"Dart rifle","domino_Dart_Rifle"},{"PKM","domino_PKM"},{"M249","domino_M249_Saw"},
     {"RPG-7","domino_RPG7"},{"Carl Gustaf","domino_Carl_Gustaf"},{"M79","domino_M79"},
     {"MGL-140","domino_MGL140"},{"Mortar","domino_Mortar"},{"Flare gun","domino_Flare_Gun"},
-    {"Flamethrower","domino_LPO50"},{"IED","domino_IED"},{"Machete","domino_Machete"}};
+    {"Flamethrower","domino_LPO50"},{"IED","domino_IED"},{"Machete","domino_Machete"},
+    {CrossbowPickup.name,nullptr,&CrossbowPickup}};
 inline constexpr int WeaponCount=sizeof Weapons/sizeof Weapons[0];
-struct TestVehicle {const char* name;const char* archetype;float halfLength,halfWidth;};
-inline constexpr TestVehicle Vehicles[]={
+inline constexpr TestSpawn Vehicles[]={
     {"Datsun","vehicle.Land.Datsun",2.2f,.95f},
     {"Jeep Wrangler","vehicle.Land.JeepWrangler",2.5f,1.05f},
     {"Jeep Liberty","vehicle.Land.JeepLiberty",2.5f,1.10f},
     {"Rover","vehicle.Land.Rover",3.0f,1.10f},
-    {"Big truck","vehicle.Land.BigTruck",4.3f,1.20f},
+    {"Big truck","vehicle.Land.BigTruck",4.3f,1.20f,3.1f},
+    {"Dune buggy","vehicle.Land.Buggy",2.5f,1.05f},
+    {"ATV (DLC)","vehicle.Land.DLC_Vehicle1_DLC1",1.3f,.90f},
+    {"Utility truck (DLC)","vehicle.Land.DLC_Vehicle2_DLC1",3.0f,1.40f,4.2f},
 };
 inline constexpr int VehicleCount=sizeof Vehicles/sizeof Vehicles[0];
 inline constexpr int Conditions[]={100,75,50,25,20,10,5};

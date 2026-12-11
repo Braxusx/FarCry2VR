@@ -32,7 +32,7 @@ static void Hit(V3 direction) {
 static int __cdecl Receive(uint8_t*,float,float,float) asm("fc2vr_damage_receive");
 __attribute__((used,force_align_arg_pointer)) static int __cdecl Receive(uint8_t* hud,float x,float y,float z) {
     if(hud!=g_hudObj || !g_cfg.enable || !controls::Active()) return 0;
-    if(g_cfg.hideHurt) return 1;
+    if(g_cfg.hideHurt || g_cleanHud) return 1;
     if(!g_cfg.hideStatusHud) return 0;
     if(!controls::MenuControls() && !controls::LoadingControls()) {
         // The HUD just compared the damage source against its own player.
@@ -89,7 +89,7 @@ static void ObserveHealth(uint8_t* hud,bool active) {
     }
 }
 static void Prepare(const PoseFrame& pose,const xr::FrameViews& fv,bool gameplay) {
-    const bool active=installed && gameplay && g_cfg.enable && g_cfg.hideStatusHud && !g_cfg.hideHurt
+    const bool active=installed && gameplay && g_cfg.enable && g_cfg.hideStatusHud && !g_cfg.hideHurt && !g_cleanHud
         && controls::Active() && !controls::MenuControls() && !controls::LoadingControls() && g_hudObj;
     if(!active) {
         if(newest.load()) Clear();

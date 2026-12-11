@@ -1,80 +1,8 @@
 #pragma once
 #include "pose_frame.h"
+#include <algorithm>
 
 namespace fc2vr::tracking {
-// Carry the headset view with the local rig through the native animation,
-// then ease back to the live camera on either side of the handoff.
-class MountedHandoffView {
-    enum class Phase { None, Entering, SettleMounted, AwaitExit, Exiting, SettleFoot };
-    GameBasis settled{},presented{};
-    BodyOwner owner{};
-    Vec3 root{};
-    std::uint64_t rootSequence=0;
-    double lastFrame=0,phaseAt=0;
-    bool haveSettled=false,wasMounted=false;
-    Phase phase=Phase::None;
-
-    void SampleRoot(const BodyPose& body,double now,bool follow) {
-        if(!OwnerFor(body,now).skeleton || body.sequence<=rootSequence) return;
-        const Vec3 next{body.root[12],body.root[13],body.root[14]};
-        if(!std::isfinite(next.x) || !std::isfinite(next.y) || !std::isfinite(next.z)) return;
-        if(follow && rootSequence) {
-            const auto step=Subtract(next,root);
-            if(DotProduct(step,step)<1.25f*1.25f) settled.P=Add(settled.P,step);
-        }
-        root=next;rootSequence=body.sequence;
-    }
-public:
-    bool Update(GameBasis& view,double now,const BodyPose& body,bool allowed,bool mounted,bool cinematic,bool entering) {
-        if(!allowed || !body.skeleton || !body.graphics || !std::isfinite(now)) {*this={};return false;}
-        if(!owner.Matches(body.skeleton,body.graphics) || now<lastFrame || now-lastFrame>250) {
-            *this={};owner={body.skeleton,body.graphics};
-        }
-        lastFrame=now;
-        if(wasMounted && !mounted && haveSettled) {
-            settled=presented;phase=Phase::AwaitExit;phaseAt=now;
-        } else if(mounted) {
-            if(phase==Phase::Entering) {phase=Phase::SettleMounted;phaseAt=now;}
-            else if(phase!=Phase::SettleMounted) phase=Phase::None;
-        } else if(phase==Phase::None && haveSettled && entering && cinematic) {
-            phase=Phase::Entering;phaseAt=now;
-        }
-        wasMounted=mounted;
-
-        if(phase==Phase::AwaitExit && cinematic) {phase=Phase::Exiting;phaseAt=now;}
-        else if((phase==Phase::AwaitExit && now-phaseAt>=100)
-                || (phase==Phase::Exiting && !cinematic) || (phase==Phase::Entering && !cinematic)) {
-            phase=Phase::SettleFoot;phaseAt=now;
-        } else if((phase==Phase::Entering && (!entering || now-phaseAt>=1100))
-                || (phase==Phase::Exiting && now-phaseAt>=1100) || (phase==Phase::SettleFoot && cinematic)) {
-            phase=Phase::None;haveSettled=false;
-        }
-
-        if(phase!=Phase::None) {
-            SampleRoot(body,now,true);
-            if(phase!=Phase::SettleMounted && phase!=Phase::SettleFoot) {
-                view=presented=settled;return true;
-            }
-            constexpr double settleMs=220;
-            const float t=float((now-phaseAt)/settleMs);
-            if(t<1) {
-                const float blend=t*t*(3-2*t);
-                view.P=Add(settled.P,Scale(Subtract(view.P,settled.P),blend));
-                const float from=std::atan2(settled.F.y,settled.F.x),to=std::atan2(view.F.y,view.F.x);
-                const float yaw=from+blend*std::remainder(to-from,6.28318531f);
-                view.F={std::cos(yaw),std::sin(yaw),0};view.R={view.F.y,-view.F.x,0};
-                presented=view;
-                return true;
-            }
-            phase=Phase::None;
-        }
-        if(!cinematic) {
-            settled=presented=view;haveSettled=true;
-            SampleRoot(body,now,false);
-        }
-        return false;
-    }
-};
 // A collision support supplies the boat or platform transform independently
 // of the operator and the rotating gun. The HMD pose is added after this frame.
 struct MountSupport {
@@ -83,17 +11,149 @@ struct MountSupport {
     uint64_t id=0;
     uintptr_t pawn=0;
     uint64_t generation=0;
+    bool rail=false;
+    float gunnerFloorZ=0;
+    uint32_t rigRoot=0;
+
+    bool RoverRail() const { return rail && rigRoot==0x114917f3; }
+};
+
+enum class MountTransfer { None, Enter, Exit };
+
+inline bool SameMountCarrier(const MountSupport& a,const MountSupport& b) {
+    const auto finite=[](const MountSupport& s) {
+        return std::isfinite(s.position.x) && std::isfinite(s.position.y)
+            && std::isfinite(s.position.z) && std::isfinite(s.yaw);
+    };
+    return a.id && a.id==b.id && a.pawn==b.pawn && a.generation==b.generation && finite(a) && finite(b);
+}
+inline Vec3 RotateMountYaw(Vec3 v,float angle) {
+    const float c=std::cos(angle),s=std::sin(angle);
+    return {c*v.x-s*v.y,s*v.x+c*v.y,v.z};
+}
+inline Vec3 MountCarrierPoint(Vec3 point,const MountSupport& a,const MountSupport& b) {
+    return Add(b.position,RotateMountYaw(Subtract(point,a.position),b.yaw-a.yaw));
+}
+
+// Keep the last playable reference during the native animation. When control
+// returns, ease out its difference from the live camera. This carries current
+// player and carrier movement through the handoff instead of replaying the
+// scripted camera path. Live XR head poses are composed afterwards.
+class MountedHandoffView {
+    GameBasis settled{},shown{};
+    MountSupport carrier{};
+    BodyOwner owner{};
+    Vec3 releaseOffset{};
+    float releaseYaw=0;
+    double lastFrame=0,exitEdge=0,releaseAt=0,releaseMs=0;
+    double coverAt=0,cutAt=-1;
+    float cover=0;
+    bool have=false,wasMounted=false,held=false,exiting=false,covering=false;
+public:
+    float Cover() const { return cover; }
+    bool Update(GameBasis& view,double now,BodyOwner body,bool allowed,bool mounted,MountTransfer transition,
+                const MountSupport& support) {
+        if(!allowed || !body.skeleton || !body.graphics || !std::isfinite(now)) {*this={};return false;}
+        if(!owner.Matches(body.skeleton,body.graphics) || now<lastFrame || now-lastFrame>250) {
+            *this={};owner=body;
+        }
+        lastFrame=now;cover=0;
+        if(wasMounted && !mounted) exitEdge=now+40;
+        if(mounted)exitEdge=0;
+        wasMounted=mounted;
+        if(transition!=MountTransfer::None || (exitEdge && now<exitEdge)) {
+            if(!have)return false;
+            view=settled;
+            if(SameMountCarrier(carrier,support)) {
+                const float turn=support.yaw-carrier.yaw;
+                view.P=MountCarrierPoint(settled.P,carrier,support);
+                view.R=RotateMountYaw(settled.R,turn);
+                view.F=RotateMountYaw(settled.F,turn);
+            }
+            releaseMs=0;covering=false;
+            exiting=transition==MountTransfer::Exit || now<exitEdge;
+            shown=view;held=true;
+            return true;
+        }
+        if(held) {
+            held=false;
+            releaseOffset=Subtract(shown.P,view.P);
+            const float cross=view.F.x*shown.F.y-view.F.y*shown.F.x;
+            const float dot=view.F.x*shown.F.x+view.F.y*shown.F.y;
+            releaseYaw=std::atan2(cross,dot);
+            const bool nearby=DotProduct(releaseOffset,releaseOffset)<=.50f*.50f && std::fabs(releaseYaw)<=.35f;
+            if(nearby) {
+                releaseAt=now;
+                releaseMs=mounted ? 90 : 150;
+            } else if(exiting && !mounted) {
+                // Native dismounts can step well off the carrier and face
+                // the opposite direction. Conceal the cut and let the game
+                // supply the landing pose.
+                covering=true;coverAt=now;cutAt=-1;
+            }
+        }
+        if(covering) {
+            constexpr double fadeOutMs=55,darkMs=20,fadeInMs=105;
+            const double elapsed=now-coverAt;
+            if(elapsed<fadeOutMs) {
+                cover=float(elapsed/fadeOutMs);
+                view=shown;
+                return true;
+            }
+            if(cutAt<0)cutAt=now;
+            cover=1.f-std::clamp(float((now-cutAt-darkMs)/fadeInMs),0.f,1.f);
+            covering=cover>0;
+        }
+        if(releaseMs>0) {
+            const float elapsed=float((now-releaseAt)/releaseMs);
+            if(elapsed>=1) releaseMs=0;
+            else {
+                const float remainder=1-elapsed*elapsed*(3-2*elapsed);
+                view.P=Add(view.P,Scale(releaseOffset,remainder));
+                view.F=RotateMountYaw(view.F,releaseYaw*remainder);
+                view.R=RotateMountYaw(view.R,releaseYaw*remainder);
+            }
+        }
+        settled=view;carrier=support;have=true;
+        return false;
+    }
+};
+
+// The tracked head displacement is composed later. Remember the native
+// character's standing eye height so entering from a crouch or the driver
+// seat cannot lower the rail gunner. A cold load uses the retail standing rig.
+struct GunnerEyeHeight {
+    uintptr_t pawn=0;
+    float standing=1.67f;
+    void Observe(uintptr_t current,bool onFoot,float eyeAboveFeet) {
+        if(pawn!=current) {pawn=current;standing=1.67f;}
+        if(current && onFoot && eyeAboveFeet>1.45f && eyeAboveFeet<1.95f) standing=eyeAboveFeet;
+    }
+};
+// Remember the effective on-foot camera datum. Tracked height is applied
+// after the mount handoff, so ducking and standing remain physical movements.
+class PivotEntryEye {
+    BodyOwner owner{};
+    std::uintptr_t pawn=0;
+    double at=0;
+    float height=0;
+public:
+    void Observe(BodyOwner current,std::uintptr_t currentPawn,double now,float z) {
+        if(!current.skeleton || !current.graphics || !currentPawn || !std::isfinite(now) || !std::isfinite(z))return;
+        owner=current;pawn=currentPawn;at=now;height=z;
+    }
+    const float* Height(BodyOwner current,std::uintptr_t currentPawn,double now) const {
+        return pawn && pawn==currentPawn && owner.Matches(current.skeleton,current.graphics)
+            && now>=at && now-at<=1500 ? &height : nullptr;
+    }
 };
 class MountedSeatView {
     MountSupport first{};
     GameBasis entry{},last{};
-    bool active=false;
-    static Vec3 Rotate(Vec3 v,float angle) {
-        const float c=std::cos(angle),s=std::sin(angle);
-        return {c*v.x-s*v.y,s*v.x+c*v.y,v.z};
-    }
+    bool active=false,pivotEye=false;
 public:
-    bool Update(GameBasis& view,const MountSupport& support,bool mounted,bool paused) {
+    bool Update(GameBasis& view,const MountSupport& support,bool mounted,bool paused,float standingEye=1.67f,
+                const float* pivotEntryZ=nullptr) {
         const bool newMount=active && support.pawn && first.pawn &&
             (support.pawn!=first.pawn || support.generation!=first.generation);
         if(!mounted) {
@@ -111,7 +171,12 @@ public:
                 || !std::isfinite(origin.R.x) || !std::isfinite(origin.R.y)) {
                 *this={};return false;
             }
-            entry=origin;first=next;active=true;
+            entry=origin;
+            if(!active || newMount) {
+                pivotEye=!next.rail && pivotEntryZ && std::isfinite(*pivotEntryZ);
+                if(pivotEye) entry.P.z=*pivotEntryZ;
+            }
+            first=next;active=true;
         } else if(!first.pawn && next.pawn) {
             first.pawn=next.pawn;first.generation=next.generation;
         }
@@ -121,10 +186,42 @@ public:
         view=entry;
         if(next.id) {
             const float angle=next.yaw-first.yaw;
-            view.P=Add(next.position,Rotate(Subtract(entry.P,first.position),angle));
-            view.F=Rotate(entry.F,angle);view.R=Rotate(entry.R,angle);
+            view.P=MountCarrierPoint(entry.P,first,next);
+            view.F=RotateMountYaw(entry.F,angle);view.R=RotateMountYaw(entry.R,angle);
         }
+        if(next.id && next.rail && std::isfinite(next.gunnerFloorZ) && std::isfinite(standingEye))
+            view.P.z=next.gunnerFloorZ+standingEye;
         last=view;return true;
+    }
+    bool UsesPivotEye() const {return active && pivotEye;}
+};
+// A small physical lean is useful on a mount. Compress further travel so the
+// eyes stay at the gunner station and preserve the effective origin at exit.
+class MountedHeadTravel {
+    Vec3 center{};
+    std::uint64_t epoch=0;
+    bool active=false;
+public:
+    bool Update(ReferenceFrame& reference,Vec3 head,std::uint64_t nextEpoch,bool mounted,bool paused) {
+        if(epoch!=nextEpoch) {*this={};epoch=nextEpoch;}
+        if(!std::isfinite(head.x) || !std::isfinite(head.z)) return false;
+        if(!active) {
+            if(!mounted) return false;
+            center=head;active=true;
+        }
+        const float x=head.x-center.x,z=head.z-center.z;
+        const float radius=std::hypot(x,z);
+        constexpr float freeLean=.10f,extraLean=.11f;
+        if(radius>freeLean) {
+            const float excess=radius-freeLean;
+            const float distance=freeLean+extraLean*(excess/(extraLean+excess));
+            const float removed=1.f-distance/radius;
+            reference.origin.x+=x*removed;
+            reference.origin.z+=z*removed;
+        }
+        const bool ended=!mounted && !paused;
+        if(ended) active=false;
+        return ended;
     }
 };
 // A mounted gun's native camera rises/falls with its barrel. Keep the VR eye

@@ -1,7 +1,9 @@
 // These controls belong to the native notebook. Help text uses a Magma Text
 // element outside the navigation list, so only choices and actions take focus.
 static setup::Session g_setup;
-static std::array<Handler,2> g_setupRows{};
+static void* g_setupHandControl=nullptr;
+static unsigned g_setupHand=0;
+static std::array<Handler,3> g_setupRows{};
 static std::array<void*,setup::OptionCount> g_setupChoices{};
 
 static void SetupButton(PageState& state,size_t row,Action action,const wchar_t* label) {
@@ -13,9 +15,16 @@ static void SetupButton(PageState& state,size_t row,Action action,const wchar_t*
 static bool BuildSetup(PageState& state) {
     g_setupChoices={};
     if(g_setup.step==setup::Step::Style) {
-        SetTitle(state,state.note?L"Choose your play style":L"Play style (B keeps settings)");
-        SetupButton(state,0,Action::Immersive,L"Immersive - hands-on");
-        SetupButton(state,1,Action::Classic,L"Classic - button controls");
+        SetTitle(state,g_setup.automatic?L"VR controls":L"Choose your play style");
+        g_setupHandControl=Native<ChoiceFn>(0x008108a0)(state.object,L"Weapon hand","SETTING_LABEL_LIST",
+            "FCSE_SLOT_01",2,kWeaponHands,kChoiceValues,1,nullptr);
+        if(!BoundValue(g_setupHandControl)) return false;
+        SetValue(g_setupHandControl,g_setupHand);
+        Native<VisibleFn>(0x00aa0a90)(state.cells[0][0],1);
+        size_t row=0;
+        if(g_setup.automatic) SetupButton(state,row++,Action::KeepSetup,setup::ContinueLabel(g_callbacks.read()));
+        SetupButton(state,row++,Action::Immersive,L"Customize hands-on controls");
+        SetupButton(state,row,Action::Classic,L"Customize button controls");
         return true;
     }
     const bool handling=g_setup.step==setup::Step::Handling;
@@ -68,7 +77,7 @@ static void ExitSetup(PageState& state) {
     } else RefreshSetup(state);
 }
 static bool SaveSetup(PageState& state,const setup::Choices* choices) {
-    if(!g_callbacks.saveSetup(choices)) {
+    if(!g_callbacks.saveSetup(choices,int(g_setupHand))) {
         SetTitle(state,L"Could not save - try again");
         return false;
     }
@@ -86,7 +95,10 @@ static void BackFromSetup(PageState& state) {
     if(g_setup.step==setup::Step::Style) {
         // Keeping the current settings must also work when Windows cannot write
         // the marker. The first-run offer can be tried again on the next launch.
-        if(g_setup.automatic) SaveSetup(state,nullptr);
+        if(g_setup.automatic) {
+            g_setupHand=g_callbacks.read()[Id::WeaponHand];
+            SaveSetup(state,nullptr);
+        }
         ExitSetup(state);
         return;
     }
@@ -98,7 +110,18 @@ static void BackFromSetup(PageState& state) {
 }
 static void SelectSetupAction(PageState& state,Action action) {
     if(action==Action::OpenSetup) {
-        if(g_setup.Start(false,0)) RefreshSetup(state);
+        if(g_setup.Start(false,0)) {
+            g_setupHand=g_callbacks.read()[Id::WeaponHand];
+            RefreshSetup(state);
+        }
+        return;
+    }
+    if(g_setup.step==setup::Step::Style && (!GetValue(g_setupHandControl,g_setupHand) || g_setupHand>1)) {
+        SetTitle(state,L"Choose a weapon hand");
+        return;
+    }
+    if(g_setup.step==setup::Step::Style && g_setup.automatic && action==Action::KeepSetup) {
+        if(SaveSetup(state,nullptr)) ExitSetup(state);
         return;
     }
     if(g_setup.step==setup::Step::Style && (action==Action::Immersive || action==Action::Classic)) {

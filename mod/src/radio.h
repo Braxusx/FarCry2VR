@@ -26,7 +26,7 @@ void SetMusicPriorityStatus(bool available, bool suppressed);
 std::wstring CurrentTrackTitle();
 float Volume();
 void SetVolume(float value);
-int TrackCount();                                  // -1 while the folder is still being scanned
+int TrackCount();  // Negative while unavailable or scanning. Zero means the scan found no music.
 // Called from the input poll. seatMode: 0 on foot, 1 driver, 2 other seat / mounted gun.
 // vehicleSeat: the action map is a driver or passenger seat. paused: menu, loading or cutscene.
 // stickAllowed: the right stick belongs to the radio gesture now (driver seat, live input).

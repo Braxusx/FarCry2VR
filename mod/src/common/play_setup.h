@@ -78,7 +78,7 @@ inline bool ValidChoices(const Choices& choices) {
 using Available=bool (*)(Id);
 inline bool FieldAvailable(const Field& field,Available available) {
     if(field.option==Option::Reload)
-        return available(Id::PistolReload) || available(Id::RifleReload) || available(Id::ShotgunReload);
+        return available(Id::PistolReload) || available(Id::RifleReload) || available(Id::ShotgunReload) || available(Id::ManualCrossbowReload);
     if(field.option==Option::Draw) return available(Id::WeaponGrip) && available(Id::HolsterLayout);
     if(field.option==Option::Melee) return available(Id::MacheteHits) && available(Id::MacheteTrigger);
     return available(field.setting);
@@ -92,9 +92,8 @@ inline Mask SettingsMask(Available available=nullptr) {
         switch(field.option) {
             case Option::Draw: result|=Bit(Id::HolsterLayout)|Bit(Id::PhysicalGrenades)|Bit(Id::ThrowArc); break;
             case Option::Reload:
-                result|=Bit(Id::RifleReload)|Bit(Id::ShotgunReload)|Bit(Id::ManualPump)|Bit(Id::SpasPump)|Bit(Id::FreezeReload);
+                result|=Bit(Id::ManualCrossbowReload)|Bit(Id::RifleReload)|Bit(Id::ShotgunReload)|Bit(Id::ManualPump)|Bit(Id::SpasPump);
                 break;
-            case Option::Jam: result|=Bit(Id::FreezeReload); break;
             case Option::Melee: result|=Bit(Id::MacheteTrigger); break;
             case Option::Position: result|=Bit(Id::HolsterHipDepth); break;
             default: break;
@@ -112,17 +111,25 @@ inline Values ApplyTo(Values current,const Choices& choices) {
     current[Id::WeaponGrip]=draw==2;
     current[Id::HolsterLayout]=draw!=0;
     current[Id::PhysicalGrenades]=draw!=0; // The chest draw needs the body holster layout.
-    current[Id::ThrowArc]=draw!=0;
+    current[Id::ThrowArc]=draw==0 ? 0 : (current[Id::ThrowArc]==1 ? 1 : 2);
     current[Id::HolsterHipDepth]=choices[Option::Position]?70:50;
     const bool reload=choices[Option::Reload]!=0;
-    current[Id::RifleReload]=current[Id::ShotgunReload]=reload;
+    current[Id::RifleReload]=current[Id::ShotgunReload]=current[Id::ManualCrossbowReload]=reload;
     current[Id::ManualPump]=current[Id::SpasPump]=reload;
-    current[Id::FreezeReload]=reload || choices[Option::Jam]!=0;
     current[Id::MacheteTrigger]=choices[Option::Melee]==0;
     const bool immersive=choices.style==Style::Immersive;
     current[Id::NpcGrab]=current[Id::ContactPush]=immersive;
     current[Id::TurretMotion]=current[Id::ManualRepair]=immersive;
     return current;
+}
+
+inline const wchar_t* ContinueLabel(const Values& current) {
+    const auto mask=SettingsMask();
+    if(!Changed(current,ApplyTo(current,Suggested(Style::Immersive)),mask))
+        return L"Continue with hands-on controls";
+    if(!Changed(current,ApplyTo(current,Suggested(Style::Classic)),mask))
+        return L"Continue with button controls";
+    return L"Continue with my settings";
 }
 
 struct Session {

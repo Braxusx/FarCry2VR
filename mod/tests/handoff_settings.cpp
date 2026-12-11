@@ -1,0 +1,124 @@
+#include "../src/common/play_setup.h"
+#include "../src/notebook_persistence.h"
+#include <cassert>
+#include <cstring>
+#include <cwchar>
+#include <fstream>
+#include <iterator>
+
+int main(int argc,char** argv) {
+    using namespace notebook;
+    struct Entry { Id id; Page page; };
+    auto defaults=Defaults();
+    const auto immersive=setup::ApplyTo(defaults,setup::Suggested(setup::Style::Immersive));
+    assert(!Changed(immersive,defaults));
+    assert(std::wcscmp(setup::ContinueLabel(defaults),L"Continue with hands-on controls")==0);
+    auto classic=setup::ApplyTo(defaults,setup::Suggested(setup::Style::Classic));
+    assert(std::wcscmp(setup::ContinueLabel(classic),L"Continue with button controls")==0);
+    classic[Id::PistolReload]=1;
+    assert(std::wcscmp(setup::ContinueLabel(classic),L"Continue with my settings")==0);
+    assert(defaults[Id::Turning]==0 && defaults[Id::TutorialCards] && defaults[Id::PhysicalScopes]);
+    assert(!defaults[Id::CleanHud] && !defaults[Id::VehicleSpeedBoost] && !defaults[Id::VehicleDamageReduction]);
+    assert(ReadConfiguredValues([](const char*,float fallback){return fallback;}).values==defaults.values);
+    if(argc==2) {
+        assert(GetFileAttributesA(argv[1])!=INVALID_FILE_ATTRIBUTES);
+        auto shipped=ReadConfiguredValues([&](const char* key,float fallback) {
+            char text[64]{};
+            return GetPrivateProfileStringA("VR",key,"",text,sizeof text,argv[1]) ? std::stof(text) : fallback;
+        });
+        assert(shipped.values==defaults.values);
+    }
+    const auto smoothing=Id::HandSmoothing;
+    assert(Def(smoothing).kind==Kind::Slider && Def(smoothing).page==Page::Controls);
+    assert(!(setup::SettingsMask() & Bit(smoothing)));
+    for (int oldToggle : {0,1}) {
+        auto migrated=ReadConfiguredValues([&](const char* key,float fallback){
+            return std::strcmp(key,"HandSmoothing")==0 ? float(oldToggle) : fallback;
+        });
+        assert(migrated[smoothing]==100);
+    }
+    assert(DisplayValue(smoothing,0)==100 && DisplayValue(smoothing,201)==200);
+    const Entry tested[] = {
+        {Id::DriverSidearm, Page::Vehicles}, {Id::PhysicalScopes, Page::Sights},
+        {Id::SniperVirtualGunstock, Page::Sights},
+        {Id::ManualCrossbowReload, Page::Reloading}
+    };
+    for (size_t i=0; i<size_t(Page::Count); ++i) {
+        const auto page=static_cast<Page>(i);
+        size_t count=0;
+        for (const auto& def : kDefinitions) if (def.page==page) ++count;
+        assert(count<=14 && std::strlen(PageName(page))<=15 && *PageTitle(page));
+    }
+    bool seen[size_t(Page::Count)]{};
+    for (auto page : kMenuPages) {
+        assert(page!=Page::Root && !seen[size_t(page)]);
+        seen[size_t(page)]=true;
+    }
+    for (size_t i=0;i<kSettingCount;++i) {
+        const auto& def=kDefinitions[i];
+        assert(size_t(def.id)==i && seen[size_t(def.page)]);
+        for (size_t j=0;j<i;++j) assert(std::strcmp(def.key,kDefinitions[j].key));
+        for (const char* retired : {"SteadyHands","FreezeReload","NoIdleAnimation","HoldLostTracking",
+                                    "GrassHeadYawFix","MotionSteeringDirect","ThrowArc","ThrowArcRight"})
+            assert(std::strcmp(def.key,retired));
+    }
+    for (bool enabled : {false,true}) for (bool right : {false,true}) {
+        auto values=Defaults();
+        values[Id::ThrowArc]=ArcThrowHands(enabled,right);
+        assert((values[Id::ThrowArc]!=0)==enabled);
+        assert((values[Id::ThrowArc]==2)==(enabled && right));
+        auto immersive=setup::ApplyTo(values,setup::Suggested(setup::Style::Immersive));
+        assert(immersive[Id::ThrowArc]==(enabled && !right ? 1 : 2));
+    }
+    char parent[MAX_PATH]{}, path[MAX_PATH]{};
+    assert(GetTempPathA(MAX_PATH,parent) && GetTempFileNameA(parent,"vrs",0,path));
+    const std::string old="[VR]\r\nSteadyHands=0\r\nFreezeReload=0\r\nThrowArc=1\r\nThrowArcRight=0\r\nPlayerVehicleDamageReduction=1\r\n[Holds]\r\nCustom=1\r\n";
+    std::ofstream(path,std::ios::binary)<<old;
+    for (const auto& e : tested) {
+        auto original=Defaults();
+        const auto& def=Def(e.id);
+        const bool defaultOn=e.id==Id::PhysicalScopes || e.id==Id::ManualCrossbowReload;
+        assert(original[e.id]==int(defaultOn) && def.id==e.id && def.kind==Kind::Toggle && def.page==e.page);
+        assert(bool(setup::SettingsMask() & Bit(e.id))==(e.id==Id::ManualCrossbowReload));
+        original[e.id]=!defaultOn;
+        auto other=Defaults();
+        assert(Changed(original,other,PageMask(e.page))==Bit(e.id));
+        for (auto style : {setup::Style::Classic, setup::Style::Immersive}) {
+            auto choices=setup::Suggested(style);
+            for(unsigned reload : {0u,1u}) {
+                choices[setup::Option::Reload]=reload;
+                const auto applied=setup::ApplyTo(original,choices);
+                assert(applied[e.id]==(e.id==Id::ManualCrossbowReload?int(reload):original[e.id]));
+            }
+        }
+        DWORD error=0;
+        for (int enabled : {1,0}) {
+            assert(notebook_persistence::Save(path, {{def.key,IniValue(e.id,enabled)}},error));
+            for (const auto& entry : tested)
+                assert(GetPrivateProfileIntA("VR",Def(entry.id).key,0,path)==unsigned(e.id==entry.id && enabled));
+        }
+    }
+    for(int percent : {100,150,200}) {
+        DWORD error=0;
+        assert(notebook_persistence::Save(path,{{Def(smoothing).key,IniValue(smoothing,percent)}},error));
+        auto applied=ReadConfiguredValues([&](const char* key,float fallback){
+            char text[64]{};
+            return GetPrivateProfileStringA("VR",key,"",text,sizeof text,path) ? std::stof(text) : fallback;
+        });
+        for(auto style:{setup::Style::Classic,setup::Style::Immersive})
+            assert(setup::ApplyTo(applied,setup::Suggested(style))[smoothing]==percent);
+    }
+    std::ifstream stream(path,std::ios::binary);
+    std::string bytes{std::istreambuf_iterator<char>(stream),{}};
+    stream.close();
+    for (const auto& entry : tested) {
+        const std::string line=std::string(Def(entry.id).key)+"=0\r\n";
+        const auto pos=bytes.find(line);
+        assert(pos!=std::string::npos);
+        bytes.erase(pos,line.size());
+    }
+    const std::string strength="HandSmoothingStrength=200\r\n";
+    const auto row=bytes.find(strength); assert(row!=std::string::npos); bytes.erase(row,strength.size());
+    assert(bytes==old && DeleteFileA(path));
+    std::puts("Scope and reload defaults, reload presets, explicit preferences and notebook persistence passed.");
+}

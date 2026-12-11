@@ -44,13 +44,15 @@ static void __fastcall OnGain(void* self,void*,const void* parameter,int object,
         return;
     }
     AcquireSRWLockExclusive(&musicLock);
-    if (self==engine && suppress) {
+    if (self==engine && radio::TrackCount()>0) {
         if (auto* gain=FindGain(object)) {
             gain->hasNativeDb=true;
             gain->nativeDb=db;
-            gain->suppressed=true;
-            db=silenceDb;
-            seconds=0;
+            if(suppress) {
+                gain->suppressed=true;
+                db=silenceDb;
+                seconds=0;
+            }
         }
     }
     setGain(self,parameter,object,db,seconds);
@@ -58,7 +60,7 @@ static void __fastcall OnGain(void* self,void*,const void* parameter,int object,
 }
 
 static void Tick() {
-    if (!setGain) return;
+    if (!setGain || radio::TrackCount()<=0) return;
     const bool requested=radio::MusicPriorityRequested();
     const auto current=Read<void*>(native.engineSlot);
     AcquireSRWLockExclusive(&musicLock);
@@ -91,7 +93,9 @@ static void Tick() {
         if (suppress!=requested && valid)
             LOG("radio: game soundtrack %s",requested?"suppressed":"restored to game setting");
         suppress=requested;
-        if (!suppress) for (auto& gain:gains) gain={};
+        // Preserve the last gain requested by the game through repeated radio sessions.
+        if (!suppress) for (auto& gain:gains)
+            if(gain.object!=objects[0] && gain.object!=objects[1]) gain={};
         radio::SetMusicPriorityStatus(valid,requested);
     } else {
         // Arm the first handshake only when the native audio engine is available.

@@ -3,9 +3,10 @@ using SpreadProfileFn = void* (__fastcall*)(uint8_t*, void*, void*);
 static SpreadProfileFn o_SpreadProfile = nullptr;
 static thread_local void* g_spreadShot = nullptr;
 static void* TrackedSpread(uint8_t* strategy, void* pawn, void* selected) {
-    if (!selected || !pawn || pawn != g_pawn || !controls::NormalControls() || controls::MountedWeapon()) return selected;
+    const bool driver=controls::DrivingSidearm();
+    if (!selected || !pawn || pawn != g_pawn || (!controls::NormalControls() && !driver) || controls::MountedWeapon()) return selected;
     void* weapon = *reinterpret_cast<void**>(strategy + 0x40);
-    if (!controls::SupportingWeapon(weapon) || weapon != g_curWeapon) return selected;
+    if ((!controls::SupportingWeapon(weapon) && !driver) || weapon != g_curWeapon) return selected;
     Lock();
     const auto source = g_shotSource;
     const bool tracked = g_shotValid && g_shotWeapon == weapon;

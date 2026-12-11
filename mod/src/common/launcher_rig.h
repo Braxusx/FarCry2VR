@@ -3,6 +3,9 @@
 
 namespace fc2vr::launchers {
 enum class Rig { None, RPG, Gustaf, M79, MGL };
+// Stable shipped-model hold keys. Match complete rigs before animation can
+// change the lengths used by the fallback key calculation.
+inline constexpr std::uint32_t GustafHoldKey=0xd91a5c9c, MglHoldKey=0x389e8131;
 inline bool HasBreech(Rig rig) {return rig==Rig::Gustaf || rig==Rig::M79;}
 template<class Bone> Rig Model(const Bone* bones,int count) {
     constexpr std::uint32_t rpg[]={0x2b794a48,0x42acfe7d,0xaf2676da,0x9da4238e,0xe5733bf3,0xf8365443};

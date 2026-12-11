@@ -44,7 +44,11 @@ class Archive {
     explicit Archive(const std::filesystem::path& game);
     const Bytes& Get(const std::string& name);
 };
+Bytes MakeDriverGraph(const std::filesystem::path& gameRoot);
 void MakePoses(Archive& archive, Files& files);
 void MakeProps(Archive& archive, Files& files);
+void MakeCrossbowGrip(Archive& archive, Files& files);
+void MakeCrossbowShaft(Archive& archive, Files& files);
+void MakeCrossbowBolt(Archive& archive, Files& files);
 void MakeSounds(Archive& archive, Files& files);
 } // namespace fc2::assets

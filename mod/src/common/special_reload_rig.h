@@ -1,6 +1,8 @@
 #pragma once
 #include "special_reload.h"
 #include "pose_frame.h"
+#include "crossbow_attachment.h"
+#include "weapon_direction.h"
 
 namespace fc2vr::special_reload {
 using tracking::Vec3;
@@ -38,6 +40,17 @@ inline constexpr std::uint32_t FlareBones[]={0xb689f8be,0x42acfe7d,0x9bb5f9d3,0x
 inline constexpr std::uint32_t FlameBones[]={0xd1347783,0xa908a0b8,0x42acfe7d,0xaf2676da,0xd97141c5,0xe5733bf3,0xf8365443,0xd8d2cba5};
 inline constexpr std::uint32_t DartHoldKey=0x8aae16e2;
 inline constexpr std::uint32_t SpasHoldKey=0xcddd5bb2;
+inline constexpr std::uint32_t FlameHoldKey=0x7b3ffc40;
+inline constexpr int FlameNozzleBone=3;
+// FX_FIRE in the shipped LPO-50 XBG. Its +Y axis runs along the barrel.
+inline constexpr Vec3 FlameNozzleOrigin{-.019137f,.775589f,.115789f};
+inline constexpr Vec3 FlameNozzleForward{0,1,0};
+inline bool FlameNozzle(const float* model,Vec3& origin,Vec3& forward) {
+    if(!weapons::SavedDirectionMatrix(model,1.5f))return false;
+    origin={model[12],model[13],model[14]};
+    forward={model[4],model[5],model[6]};
+    return true;
+}
 
 inline constexpr float MortarShellTail=.1176f;
 inline constexpr float MortarShellNose=.1105f;
@@ -91,12 +104,14 @@ inline constexpr Rig Rigs[]={
     {Kind::Mortar,MortarBones,8,{},{},-1,4,11,0,{},0,0,.115f,true},
     {Kind::Flare,FlareBones,7,{2,{-1,0,0},{},1.64f},{4,{1,0,0},{},1.56f},-1,3,12,13,{0,0,-1},.067f,.135f,.083f},
     {Kind::Flame,FlameBones,8,{},{},5,5,14,0,{},0,0,.155f,true},
+    {Kind::Crossbow,crossbow_attachment::Hashes,18,{},{},-1,16,3,0,{},0,0,.10f},
 };
 
 template<class Bone> const Rig* Match(const Bone* bones,int count) {
     if(!bones)return nullptr;
     for(const auto& rig:Rigs) {
         if(count!=rig.count || bones[0].hash!=rig.bones[0])continue;
+        if(rig.kind==Kind::Crossbow)return crossbow_attachment::Model(bones,count)?&rig:nullptr;
         for(int i=0;i<count;++i) {
             const int parent=i==0?-1:rig.kind==Kind::Flare&&i==3?2:
                 rig.kind==Kind::Mgl&&i>=6&&i<=10?(i==6?5:6):0;

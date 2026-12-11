@@ -9,6 +9,7 @@
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
 #include "common/pose_authority.h"
+#include "common/handedness.h"
 #include "common/controller_anchor.h"
 #include "common/damage_feedback.h"
 
@@ -61,7 +62,7 @@ void PollEvents();
 double DisplayPeriod();               // v232: the runtime's display period in seconds (0 = unknown)
 bool BeginFrame(FrameViews& out);       // xrWaitFrame + xrBeginFrame + xrLocateViews
 void CopyEye(int eye, ID3D10Texture2D* src);
-void EndFrame(const FrameViews& fv, bool submittedEyes, bool loadingPanel=false);
+void EndFrame(const FrameViews& fv, bool submittedEyes, bool loadingPanel=false,float mountCover=0);
 // Part of eye e's swapchain image to show this frame (pixels); reset by EndFrame.
 void SetEyeRect(int e, int x, int y, int w, int h);
 // Called at the submit for each eye image (D3D11, after the game's D3D10 work is visible): return a texture to
@@ -89,7 +90,7 @@ XrPosef LoadingPanelPose(const FrameViews& fv,float distance);
 XrPosef HeadFacingHudPose(const FrameViews& fv,float distance,float vertical=0);
 void ResetPanelAnchor();
 // End the current (BeginFrame) frame showing only src as a flat quad at pose (LOCAL), width metres.
-void EndFrameScreen(const FrameViews& fv, ID3D10Texture2D* src, const XrPosef& pose, float width, bool loadingPanel=false);
+void EndFrameScreen(const FrameViews& fv, ID3D10Texture2D* src, const XrPosef& pose, float width, bool loadingPanel=false, bool menu=false);
 // Scope: square centre crop of src in a round window with a crosshair; hudRect (x,y,w,h px of the HUD texture) shown at hudPose.
 void EndFrameScope(const FrameViews& fv, ID3D10Texture2D* src, const XrPosef& pose, float width, const float reticleRect[4], const float ammoRect[4], const XrPosef& ammoPose, float ammoWidth, bool srcResolved = false, bool ownAmmo = false, bool plain = false);
 
@@ -129,21 +130,25 @@ void SetMonoViewScale(float k);   // v216: the monocular view is cropped this mu
 
 // Motion controllers (synced in BeginFrame; poses in LOCAL space at the predicted display time). side 0 = left, 1 = right.
 struct HandState {
-    // gripValid/aimValid describe the visual pose (including HoldLostTracking).
+    // gripValid/aimValid describe the visual pose (including the cached pose during tracking loss).
     // Only poseAuthority plus raw tracked evidence can authorize physical use.
     bool active = false, gripValid = false, aimValid = false;
     bool questTouch = false; // headset + this hand's interaction profile, captured with its poses
     bool systemRecenter = false;
-    bool palmOffsetValid=false,usingRuntimePalm=false;
+    bool palmOffsetValid=false,usingRuntimePalm=false,fittedPalm=false;
     fc2vr::tracking::Vec3 palmOffset{}; // runtime palm relative to raw grip, metres; calibration only
     fc2vr::authority::PoseEvidence gripEvidence{}, aimEvidence{};
     bool gripHeld = false, aimHeld = false, poseAuthority = false;
     XrPosef grip{ { 0, 0, 0, 1 }, { 0, 0, 0 } }, aim{ { 0, 0, 0, 1 }, { 0, 0, 0 } };
+    uint8_t titleButtons=0; // Individually rearmed face buttons and trigger, independent of pose or grip.
     bool fitInputsActive=false;
     float trigger = 0, squeeze = 0;
     XrVector2f stick{ 0, 0 };
     bool stickClick = false, btn1 = false /* A or X */, btn2 = false /* B or Y */, menu = false /* left only */;
 };
+using fc2vr::handedness::LeftHanded;
+using fc2vr::handedness::PhysicalSide;
+void SetLeftHanded(bool left);
 const HandState& Hand(int side);   // render thread only; visual fallback, never gameplay authority
 void Haptic(int side, float amplitude, float seconds, float frequency = 0);   // amplitude 0 stops
 // Thread-safe physical snapshot: checks focus/sync/receipt age, masks pose flags
@@ -165,7 +170,6 @@ void SetGpuHandover(bool on);   // v234 test 54: EndFrameWait=0 - the GPU hands 
 bool GpuHandover();
 bool GpuHandoverAvailable();
 bool HandoverStats(double& avgMs, double& maxMs, int& frames, bool& gpu);   // since the last call (render thread)
-void SetHoldLostPose(bool on);   // HoldLostTracking: keep the last pose of a controller that loses tracking   // 0..1 per hand, applied every frame
 void SetRuntimePalmPose(bool enabled);
 void CoverFitRoom(bool enabled);
 bool FitRoomPresentationStalled();

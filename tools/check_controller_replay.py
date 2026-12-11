@@ -85,14 +85,14 @@ def stationary_mount_xy(samples):
         xy = tuple(map(float, fields))
         check(all(map(math.isfinite, xy)), "Non-finite horizontal camera position")
         positions.append(xy)
-    check(len(positions) >= 2, "Missing stationary boat camera samples")
+    check(len(positions) >= 2, "Missing stationary mounted camera samples")
     x, y = zip(*positions)
     span = math.hypot(max(x) - min(x), max(y) - min(y))
-    check(span <= .025, f"Horizontal camera travel on the stationary boat exceeded 2.5 cm ({span:.3f} m bounding-box diagonal)")
+    check(span <= .025, f"Horizontal camera travel on the stationary mount exceeded 2.5 cm ({span:.3f} m bounding-box diagonal)")
     return span
 
 
-def mounted(rows, log, expect_support=True):
+def mounted(rows, log, expect_support=True, rail=False):
     samples = sustained([r for r in rows if r["mounted"]], 2, "Mounted action map never settled")
     samples = samples[2:]
     check(max(r["pitch"] for r in samples)-min(r["pitch"] for r in samples) > .12,
@@ -108,7 +108,7 @@ def mounted(rows, log, expect_support=True):
     native_span = angular_span([float(r["nativeYaw"]) for r in frames])
     directions = [tuple(map(float, r["forward"].split(","))) for r in frames]
     headset_span = angular_span([math.atan2(y, x) for x, y in directions])
-    check(native_span > .08 and headset_span < .06, "Boat replay did not show independent barrel traverse and headset heading")
+    check(native_span > .08 and headset_span < .06, "Mounted replay did not show independent barrel traverse and headset heading")
     horizontal_span = stationary_mount_xy(samples)
     height = [r["viewZ"]-r["feet"][2] for r in samples]
     check(max(height)-min(height) < .075, "Mounted camera moved vertically against the player")
@@ -116,8 +116,16 @@ def mounted(rows, log, expect_support=True):
     check(any(r["t"] > samples[-1]["t"] and not r["mounted"] for r in rows), "Missing dismount")
     supports = re.findall(r"mounted height: active=1 [^\n]*?support=([0-9a-fA-F]+)", log)
     check(supports, "Missing mounted support diagnostics")
-    check(any(int(value, 16) for value in supports) == expect_support,
-          "Mounted support diagnostics do not match the requested boat fixture")
+    if expect_support is not None:
+        check(any(int(value, 16) for value in supports) == expect_support,
+              "Mounted support diagnostics do not match the fixture")
+    if rail:
+        standing = [float(v) for v in re.findall(r"mounted height: active=1 [^\n]*?rail=1 [^\n]*?standing=([0-9.]+)", log)]
+        check(standing, "The native gunner never acquired a rail seat")
+        reference = sorted(standing)[len(standing)//2]
+        check(all(abs(z-reference)<.10 for z in height), "The gunner never settled at standing eye height")
+    else:
+        check(not re.search(r"mounted height: active=1 [^\n]*?rail=1", log), "A pivot mount was classified as a rail")
     return {"native_yaw_degrees":round(math.degrees(native_span),2),
             "stationary_camera_xy_bound_m":round(horizontal_span,4),
             "headset_basis_yaw_degrees":round(math.degrees(headset_span),2),
@@ -184,7 +192,7 @@ def verify_run(payload, digest, profile_name, log_path, state_path, scenarios):
     check(receipt.read_text().strip().lower() == digest, "This recorded run used a different DLL")
     installed = settings((log_path.parent / "fc2vr.ini").read_bytes())
     factory = settings(payload["fc2vr.ini"])
-    for key in ("RoomScale", "SteadyCamera", "ClimbMode", "ClimbGrace", "TurretMotionAim",
+    for key in ("RoomScale", "SteadyCamera", "ClimbMode", "TurretMotionAim",
                 "WeaponTesting", "WeaponGripMode", "HolsterLayout", "ControllerPalmAlignment"):
         check(installed[key] == factory[key], f"{key} differs from the packaged factory setting")
     log = log_path.read_text(errors="replace")
@@ -261,16 +269,24 @@ def verify_run(payload, digest, profile_name, log_path, state_path, scenarios):
             check((folder / "passed.txt").is_file(), "Missing return-to-title and empty-save-list receipt")
             check(all(marker in log for marker in ("native template floor at","saved HandFitL_", "saved HandFitR_",
                                                    "native scene return to title")), "Incomplete two-hand calibration scene")
-        elif scenario in ("mounted", "mounted-no-support"):
-            metrics[scenario] = mounted(rows, log, expect_support=scenario == "mounted")
-            receipt = json.loads((log_path.parent / "rear-handle.json").read_bytes())
+        elif scenario in ("mounted", "mounted-no-support", "mounted-rail", "mounted-emplacement"):
+            rail = scenario == "mounted-rail"
+            expect_support = None if scenario == "mounted-emplacement" else scenario != "mounted-no-support"
+            metrics[scenario] = mounted(rows, log, expect_support, rail)
+            receipt_name = "rail-handle.json" if rail else "rear-handle.json"
+            receipt = json.loads((log_path.parent / receipt_name).read_bytes())
             check(receipt["pid"] == pid, "Lateral handle samples came from a different game")
             yaw = receipt["yaw"]
             left_turn = math.degrees(math.remainder(yaw["right"] - yaw["left"], 2*math.pi))
             right_turn = math.degrees(math.remainder(yaw["left_again"] - yaw["right"], 2*math.pi))
-            check(left_turn > 3 and right_turn < -3, "Opposite rear-handle movements must traverse the muzzle in opposing directions")
-            metrics[scenario].update(handles_right_muzzle_left_degrees=round(left_turn, 2),
-                                     handles_left_muzzle_right_degrees=round(-right_turn, 2))
+            if rail:
+                check(left_turn < -3 and right_turn > 3, "Rail muzzle must follow hand travel in both directions")
+                metrics[scenario].update(handles_right_muzzle_right_degrees=round(-left_turn, 2),
+                                         handles_left_muzzle_left_degrees=round(right_turn, 2))
+            else:
+                check(left_turn > 3 and right_turn < -3, "Pivot muzzle must oppose hand travel in both directions")
+                metrics[scenario].update(handles_right_muzzle_left_degrees=round(left_turn, 2),
+                                         handles_left_muzzle_right_degrees=round(-right_turn, 2))
         else:
             metrics[scenario] = {"climb":climb,"crouch":crouch}[scenario](rows,log)
     return {"profile":profile_name,"passed":scenarios,"dll_sha256":digest,
@@ -286,6 +302,8 @@ def main():
     parser.add_argument("--launcher", type=Path, required=True)
     parser.add_argument("--dll", type=Path, required=True)
     parser.add_argument("--matrix", type=Path, help="JSON mapping of both profiles and their four run directories")
+    parser.add_argument("--mounted-matrix", action="store_true",
+                        help="use the six mounted fixtures for each profile in --matrix")
     parser.add_argument("--state", type=Path)
     parser.add_argument("--log", type=Path)
     parser.add_argument("--profile", choices=("index","quest3"))
@@ -294,8 +312,10 @@ def main():
     payload = resources(args.launcher)
     check(payload["dinput8.dll"] == args.dll.read_bytes(), "The staged DLL differs from the launcher payload")
     digest = hashlib.sha256(payload["dinput8.dll"]).hexdigest()
+    if args.mounted_matrix and not args.matrix:
+        parser.error("--mounted-matrix requires --matrix")
     if not args.matrix:
-        valid = {"xr-focus","runtime-palm","mounted-no-support"}.union(*CASES.values())
+        valid = {"xr-focus","runtime-palm","mounted-no-support","mounted-rail","mounted-emplacement"}.union(*CASES.values())
         if not all((args.state, args.log, args.profile, args.scenario)) or set(args.scenario)-valid:
             parser.error("a single replay needs --state, --log, --profile and valid scenario names")
         print(json.dumps(verify_run(payload,digest,args.profile,args.log,args.state,args.scenario)))
@@ -306,11 +326,33 @@ def main():
     manifest = json.loads(args.matrix.read_bytes())
     passed = {}
     failures = {}
+    cases = CASES
+    if args.mounted_matrix:
+        cases = {"rover": ["mounted-rail"], "unimog": ["mounted-rail"],
+                 "fishing-boat": ["mounted"], "swamp-boat": ["mounted"],
+                 "tripod": ["mounted-emplacement"], "sandbags": ["mounted-emplacement"]}
+    # CRC32 of the retail carrier root bone. This distinguishes two boat runs
+    # on the same model even when their weapon and controller profile match.
+    carrier_rigs = {"rover": "114917f3", "unimog": "8887d5e0",
+                    "fishing-boat": "7ba06b8f", "swamp-boat": "3222b9e6"}
+    seen = set()
     for profile in ("index","quest3"):
-        for name, scenarios in CASES.items():
+        for name, scenarios in cases.items():
             key = profile + "/" + name
             try:
                 folder = args.matrix.parent / manifest[profile][name]
+                if args.mounted_matrix:
+                    raw_log = (folder / "fc2vr.log").read_bytes()
+                    recording = hashlib.sha256(raw_log).digest()
+                    check(recording not in seen, "Each mounted fixture requires a separate recording")
+                    seen.add(recording)
+                    log = raw_log.decode(errors="replace")
+                    owners = re.findall(r"mounted camera: candidate source=vehicle [^\n]*?rig=([0-9a-fA-F]+)", log)
+                    if name in carrier_rigs:
+                        check({v.lower() for v in owners if int(v,16)} == {carrier_rigs[name]},
+                              f"The mounted carrier rig did not match {name}")
+                    else:
+                        check(not owners, f"A vehicle gun cannot qualify as {name}")
                 state = folder / ("state.json" if name == "room" else "sim/state.json")
                 passed[key] = verify_run(payload,digest,profile,folder / "fc2vr.log",state,scenarios)
             except (ValueError, OSError, KeyError) as err:

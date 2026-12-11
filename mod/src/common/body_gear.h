@@ -37,7 +37,9 @@ struct Space {
     tracking::BodyOwner owner{};
     uint64_t roomEpoch=0;
 
+    bool leftHanded=false;
     Pouch Place(holsters::Point p) const {
+        if(leftHanded) p.right=-p.right;
         return {p,presentation::Multiply(ShellOffset(p,scale),chest)};
     }
     Vec3 Local(Vec3 world) const {
@@ -48,6 +50,7 @@ struct Space {
         const auto delta=tracking::Subtract(world,{chest[12],chest[13],chest[14]});
         auto axis=[&](int i) { return tracking::DotProduct(delta,{chest[i],chest[i+1],chest[i+2]}); };
         result={-axis(8)/scale,(axis(0)+.04f)/scale-.40f,(axis(4)-.17f)/scale+.02f};
+        if(leftHanded) result.right=-result.right;
         return presentation::detail::Finite(delta);
     }
 };

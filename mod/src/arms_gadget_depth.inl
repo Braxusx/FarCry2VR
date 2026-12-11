@@ -43,6 +43,49 @@ static bool LocalGadgetAttachment(uint8_t* entity,uint8_t* player) {
 static bool LoadedLauncherRound(uint8_t* parent,int bone) {
     return parent && parent==GadgetEntity(g_wGfx) && fc2vr::launchers::RoundSocket(HeldLauncherRig(),bone);
 }
+static bool HeldCrossbowRig() {
+    if(!CrossbowPresentationEnabled())return false;
+    const auto weapon=CurrentWeapon();auto gfx=g_wGfx;auto sk=g_wSkel;
+    auto player=GadgetEntity((uint8_t*)g_playerGfx),entity=GadgetEntity(gfx);
+    if(!weapon || !player || !entity || entity==player || GadgetEntity((uint8_t*)weapon)!=entity
+        || !gfx || sk!=gfx+0xE0 || IsBadReadPtr(sk+0x20,16) || IsBadReadPtr(entity+0x78,4))return false;
+    auto attachment=*(uint8_t**)(entity+0x78);
+    if(!attachment || IsBadReadPtr(attachment+0x18,8))return false;
+    auto handle=*(uint8_t**)(attachment+0x18);
+    if(!handle || IsBadReadPtr(handle+12,4) || *(uint8_t**)(handle+12)!=player
+        || g_slot[12]<0 || *(int*)(attachment+0x1C)!=g_slot[12])return false;
+    const int count=*(int*)(sk+0x2C);auto bones=*(Bone**)(sk+0x20);
+    return count==fc2vr::crossbow_attachment::Count && bones && !IsBadReadPtr(bones,count*sizeof(Bone))
+        && fc2vr::crossbow_attachment::Model(bones,count) && weapon==CurrentWeapon()
+        && gfx==g_wGfx && sk==g_wSkel && GadgetEntity(gfx)==entity;
+}
+static bool LoadedCrossbowRound(uint8_t* graphics,uint8_t* parent,int bone) {
+    if(!CrossbowPresentationEnabled())return false;
+    if(!graphics || !parent || bone!=fc2vr::crossbow_attachment::Socket
+        || parent!=GadgetEntity(g_wGfx) || !HeldCrossbowRig())return false;
+    if(IsBadReadPtr(graphics+0x100,16))return false;
+    auto bones=*(Bone**)(graphics+0x100);const int count=*(int*)(graphics+0x10C);
+    if(count!=1 || !bones || IsBadReadPtr(bones,sizeof(Bone)) || !fc2vr::crossbow_attachment::ArrowModel(bones,count))return false;
+    auto entity=GadgetEntity(graphics);
+    if(!entity || entity==parent || IsBadReadPtr(entity+0x78,4))return false;
+    auto attachment=*(uint8_t**)(entity+0x78);
+    if(!attachment || IsBadReadPtr(attachment+0x18,8))return false;
+    auto handle=*(uint8_t**)(attachment+0x18);
+    return handle && !IsBadReadPtr(handle+12,4) && *(uint8_t**)(handle+12)==parent
+        && *(int*)(attachment+0x1C)==bone && GadgetEntity(graphics)==entity;
+}
+// Native animation supplies the bolt on pickup and button reload. A manual
+// inventory transfer can leave that attachment hidden or altogether absent.
+static bool VisibleCrossbowRound(uint8_t* parent) {
+    GadgetDepthEntry entries[64];
+    Lock();memcpy(entries,g_gadgetDepth,sizeof entries);Unlock();
+    for(const auto& item:entries) {
+        if(!item.graphics || GadgetEntity(item.graphics)!=item.entity || !item.entity
+            || IsBadReadPtr(item.entity+0x70,4) || !(*(uint32_t*)(item.entity+0x70)&0x100))continue;
+        if(LoadedCrossbowRound(item.graphics,parent,fc2vr::crossbow_attachment::Socket))return true;
+    }
+    return false;
+}
 static void UpdateGadgetDepth() {
     if(!g_nearViewport) return;
     auto player=GadgetEntity((uint8_t*)g_playerGfx);if(!player) return;

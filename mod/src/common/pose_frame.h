@@ -93,10 +93,14 @@ struct PoseFrame {
     BodyAnchor bodyAnchor{}; // captured once with the camera; never re-read for hands
     Vec3 nativeOrigin{};     // observation: engine camera before body/seat correction
     bool comfortActive=false;
+    bool preserveShotHeading=false; // body yaw already supplied the current tracking-to-world direction
+    bool gameplayCameraTransport=false;
+    Vec3 gameplayCameraAnchor{};
     GameBasis gameplay{}; // unmodified native camera policy for ballistic/physics consumers
     BodyOwner bodyOwner{}; // captured local rig identity, not a camera/scene match
     Vec3 repairReach{};
     bool mountHandoff=false;
+    float mountCover=0;
 
     Vec3 ReferencePosition(Vec3 local) const { return Scale(reference.Position(local),worldScale); }
     Vec3 ReferenceDirection(Vec3 local) const { return reference.Direction(local); }

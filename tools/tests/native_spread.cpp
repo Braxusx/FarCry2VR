@@ -23,6 +23,7 @@ bool normal = true, mounted = false;
 void* support = nullptr;
 bool NormalControls() { return normal; }
 bool MountedWeapon() { return mounted; }
+bool DrivingSidearm() { return false; }
 bool SupportingWeapon(void* w) { return w && support == w; }
 }
 namespace xr {

@@ -1,0 +1,70 @@
+#include "common/freecam_input.h"
+#include <cstdio>
+#include <cstdlib>
+using namespace fc2vr::freecam_input;
+static void require(bool v,const char* message){if(!v){std::fprintf(stderr,"Freecam input: %s\n",message);std::exit(1);}}
+int main(){
+    StickChord chord;chord.Step(0,0);
+    require(chord.Step(10,1).clicks==0,"first click waits without sprint");
+    auto c=chord.Step(30,3);require(c.toggle&&c.clicks==0,"staggered chord consumes both clicks");
+    require(!chord.Step(1000,3).toggle,"held chord never repeats");
+    require(!chord.Step(1010,1).toggle&&!chord.Step(1020,3).toggle,"partial release does not rearm");
+    chord.Step(1030,0);require(chord.Step(1040,3).toggle,"both released then chord toggles again");
+    chord.Step(1050,0);chord.Step(1060,2);
+    require(chord.Step(1090,0).clicks==2,"short single tap delivered once");
+    require(chord.Step(1100,0).clicks==0,"tap not repeated");
+    chord.Step(1110,1);require(chord.Step(1270,1).clicks==1,"ordinary held click delivered after window");
+    require(!chord.Step(1290,3).toggle,"late second click is not a chord");
+    Gate g;g.Step(0,0,false,true,true,true);
+    auto o=g.Step(10,3,false,true,true,false);require(o.toggle&&o.captured&&!o.flight,"entry neutralizes gameplay immediately");
+    o=g.Step(20,3,true,true,true,false);require(!o.toggle&&o.captured&&!o.flight,"entry holds wait for release");
+    o=g.Step(30,0,true,true,true,true);require(o.captured&&!o.flight,"neutral entry sample remains consumed");
+    o=g.Step(40,0,true,true,true,false);require(o.captured&&o.flight,"fresh flight channels enabled after release");
+    o=g.Step(50,3,true,true,true,false);require(o.toggle&&o.captured&&!o.flight,"exit chord blocks flight and game");
+    o=g.Step(60,0,false,true,true,false);require(o.captured&&!o.flight,"held grip or trigger cannot fire after exit");
+    o=g.Step(70,0,false,true,false,true);require(o.captured,"tracking loss is not neutral release");
+    o=g.Step(80,0,false,true,true,true);require(o.captured,"exit release sample is consumed");
+    o=g.Step(90,0,false,true,true,false);require(!o.captured&&!o.toggle,"gameplay resumes only after true release");
+    Gate menu;menu.Step(0,0,false,false,true,true);
+    o=menu.Step(10,3,false,false,true,false);require(!o.toggle&&!o.captured&&o.clicks==3,"menu chord cannot activate mode");
+    o=menu.Step(20,3,false,true,true,false);require(!o.toggle,"held menu chord cannot enter on context change");
+    menu.Step(30,0,false,true,true,true);require(menu.Step(40,3,false,true,true,false).toggle,"fresh on-foot chord accepted");
+    Gate stale;stale.Step(0,0,false,true,true,true);
+    o=stale.Step(10,3,false,true,false,false);require(!o.toggle,"stale inputs cannot toggle");
+    o=stale.Step(20,3,false,true,true,false,true);require(!o.toggle,"new generation requires click release");
+    Gate deferred;deferred.Step(0,0,false,true,true,true);
+    require(deferred.Step(10,3,false,true,true,false).toggle,"deferred entry begins from ordinary chord");
+    o=deferred.Step(20,0,false,true,true,true,false,true);
+    require(o.captured&&!o.flight,"neutral release during pending entry keeps capture");
+    o=deferred.Step(30,0,false,true,true,false,false,true);
+    require(o.captured&&!o.flight,"new held trigger while waiting remains captured");
+    o=deferred.Step(40,0,false,true,true,false,false,false);
+    require(o.captured&&!o.flight,"rejected deferred entry cannot release held gameplay input");
+    o=deferred.Step(50,0,false,true,false,true);
+    require(o.captured,"stale neutral sample after deferred rejection cannot release capture");
+    o=deferred.Step(60,0,false,true,true,true);
+    require(o.captured,"fresh neutral after rejection remains consumed for one poll");
+    o=deferred.Step(70,0,false,true,true,false);
+    require(!o.captured,"normal gameplay resumes after deferred rejection and fresh release");
+    Gate accepted;accepted.Step(0,0,false,true,true,true);
+    accepted.Step(10,3,false,true,true,false);
+    accepted.Step(20,0,false,true,true,true,false,true);
+    o=accepted.Step(30,0,true,true,true,false,false,false);
+    require(o.captured&&!o.flight,"deferred successful entry still requires release of newly-held flight controls");
+    o=accepted.Step(40,0,true,true,true,true);
+    require(o.captured&&!o.flight,"accepted entry consumes its final neutral sample");
+    o=accepted.Step(50,0,true,true,true,false);
+    require(o.captured&&o.flight,"accepted entry enables flight while keeping gameplay blocked");
+    o=accepted.Step(60,3,true,true,true,false);
+    require(o.toggle&&o.captured&&!o.flight,"normal exit chord still works after deferred success");
+    o=accepted.Step(70,0,false,true,true,false,false,true);
+    require(o.captured&&!o.flight,"exit transition retains input ownership");
+    o=accepted.Step(80,0,false,true,true,false,false,false);
+    require(o.captured,"completed exit still waits for held trigger release");
+    Gate cancelled;cancelled.Step(0,0,false,true,true,true);
+    cancelled.Step(10,3,false,true,true,false);
+    cancelled.Step(20,0,false,true,true,true,false,true);
+    o=cancelled.Step(30,3,false,true,true,false,false,true);
+    require(o.toggle&&o.captured,"fresh second chord can cancel pending entry without unblocking");
+    std::puts("Freecam input chord and release regressions passed");
+}

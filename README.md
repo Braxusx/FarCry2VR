@@ -2,17 +2,19 @@
 
 A native stereo OpenXR mod for **Far Cry 2**, developed by **Braxus** and **[thefreemike](https://github.com/thefreemike31)**.
 
-**[Download Far Cry 2 VR 1.1.5.4 for Steam and GOG](https://github.com/Braxusx/FarCry2VR/releases/download/v1.1.5.4/FarCry2VR-Launcher_1.1.5.4.exe)** | [What’s new in 1.1.5.4](docs/RELEASE_NOTES_1.1.5.4.md)
+**[Download Far Cry 2 VR 1.2 for Steam and GOG](https://github.com/Braxusx/FarCry2VR/releases/download/v1.2/FarCry2VR-Launcher_1.2.exe)** | [What’s new in 1.2](docs/RELEASE_NOTES_1.2.md)
 
 The game renders each eye itself through its own engine, with the headset's per-eye projection, so the image has correct depth and scale. It is not a 3D re-projection. Output goes through **OpenXR**. Development and testing used a Meta Quest 3 through Virtual Desktop (VDXR), but any OpenXR runtime should work.
 
-**Already installed?** Close Far Cry 2, open your usual launcher and click **Update to 1.1.5.4**. The button is available in launcher 1.1.3 and newer. For a first install or an older launcher, use the download above.
+**Already installed?** Close Far Cry 2, open your usual launcher and click **Update to 1.2**. The button is available in launcher 1.1.3 and newer. For a first install or an older launcher, use the download above.
 
 **Valve Index controllers** are detected automatically when SteamVR reports the Index profile. The mod uses Valve's handle position for the default fit. A saved manual fit takes priority.
 
 **Fit your controllers in VR.** Open **Options > VR Settings > Hands and interaction > Calibrate controllers**. From the main menu, the fitting room loads your campaign character. From the pause menu on foot, the game resumes and frees your hands. Hold **grip + trigger** to pin a hand, move the holographic controller until it sits comfortably in the palm, then release either input to save. Repeat for the other hand. Release both hands, then hold **both grips alone for one second** to finish.
 
-On first launch, including an upgrade from 1.0.4, choose **Immersive** for hands-on controls or **Classic** for button controls. Each opens a preview. Mix choices for weapons, reloads, jams, doors, driving, climbing and comfort before selecting **Save and finish**. Press **B** on the opening page to keep your current settings. Reopen setup under **Options > VR Settings > Play style setup**.
+On a fresh install, choose your weapon hand and select **Continue with hands-on controls**. Smooth turning and in-game tutorial cards are already enabled. When upgrading, **Continue** keeps your saved controls. Choose **Customize button controls** for button reloads and snap turning, or **Customize hands-on controls** to adjust the immersive preset. You can return to **Options > VR Settings > Play style setup** later.
+
+Use **Reloading** for manual reloads by weapon class, shotgun pumps, the slide or bolt button, and clearing jams. **Hands and interaction > Hand smoothing (%)** starts at 100%. Raise it toward 200% for steadier small movements. **Sights and scopes > Sniper virtual gunstock** steadies supported sniper rifles when aiming with both hands. The map, free hand and held weapon use their settled poses in both play styles.
 
 To play without weapon jams, open **Cheats** in the desktop launcher, enable **No Gun Jam**, then press **Play**. The launcher remembers this choice for future sessions.
 
@@ -22,6 +24,7 @@ To play without weapon jams, open **Cheats** in the desktop launcher, enable **N
   - every eye is a real engine render with the headset's off-axis projection;
   - one wide culling camera shared by both eyes;
   - sun shadows shared between the eyes and binocular visibility checks for the Pala approach.
+- **DLC crossbow on GOG** — With physical crossbow reload enabled, take one bolt from the ammo pouch with the support hand. Bring it to the front of the rail and pull back until it seats.
 - **Smooth motion:** frame pacing (even movement steps at the headset's rate), steady arms and hands (float-precision fix, steadied shoulders, a hand stabiliser), and a steady view in cars, taxis and buses.
 - **Head tracking** with recentering. Use the system recenter on Meta headsets, or hold both upper face buttons for two seconds on other controllers. F8 also recenters.
 - **Room-scale walking (optional):** walking around your room moves you in the game; walls stop you, and leaning stays leaning.
@@ -36,9 +39,12 @@ To play without weapon jams, open **Cheats** in the desktop launcher, enable **N
   - **VR HUD** shows ammo beside your weapon and the grenade or Molotov count at the wrist that holds it. Native warnings, tutorials, objectives and subtitles still appear in view.
   - **Monocular:** open the map, hold your right hand in front of you, and squeeze the right grip clear of the holsters. Bring the monocular to your eye, then use the right trigger to tag points of interest. In Hold mode, release the grip to go back to the map. In Sticky mode, squeeze again.
   - **Mounted guns,** aimed with either stick.
-  - **Steady hands when idle:** with **Hands and interaction > Hold hand on tracking loss** (on by default), a controller that sits idle and loses tracking stays where it was instead of drifting, and it can't trigger anything until tracking returns.
+  - **Tracking recovery.** An idle hand stays steady when tracking drops. A moving hand can follow a brief tracking estimate. Interaction resumes when fresh tracking returns.
   - **Optional flashlight:** raise the left hand to your left temple and pull the trigger.
-- **Menus and game messages** appear on floating panels. On the stock options pages, squeeze either grip to jump to the **Back / Default / Apply** buttons, move between them with the left stick and press **A**; **B** or stick up returns to the list. The aiming dot follows the gun. Wrist and map counters are the default. Incoming hits briefly light the edge of the headset toward the attacker. You can select the original floating status HUD in settings.
+- **Menus and game messages** appear on floating panels. Point a controller at a menu item and squeeze the trigger to select it. Stick navigation is also available. On the stock options pages, squeeze either grip to jump to the **Back / Default / Apply** buttons, move between them with the left stick and press **A**; **B** or stick up returns to the list. The aiming dot follows the gun. Wrist and map counters are the default. Incoming hits briefly light the edge of the headset toward the attacker. You can select the original floating status HUD in settings.
+- For recording, turn on **Options > VR Settings > Picture and capture > Clean HUD** and select **Apply**. It hides gameplay overlays until you switch it off. Your individual HUD choices are saved, and you can still use the notebook, mission choices and scopes.
+- On the same Picture page, enable **Remove buddy rescue filter** and select **Apply** for a clear view during buddy rescues. The fade to black during transport still plays. The switch defaults to off.
+- To film with a detached camera, enable **Launch cheats > Freecam** in the desktop launcher and press **Play**. It defaults to off. Stand idle on foot and click both sticks together to enter flight or return to your character. The left stick moves, the right stick turns, the right and left grips raise and lower the camera, and the right and left triggers increase and decrease speed. Opening the pause menu or losing tracking returns the view to your character. Clear the launcher checkbox before your next session to restore ordinary stick-click timing.
 - **DLSS / DLAA** (NVIDIA RTX) through a small 64-bit helper process, with per-eye history.
 - **Vehicle radio:** your own music in any vehicle, with dashboard controls by the GPS and the game's Liberation Radio DJ between songs. See [Vehicle radio](#vehicle-radio).
 - **Smooth or snap turning,** with an adjustable smooth-turn speed (Home key, then Left / Right arrows).
@@ -96,11 +102,11 @@ For a support report, enable **Startup settings > Record diagnostic logs**, appl
 3. Select **Create desktop shortcut** in the new launcher. It keeps its own copy and remembers the game folder. When a new release is available, open that shortcut and click the highlighted **Update to** button. It updates the selected game and reopens the new launcher, with the new version shown at the top. The same shortcut works for future updates. **Reinstall** repairs the version already installed in the selected folder.
 4. Make sure the game is set to **DirectX 10** (see above). Start your OpenXR runtime, then start the game from the launcher.
 
-Fresh installs use the immersive controls. Draw with the right grip at a shoulder or hip and release to stow. For a weapon that stays in hand, choose **VR Settings > Weapons > Weapon grip > Sticky**. For button cycling from empty hands, combine **Sticky** with **Holster layout > Classic cycling**. The first holster field note explains the active controls and where to change them. Room-scale walking, head-directed movement, arm-swing sprint, grip interaction, motion steering and supported manual rifle reloads are enabled by default.
+Fresh installs use the immersive controls. Draw with your weapon-hand grip at a shoulder or hip and release to stow. For a weapon that stays in hand, choose **VR Settings > Weapons and holsters > Weapon grip > Sticky**. For button cycling from empty hands, combine **Sticky** with **Holster layout > Classic cycling**. The first holster field note explains the active controls and where to change them. Room-scale walking, head-directed movement, arm-swing sprint, grip interaction, motion steering and supported manual rifle reloads are enabled by default.
 
-Install and Repair build hand poses, reload props, repair ratchet and reload sounds from your installed game files. If a modified archive lacks a source asset, the launcher installs the available features and lists what it skipped. **Reinstall** retries them. The launcher supplies 51 calibrated grip, axis, offset and map entries plus five sights. Upgrades add missing entries and preserve your own adjustments.
+Install and Repair build hand poses, reload props, repair ratchet and reload sounds from your installed game files. If a modified archive lacks a source asset, the launcher installs the available features and lists what it skipped. **Reinstall** retries them. The launcher supplies calibrated grips, offsets and map poses. Upgrades add missing entries and preserve your own adjustments.
 
-If you own both editions, select and install to each game folder. Open **Options > VR Settings** in the game to adjust movement, hands, HUD, buttons and vehicles. Resolution and DLSS quality are in the desktop launcher. Turn on **Desktop mirror** there to show the headset view in the game window for recording. If your store client or another mod expects the original executable name, enable **Launch the original FarCry2.exe**.
+If you own both editions, select and install to each game folder. Open **Options > VR Settings** in the game to adjust movement, hands, HUD, buttons and vehicles. Resolution and DLSS quality are in the desktop launcher. Turn on **VR Settings > Picture and capture > Desktop mirror** in game to show the headset view in the game window for recording. If your store client or another mod expects the original executable name, enable **Launch the original FarCry2.exe**.
 
 ## At the first safe house
 
@@ -132,13 +138,15 @@ Play your own music while you drive. The mod ships no music: you add your own fi
 
 **Add music:** put audio files in the `Radio` folder in Far Cry 2's `bin` folder (for example `...\Far Cry 2\bin\Radio`). The mod creates the folder the first time the game starts, or you can make it yourself. Subfolders are fine. Everything plays as one playlist in file-name order, so number the files if you want a set order. Supported formats are MP3, M4A (AAC or ALAC), AAC, FLAC and WAV. Looking for music you're allowed to use? See the [radio music guide](docs/RADIO_MUSIC_GUIDE.md).
 
+With VR tutorials enabled, your first drive with an empty music folder shows where to add songs. Your first drive with music ready teaches the controls. These field notes wait for driving instructions and campaign prompts.
+
 | In the driver's seat | Action |
 |---|---|
 | Flick the right stick straight down twice | Radio on / off |
 | Hold the right stick straight up for 1 second | Next track (turns the radio on if it's off) |
 | Hold the right stick straight down for 1 second | Previous track |
 
-The right stick's up/down does nothing else while driving, and diagonal or half pushes are ignored, so steering never changes the track. A short controller pulse confirms each change.
+These shortcuts use the physical right stick in either handedness mode and are available with the driver sidearm holstered. A short controller pulse confirms a change. The radio recognizes the game's driving controls across vehicle models. The touch panel appears on vehicles where the mod can locate the dashboard GPS.
 
 **Dashboard controls:** next to the vehicle's GPS you'll find a volume slider (touch the amber marker with your thumb and slide it), previous and next buttons, and a power button (green on, red off). The amber **R** below the GPS antenna folds the controls and the song title away, or brings them back. The song title shows above the GPS, taken from the file's title tag or its file name.
 
@@ -150,7 +158,7 @@ The right stick's up/down does nothing else while driving, and diagonal or half 
 
 **Liberation Radio announcements:** after every two complete songs, one of five original Liberation Radio DJ lines plays, in turn. The mod reads them straight from your installed game files and decodes them in memory; no game audio is included with the mod or written to disk. Changing tracks yourself restarts the two-song count. To add your own clips after the five, create `bin\Radio announcements` and put audio files in it.
 
-**Settings:** **Options > VR Settings > Radio** has **Radio controls** (turns the radio, its controls and its dashboard off entirely) and **Radio display** (hides the dashboard but keeps the stick controls). Both are on by default. In `bin\fc2vr.ini`:
+**Settings:** **Options > VR Settings > Vehicles** has **Vehicle radio** (turns the radio, its controls and its dashboard off entirely) and **Radio dashboard** (hides the dashboard but keeps the stick controls). Both are on by default. In `bin\fc2vr.ini`:
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -160,6 +168,10 @@ The right stick's up/down does nothing else while driving, and diagonal or half 
 | `RadioHoldMs` | 1000 | How long to hold the stick for next / previous track, in milliseconds |
 
 ## Controls (Quest controllers, on foot)
+
+Choose **Weapon hand** on the first VR controls screen or later in **VR Settings → Hands and interaction**. The table below describes right-handed play. Choosing **Left** moves the weapon, firing trigger and tools to your left hand. Your right hand supports the weapon, reloads and reaches for ammunition. Shoulder and hip holsters switch sides. Movement stays on the left stick, turning stays on the right stick, and named face buttons keep their bindings.
+
+At **Press any key to continue**, squeeze either trigger or press A, B, X, or Y. You can keep your hands at your sides. In a notebook menu, point with your selected weapon hand and squeeze its trigger to select the row under the dot. You can also use the stick and face buttons.
 
 | Control | Action |
 |---|---|
@@ -200,18 +212,25 @@ Point at a loose gun to see its name and the weapon it will replace. Press **Use
 
 The launcher's controls guide shows the handbrake and seat-change bindings for your steering layout.
 
+With **VR Settings > Vehicles > Steer by gripping wheel** enabled, the latest turn of the physical wheel sets the steering target. Far Cry 2 controls how far the front tires turn at speed. The Datsun, Wrangler, Liberty, Rover, big truck and DLC utility truck also show the physical turn on the cockpit wheel.
+
+On the stock GOG campaign, use **VR Settings > Gameplay modifiers > Outpost cooldown (4 hours)**. It defaults to off. Turn it on to delay guards returning to fully cleared, eligible roadside posts for four hours of active play. Mission-linked posts keep their original respawn behavior.
+
+Other in-game options include **Vehicles > Driver sidearm and speed hold**, magnification and virtual gunstock preferences under **Sights and scopes**, and **Reloading > Manual crossbow reload**. Magnified scope lenses default to on. Physical crossbow reload follows the reload choice in play setup and can be changed separately. On supported installations, turn the driver sidearm on or off in VR and select **Apply changes**.
+
+In **VR Settings > Vehicles**, **Vehicle speed boost** raises the gearing and speed limiter by 30% while you drive a wheeled vehicle. **Vehicle damage reduction** reduces ordinary incoming vehicle damage by one third. Both default to off. Use **Apply** to try either setting during the same drive.
+
 **Keyboard:**
 
 | Key | Action |
 |---|---|
 | F8 | Recenter |
-| F1 | Weapon alignment menu |
 | Home | Smooth turning speed |
 | F9 | Stereo on/off |
 
 The notebook's **Button mapping** and **Button guide** pages show the available bindings. The **Movement** and **Vehicles** pages include arm-swing sprint, steering range and the handbrake layout. Each installation keeps its settings in `bin/fc2vr.ini`.
 
-The supplied grips, sights and manual-reload poses are ready to play. To fine-tune one gun, draw it and open **Options > VR Settings > Weapons > Weapon alignment**. Use the four sliders for the gun and dot, then select **Save for this gun**. For a live view, select **Adjust while aiming** and resume play. Use the left stick to choose the gun or dot, **A** to edit, the right stick to adjust and **A** again to save. **B** cancels the current edit and closes the panel. The **Aiming dot** switch is under **HUD and notebook**.
+The supplied grips, sights and manual-reload poses are ready to play. The **Aiming dot** switch is under **Sights and scopes**.
 
 ## Building from source
 

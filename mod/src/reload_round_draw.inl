@@ -70,8 +70,10 @@ float4 ProbePS():SV_Target {
 float4 PS(Pixel p):SV_Target {
     float sceneDepth=depth.Load(int3(p.position.xy*depthSize/imageSize,0))*depthScale;
     if(sceneDepth>0)clip(sceneDepth-p.distance+.0015);
-    float4 material=albedo.Sample(sampleAlbedo,p.uv);
-    clip(material.a-.45);
+    // Retail arrow materials share two textures with different tiling and color.
+    float2 tiling=surface.z==6 ? float2(9,3) : surface.z==7 ? float2(5,5) : float2(1,1);
+    float4 material=albedo.Sample(sampleAlbedo,p.uv*tiling);
+    if(surface.z<5)clip(material.a-.45);
     float3 n=normalize(p.normal);
     if(surface.z==1) {
         float light=.52+.38*saturate(dot(n,normalize(float3(-.33,.36,.87))));
@@ -80,6 +82,16 @@ float4 PS(Pixel p):SV_Target {
     float3 sun=normalize(lightDirection.xyz);
     float diffuse=saturate(dot(n,sun));
     float spec=pow(saturate(dot(n,normalize(sun+normalize(p.view)))),surface.y)*surface.x*diffuse;
+    if(surface.z==8) {
+        // Shaft RGB already contains the masked metal and wear. Alpha carries the local gloss.
+        return float4(saturate(material.rgb*(.30+diffuse*float3(.67,.61,.52))+1.176471*spec*material.a),1);
+    }
+    if(surface.z>=5) {
+        float3 tint=surface.z==5 ? float3(1.043137,1.027451,.980392) :
+                    surface.z==6 ? float3(.784314,.713726,.713726) : float3(.156863,.094118,0);
+        float3 glint=surface.z==5 ? .211765 : surface.z==6 ? 1.176471 : float3(.784314,.415686,.188235);
+        return float4(saturate(material.rgb*tint*(.30+diffuse*float3(.67,.61,.52))+glint*spec),1);
+    }
     if(surface.z>=2) {
         float4 nearby=repairLight.Load(int3(0,0,0));
         float luma=dot(nearby.rgb,float3(.2126,.7152,.0722));
@@ -105,7 +117,8 @@ struct Part {
     unsigned count=0;
     void Release() {if(vertices)vertices->Release();if(albedo)albedo->Release();*this={};}
 };
-static Part models[12][3];
+static Part models[13][3];
+static bool shaftFinishReady=false;
 static ID3D10VertexShader* vs=nullptr;
 static ID3D10PixelShader* ps=nullptr;
 static ID3D10InputLayout* layout=nullptr;
@@ -152,6 +165,49 @@ static bool LoadPart(FILE* file,Part& part,float maxExtent=.35f) {
     texture->Release();
     part.count=count;
     return SUCCEEDED(hr);
+}
+static bool LoadCrossbowShaft(Part& shaft) {
+    char path[MAX_PATH];
+    if(snprintf(path,sizeof path,"%sfc2vr_crossbow_shaft.bin",g_dir)>=int(sizeof path))return false;
+    FILE* file=fopen(path,"rb");
+    if(!file)return false;
+    constexpr unsigned size=512;
+    uint32_t header[3]{};
+    std::vector<uint32_t> pixels(size*size);
+    const bool valid=fread(header,sizeof header,1,file)==1 && header[0]==0x53423246 && header[1]==1 && header[2]==size
+        && fread(pixels.data(),4,pixels.size(),file)==pixels.size() && fgetc(file)==EOF && !ferror(file);
+    fclose(file);
+    if(!valid)return false;
+
+    D3D10_TEXTURE2D_DESC desc{};
+    desc.Width=desc.Height=size;desc.ArraySize=desc.SampleDesc.Count=1;
+    desc.Format=DXGI_FORMAT_R8G8B8A8_UNORM;desc.Usage=D3D10_USAGE_DEFAULT;
+    desc.BindFlags=D3D10_BIND_SHADER_RESOURCE|D3D10_BIND_RENDER_TARGET;
+    desc.MiscFlags=D3D10_RESOURCE_MISC_GENERATE_MIPS;
+    ID3D10Texture2D* texture=nullptr;
+    if(FAILED(g_dev10->CreateTexture2D(&desc,nullptr,&texture)))return false;
+    ID3D10ShaderResourceView* finish=nullptr;
+    const HRESULT hr=g_dev10->CreateShaderResourceView(texture,nullptr,&finish);
+    if(SUCCEEDED(hr)) {
+        g_dev10->UpdateSubresource(texture,0,nullptr,pixels.data(),size*4,0);
+        g_dev10->GenerateMips(finish);
+        if(shaft.albedo)shaft.albedo->Release();
+        shaft.albedo=finish;
+    }
+    texture->Release();
+    return SUCCEEDED(hr);
+}
+static bool LoadCrossbowModel() {
+    char path[MAX_PATH];
+    if(snprintf(path,sizeof path,"%sfc2vr_crossbow_bolt.bin",g_dir)>=int(sizeof path))return false;
+    FILE* file=fopen(path,"rb");if(!file)return false;
+    uint32_t header[3];
+    bool valid=fread(header,sizeof header,1,file)==1 && header[0]==0x42433246 && header[1]==1 && header[2]==3;
+    for(unsigned i=0;i<3 && valid;++i)valid=LoadPart(file,models[12][i],.55f);
+    valid=valid && fgetc(file)==EOF && !ferror(file);fclose(file);
+    shaftFinishReady=valid && LoadCrossbowShaft(models[12][1]);
+    if(!valid)for(auto& part:models[12])part.Release();
+    return valid;
 }
 static bool LoadModels() {
     char path[MAX_PATH];
@@ -348,10 +404,14 @@ static void Draw(const arms::ReloadRoundVisual* props,unsigned count,const float
         values.surface[1]=kind==5?12.f:20.f;
         values.surface[2]=kind==7||kind==11?1.f:0.f;
         memcpy(values.world,props[i].matrix,sizeof values.world);
-        if(kind!=10 && !Upload(values))break;
+        if(kind!=10 && kind!=12 && !Upload(values))break;
         for(unsigned material=0;material<3;++material) {
             const auto& part=models[kind][material];
             if (!part.count) continue;
+            if(kind==12) {
+                values.surface[2]=material==1 && shaftFinishReady ? 8.f : float(5+material);
+                if(!Upload(values))break;
+            }
             if(kind==10) {
                 // Package order is the original plastic, chrome and selector.
                 constexpr float strength[]{.10f,.38f,.24f};
@@ -366,7 +426,29 @@ static void Draw(const arms::ReloadRoundVisual* props,unsigned count,const float
     }
     state->Apply();state->ReleaseAllDeviceObjects();
 }
-static unsigned ReadRepairProps(arms::ReloadRoundVisual* props) {
+// Physical loading takes ownership only after the same prop renderer used for
+// the bolt has working shaders, draw state and all three mesh sections.
+static bool PrepareCrossbowModel() {
+    static bool attempted=false, meshReady=false;
+    if(!crossbow_reload::Enabled())return false;
+    if(!g_dev10) {
+        crossbow_reload::SetModelReady(false);
+        return false;
+    }
+    if(!attempted) {
+        attempted=true;
+        meshReady=Init() && LoadCrossbowModel();
+        LOG("crossbow physical reload: bolt asset and draw state ready=%d",int(meshReady));
+    }
+    if(crossbow_reload::Active() && !arms::CrossbowPresentationEnabled())return false;
+    D3D10_TEXTURE2D_DESC cd{},dd{};
+    const bool ready=meshReady && g_eyeTex && g_eyeLinTex && Views(cd,dd);
+    crossbow_reload::SetModelReady(ready);
+    // Request depth discovery even with an empty clip and hidden HUD. Stock
+    // reload remains available until the same world-depth view can draw the bolt.
+    return arms::CrossbowPresentationEnabled() && meshReady && g_eyeTex && !g_eyeLinTex;
+}
+static unsigned ReadRepairProps(arms::ReloadRoundVisual* props,bool showTarget) {
     if (!arms::VehicleRepairRequested()) return 0;
     const bool ready=Init() && models[10][0].count && models[11][0].count;
     arms::SetVehicleRepairVisualReady(ready);
@@ -377,10 +459,12 @@ static unsigned ReadRepairProps(arms::ReloadRoundVisual* props) {
         const float m[]{x.x,x.y,x.z,0,y.x,y.y,y.z,0,z.x,z.y,z.z,0,p.x,p.y,p.z,1};
         out.kind=kind;memcpy(out.matrix,m,sizeof m);
     };
-    matrix(props[0],10,visual.tool.x,visual.tool.y,visual.tool.z,visual.tool.tip);
-    if (visual.seated || visual.finished) return 1;
-    const auto normal=visual.socketNormal;
-    matrix(props[1],11,visual.ringRight,Cross(normal,visual.ringRight),normal,visual.socket+normal*.012f);
-    return 2;
+    unsigned count=0;
+    matrix(props[count++],10,visual.tool.x,visual.tool.y,visual.tool.z,visual.tool.tip);
+    if(showTarget && !visual.seated && !visual.finished) {
+        const auto normal=visual.socketNormal;
+        matrix(props[count++],11,visual.ringRight,Cross(normal,visual.ringRight),normal,visual.socket+normal*.012f);
+    }
+    return count;
 }
 }

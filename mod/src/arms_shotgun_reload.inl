@@ -1,21 +1,17 @@
-// Gameplay-thread native ammo transactions; render-side pumping queues edges only.
+// Gameplay-thread native ammo transactions and confirmed pump completion.
 namespace manual_shotgun {
 using Owner=manual_pistol::Owner;
 using fc2vr::shotgun::Shell;
 static SRWLOCK lock=SRWLOCK_INIT;
 static volatile LONG active=0,busy=0,blocked=0,pouchAvailable=0;
-struct Entry {Owner owner{};fc2vr::shotgun::State state{};};
+struct Entry {Owner owner{};fc2vr::shotgun::State state{};uint64_t emptyInsertUntil=0;};
 static Entry entries[8];static int current=-1;
-struct Edge {uintptr_t weapon=0,bones=0;uint64_t time=0;bool rear=false;};
-static Edge edges[16];static unsigned edgeCount=0;
 struct Visual {Owner owner{};M4 target{};uint64_t time=0;bool show=false,held=false;fc2vr::body_gear::Pouch pouch{};};
 static Visual visual;
 struct Lease {Owner owner{};float before[16]{},written[16]{};uint8_t locked=0;bool valid=false;};
 static Lease lease;
-static bool Inspect(Owner& o) {
-    o={};if(!manual_pistol::supported||!g_c.manualShotgunReload||!g_pumpSupported||!g_c.freezeReload
-        ||!g_pawn||!g_curWeapon||!g_wSkel||!g_wGfx||g_typeKey!=fc2vr::weapons::IthacaWeaponKey)return false;
-    o.weapon=(uint8_t*)g_curWeapon;o.gfx=g_wGfx;o.sk=g_wSkel;o.pawn=g_pawn;
+static bool InspectRig(Owner& o) {
+    if(!o.weapon || !o.sk || !o.gfx || !o.pawn)return false;
     if(!manual_pistol::Readable(o.weapon,0x28)||!manual_pistol::Readable(o.sk+0x20,16))return false;
     o.controller=*(uint8_t**)(o.weapon+0x24);o.bones=*(Bone**)(o.sk+0x20);o.count=*(int*)(o.sk+0x2C);
     if(o.count!=fc2vr::weapons::IthacaBoneCount||!manual_pistol::Readable(o.bones,o.count*sizeof(Bone))
@@ -24,13 +20,23 @@ static bool Inspect(Owner& o) {
     o.entity=*(uint8_t**)(handle+12);o.mag=1; // Verified native BULLET mesh, not the CLIP loading flap.
     return manual_pistol::Graph(o);
 }
+static bool Inspect(Owner& o) {
+    o={};
+    if(!manual_pistol::supported || !g_c.manualShotgunReload || !g_pumpSupported)return false;
+    o.weapon=(uint8_t*)g_curWeapon;o.gfx=g_wGfx;o.sk=g_wSkel;o.pawn=g_pawn;
+    return InspectRig(o);
+}
 static bool Mode(){return controls::NormalControls()&&!controls::LoadingControls()&&!controls::MapOpen()
     &&!controls::PhoneOut()&&!controls::VehicleMode()&&!controls::PassiveRide();}
-static void QueuePump(uintptr_t weapon,uintptr_t bones,bool rear,uint64_t now) {
-    if(!g_c.manualShotgunReload)return;
-    AcquireSRWLockExclusive(&lock);
-    if(edgeCount<16)edges[edgeCount++]={weapon,bones,now,rear};
-    ReleaseSRWLockExclusive(&lock);
+static bool EmptyInsertionCasing(void* pawn) {
+    Owner o;
+    if(pawn!=g_pawn || !Mode() || !manual_shotgun::Inspect(o)) return false;
+    const auto now=GetTickCount64();
+    AcquireSRWLockShared(&lock);
+    const bool suppress=current>=0 && manual_pistol::Same(entries[current].owner,o)
+        && now<entries[current].emptyInsertUntil;
+    ReleaseSRWLockShared(&lock);
+    return suppress;
 }
 static void Restore(Bone* filter=nullptr) {
     AcquireSRWLockExclusive(&lock);
@@ -90,7 +96,8 @@ static void Tick(const Frame& f) {
     MaintainShotgunReloadAudio(owned?o.weapon:nullptr,now);
     if(!owned) {
         AcquireSRWLockExclusive(&lock);
-        for(auto& e:entries)e.state.CancelGesture();visual={};current=-1;edgeCount=0;
+        for(auto& e:entries){e.state.CancelGesture();e.emptyInsertUntil=0;}
+        visual={};current=-1;
         if(controls::LoadingControls()||!g_c.manualShotgunReload)for(auto& e:entries)e={};
         ReleaseSRWLockExclusive(&lock);active=busy=blocked=pouchAvailable=0;return;
     }
@@ -99,7 +106,7 @@ static void Tick(const Frame& f) {
     if(!fc2vr::shotgun::ValidClip(clip)||!manual_pistol::Readable(props,0xA8)) {active=busy=pouchAvailable=0;blocked=1;return;}
     const bool tracked=f.valid&&f.handValid&&f.leftValid&&f.handAuthority&&f.leftAuthority&&!f.handSynth&&!f.leftSynth
         &&xr::InputCurrent(f.source,0)&&xr::InputCurrent(f.source,1)&&std::isfinite(f.worldScale)&&f.worldScale>.01f;
-    Edge pending[16];unsigned count=0;int index=-1;
+    int index=-1;
     AcquireSRWLockExclusive(&lock);
     for(int i=0;i<8;++i)if(manual_pistol::Same(entries[i].owner,o)){index=i;break;}
     if(index<0)for(int i=0;i<8;++i)if(!entries[i].owner.weapon||!manual_pistol::Graph(entries[i].owner)){index=i;break;}
@@ -107,16 +114,11 @@ static void Tick(const Frame& f) {
     auto& entry=entries[index];if(!manual_pistol::Same(entry.owner,o)){entry={};entry.owner=o;entry.state.Init(clip);}
     const bool manualPump=ReadManualPump();
     if(!manualPump)entry.state.AutomaticCycle(clip);
-    current=index;count=manualPump?edgeCount:0;memcpy(pending,edges,count*sizeof(Edge));edgeCount=0;ReleaseSRWLockExclusive(&lock);
-    // No native callback is made while holding the queue/visual lock.
-    for(unsigned i=0;i<count;++i) {
-        const auto& e=pending[i];
-        if(!tracked||jam||e.weapon!=(uintptr_t)o.weapon||e.bones!=(uintptr_t)o.bones||now<e.time||now-e.time>250)continue;
-        AcquireSRWLockExclusive(&lock);
-        const bool eject=e.rear&&entry.state.Rear(clip);
-        if(!e.rear)entry.state.Front(clip);
-        ReleaseSRWLockExclusive(&lock);
-        if(eject&&manual_pistol::Graph(o)&&clip>0){manual_pistol::setClip(o.weapon,nullptr,clip-1);--clip;}
+    current=index;
+    const bool needsPump=entry.state.NeedsChamber(clip);
+    ReleaseSRWLockExclusive(&lock);
+    if(manualPump && UpdateShotgunChamber((uintptr_t)o.weapon,(uintptr_t)o.bones,needsPump)) {
+        AcquireSRWLockExclusive(&lock);entry.state.PumpCompleted(clip);ReleaseSRWLockExclusive(&lock);
     }
     const int available=manual_pistol::reserve(o.controller+8,nullptr,props+0x88);
     const int missing=manual_pistol::missing(o.controller,nullptr);
@@ -142,7 +144,17 @@ static void Tick(const Frame& f) {
         inserted=fc2vr::shotgun::InsertAmmo(actual,manual_pistol::missing(o.controller,nullptr),
             manual_pistol::reserve(o.controller+8,nullptr,props+0x88),
             [&](int n){return manual_pistol::debit(o.controller+8,nullptr,props+0x88,n);},
-            [&](int n){manual_pistol::setClip(o.weapon,nullptr,n);},after);
+            [&](int n){
+                if(actual==0) {
+                    AcquireSRWLockExclusive(&lock);
+                    // The native animation graph can react to leaving empty.
+                    // Its casing event must not eject from an empty chamber.
+                    if(entry.state.chamber==fc2vr::shotgun::Chamber::Empty)
+                        entry.emptyInsertUntil=now+350;
+                    ReleaseSRWLockExclusive(&lock);
+                }
+                manual_pistol::setClip(o.weapon,nullptr,n);
+            },after);
         // Native per-shell reload cycles also roll the next potential jam.
         if(inserted&&!ReplanNativeJam(reinterpret_cast<uintptr_t>(o.weapon)))LOG("reload-164: shotgun jam planning unavailable");
     }
@@ -166,8 +178,38 @@ static void Tick(const Frame& f) {
     if(result.pickup)xr::Haptic(0,.4f,.035f);
     if(result.pickup||inserted)LOG("shotgun-160: pickup=%d insert=%d clip=%d reserve=%d chamber=%d",result.pickup,inserted,after,available,int(state.chamber));
 }
+static bool ColdControllerOwns(void* controller,Owner o) {
+    using manual_pistol::Readable;
+    // Eligibility and the animation's shell transfer can both arrive before
+    // the first hand frame. Check their actual receiver against local inventory.
+    if(!g_c.manualShotgunReload || !manual_pistol::supported || !g_pumpSupported || !Readable(controller,4) || !g_pawn || !WeaponPresentationAllowed())return false;
+    auto* weapon=*static_cast<uint8_t**>(controller);
+    if(!Readable(weapon,0x28) || *(void**)(weapon+0x24)!=controller)return false;
+    auto* handle=*(uint8_t**)(weapon+8);
+    if(!Readable(handle,16))return false;
+    auto* entity=*(uint8_t**)(handle+12);
+    // A current, linked graphic has already been classified above.
+    if(weapon==o.weapon && o.count>0 && o.bones && Readable(o.gfx,16) && o.sk==o.gfx+0xe0) {
+        auto* graphicHandle=*(uint8_t**)(o.gfx+8);
+        if(Readable(graphicHandle,16) && entity && *(uint8_t**)(graphicHandle+12)==entity)return false;
+    }
+    o={};o.pawn=g_pawn;o.weapon=weapon;
+    o.gfx=PrimaryReloadGraphics(o.pawn,weapon,entity);
+    if(!Readable(o.gfx,0x1b0))return false;
+    o.sk=o.gfx+0xe0;
+    return InspectRig(o) && o.controller==controller;
+}
 static bool BeforeFire(void* strategy,void* pawn) {
-    Owner o;if(pawn!=g_pawn||!manual_shotgun::Inspect(o)||!manual_pistol::Readable(strategy,0x54)||*(uint8_t**)((uint8_t*)strategy+0x40)!=o.weapon)return true;
+    if(!pawn || pawn!=g_pawn || !manual_shotgun::Mode() || !manual_pistol::Readable(strategy,0x54))return true;
+    auto* weapon=*(uint8_t**)((uint8_t*)strategy+0x40);
+    Owner o;
+    if(!manual_shotgun::Inspect(o) || weapon!=o.weapon) {
+        // A local manual gun must establish its chamber before its first shot.
+        // Other strategies keep their ordinary fire path.
+        if(!g_c.manualShotgunReload || !manual_pistol::Readable(weapon,0x28))return true;
+        auto* controller=*(uint8_t**)(weapon+0x24);
+        return !controller || !ColdControllerOwns(controller,o);
+    }
     AcquireSRWLockShared(&lock);
     const bool allow=current>=0&&manual_pistol::Same(entries[current].owner,o)&&entries[current].state.CanFire(*(int*)(o.controller+0x20));
     ReleaseSRWLockShared(&lock);return allow;
@@ -177,6 +219,7 @@ static void AfterFire(void* strategy,void* pawn,int before) {
     const int after=*(int*)(o.controller+0x20);if(before<=0||after!=before-1)return;
     AcquireSRWLockExclusive(&lock);
     if(current>=0&&manual_pistol::Same(entries[current].owner,o)){
+        entries[current].emptyInsertUntil=0;
         auto& state=entries[current].state;
         if(ReadManualPump())state.Shot(after);
         else state.AutomaticCycle(after);
@@ -207,5 +250,10 @@ bool ManualAmmoPouchAvailable(){
         &&manual_pistol::entries[manual_pistol::current].state.magazine==fc2vr::pistol::Magazine::Pouch;
     ReleaseSRWLockShared(&manual_pistol::lock);return available;
 }
-static bool ShotgunOwnsReload(void* controller){manual_shotgun::Owner o;return manual_shotgun::Mode()&&manual_shotgun::Inspect(o)&&(!controller||o.controller==controller);}
+static bool ShotgunOwnsReload(void* controller) {
+    if(!manual_shotgun::Mode() || !manual_pistol::supported || !g_c.manualShotgunReload || !g_pumpSupported)return false;
+    manual_shotgun::Owner o;
+    if(manual_shotgun::Inspect(o) && (!controller || o.controller==controller))return true;
+    return manual_shotgun::ColdControllerOwns(controller,o);
+}
 static void ShotgunReloadTick(const Frame& f){manual_shotgun::Tick(f);}

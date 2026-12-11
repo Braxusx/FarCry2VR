@@ -15,6 +15,7 @@ static HeldWeapon held{},returning{};
 static std::atomic<void*> hiddenWeapon{nullptr};
 static uint8_t* owner=nullptr;
 static void Reset() {
+    fc2vr::stowed_graphics::Publish({});
     owner=nullptr;held=returning={};hiddenWeapon.store(nullptr);
     for(auto& lease:leases)lease={};
 }
@@ -102,6 +103,7 @@ static void Update(uint8_t* pd,uint8_t* gfx,uint8_t* skel,bool suppressDraw=fals
     suppressDraw=suppressDraw && intent!=Intent::Held;
     const bool physicalReturn=allowed && (controls::NormalControls() || controls::WalkingBriefing()) && (intent==Intent::Away || suppressDraw);
     Lease next[16]{};unsigned used=0;
+    fc2vr::stowed_graphics::List drawn{};size_t drawnCount=0;
     void* hiddenCurrent=nullptr;
     for(unsigned i=0;i<pack->count;++i) {
         auto item=pack->items[i];
@@ -131,6 +133,7 @@ static void Update(uint8_t* pd,uint8_t* gfx,uint8_t* skel,bool suppressDraw=fals
         if(physicalReturn && (automaticDraw || (active && matches(held))
             || (matches(returning) && !BodyAttachment(attachment,bones,count)))) {
             if(equipped) hiddenCurrent=weapon;
+            manual_launcher::StowRound(weapon,entity,true);
             // Native put-away briefly moves the outgoing model onto an arm
             // bone. Hide that transition while native inventory keeps moving it.
             if(visible) {
@@ -140,6 +143,8 @@ static void Update(uint8_t* pd,uint8_t* gfx,uint8_t* skel,bool suppressDraw=fals
             }
             continue;
         }
+        if((allowed && equipped && onWrist && intent!=Intent::Away) || (!active && BodyAttachment(attachment,bones,count)))
+            manual_launcher::StowRound(weapon,entity,false);
         if(active || id==pendingId) {
             if(allowed && onWrist && equipped && (intent==Intent::Held || intent==Intent::Disabled) && matches(returning)) {
                 if(!visible)setVisible(entity,nullptr,1);
@@ -159,6 +164,7 @@ static void Update(uint8_t* pd,uint8_t* gfx,uint8_t* skel,bool suppressDraw=fals
         using Comp=uint8_t* (__fastcall*)(void*,void*,const void*);
         auto graphic=((Comp)A(0x104E2CC0))(entity,nullptr,(const void*)A(0x10FDF1AC));
         if(!graphic || IsBadReadPtr(graphic,0x134) || *(uintptr_t*)graphic!=graphicType) continue;
+        if(fc2vr::handedness::LeftHanded() && drawnCount<drawn.size())drawn[drawnCount++]=uintptr_t(graphic);
         WorldBodyOcclusion(graphic,graphic+0xE0,"holstered weapon");
         if((ours || !visible) && used<16) {
             if(!visible) {
@@ -171,6 +177,7 @@ static void Update(uint8_t* pd,uint8_t* gfx,uint8_t* skel,bool suppressDraw=fals
         if(matches(returning))returning={};
         if(matches(held))held={};
     }
+    fc2vr::stowed_graphics::Publish(drawn);
     hiddenWeapon.store(hiddenCurrent);
     memcpy(leases,next,sizeof leases); // lost/drawn/dropped ownership never causes a write
 }
