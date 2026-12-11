@@ -214,7 +214,7 @@ The launcher's controls guide shows the handbrake and seat-change bindings for y
 
 With **VR Settings > Vehicles > Steer by gripping wheel** enabled, the latest turn of the physical wheel sets the steering target. Far Cry 2 controls how far the front tires turn at speed. The Datsun, Wrangler, Liberty, Rover, big truck and DLC utility truck also show the physical turn on the cockpit wheel.
 
-On the stock GOG and Steam campaigns, use **VR Settings > Gameplay modifiers > Outpost cooldown (4 hours)**. It defaults to off. Turn it on to delay guards returning to fully cleared, eligible roadside posts for four hours of active play. Mission-linked posts keep their original respawn behavior.
+On the stock GOG and Steam campaigns, use **VR Settings > Gameplay modifiers > Outpost cooldown (4 hours)**. It defaults to off. Turn it on to delay guards returning to fully cleared, eligible roadside posts for four hours of active play. Mission-linked posts keep their original respawn behavior. The first load of a save with an active cooldown can take longer while the mod verifies the campaign files.
 
 Other in-game options include **Vehicles > Driver sidearm and speed hold**, magnification and virtual gunstock preferences under **Sights and scopes**, and **Reloading > Manual crossbow reload**. Magnified scope lenses default to on. Physical crossbow reload follows the reload choice in play setup and can be changed separately. On supported installations, turn the driver sidearm on or off in VR and select **Apply changes**.
 
