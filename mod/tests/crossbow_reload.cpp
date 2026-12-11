@@ -12,7 +12,8 @@
 
 void LogWrite(const char* f,...){va_list a;va_start(a,f);std::vprintf(f,a);va_end(a);std::puts("");}
 volatile bool g_diagLog=false;
-namespace gameaddr {bool Verified(){return true;}int Detect(){return GOG;}}
+namespace {int reportedBuild=gameaddr::Unknown;}
+namespace gameaddr {bool Verified(){return reportedBuild!=Unknown;}int Detect(){return reportedBuild;}}
 namespace {void* currentWeapon=nullptr;void* localPawn=nullptr;bool inputReady=true;}
 namespace arms {bool CrossbowReloadInputReady(void* weapon){return inputReady && weapon==currentWeapon;}void* CurrentWeapon(){return currentWeapon;}void* LocalPawnIdentity(){return localPawn;}}
 namespace {
@@ -66,34 +67,42 @@ void Init() {
     static uintptr_t table[20]{};table[0x10/4]=reinterpret_cast<uintptr_t>(&StrategyUpdate);table[0x4c/4]=reinterpret_cast<uintptr_t>(&StrategyCanReload);
     strategy.put(0,reinterpret_cast<uintptr_t>(table));currentWeapon=weapon.ptr();localPawn=pawn.ptr();haveReserve=true;
 }
-void DispatchCounterSeam() {
+void DispatchCounterSeam(uintptr_t nativeUpdate) {
     // Native update has already checked AutoReload, empty/reserve and manual
     // CanReload. Count its dispatch attempt, preserving the remaining update.
-    const uintptr_t at=base+0x130fdb;uint8_t code[11]{0xff,0x05};
+    const uintptr_t at=nativeUpdate+0x4b;uint8_t code[11]{0xff,0x05};
     const auto counter=reinterpret_cast<uintptr_t>(&automaticEvents);std::memcpy(code+2,&counter,4);code[6]=0xe9;
-    const int32_t displacement=int32_t((base+0x131078)-(at+11));std::memcpy(code+7,&displacement,4);Change(at,code,sizeof code);
+    const int32_t displacement=int32_t((nativeUpdate+0xe8)-(at+11));std::memcpy(code+7,&displacement,4);Change(at,code,sizeof code);
 }
 }
 int wmain(int argc,wchar_t** argv) {
     assert(argc>=2);nullOriginal=argc>2 && !std::wcscmp(argv[2],L"--null-original");
     failPatch=nullOriginal || (argc>2 && !std::wcscmp(argv[2],L"--failure"));
     void* reserve=nullptr;
-    if(argc>2 && !std::wcscmp(argv[2],L"--relocated"))reserve=VirtualAlloc(reinterpret_cast<void*>(0x10000000),0x192a000,MEM_RESERVE,PAGE_NOACCESS);
+    if(argc>2 && !std::wcscmp(argv[2],L"--relocated"))reserve=VirtualAlloc(reinterpret_cast<void*>(0x10000000),0x19e8000,MEM_RESERVE,PAGE_NOACCESS);
     auto module=LoadLibraryExW(argv[1],nullptr,DONT_RESOLVE_DLL_REFERENCES);assert(module);base=reinterpret_cast<uintptr_t>(module);
     if(reserve)assert(base!=0x10000000);
+    const auto dos=reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+    const auto nt=reinterpret_cast<const IMAGE_NT_HEADERS32*>(base+dos->e_lfanew);
+    const bool steam=nt->FileHeader.TimeDateStamp==0x4aae9636;
+    assert(steam || nt->FileHeader.TimeDateStamp==0x49fb4bf6);
+    reportedBuild=steam?gameaddr::Steam:gameaddr::GOG;
     if(argc>2 && !std::wcscmp(argv[2],L"--unsupported")) {
+        reportedBuild=gameaddr::Unknown;
         assert(!crossbow_reload::Install(module,&Patch) && patches==0 && !crossbow_reload::Ready());
         std::puts("Unsupported game image uses native reload");return 0;
     }
-    const uint8_t saved=*reinterpret_cast<uint8_t*>(base+0x130fb3),changed=saved^1;
-    Change(base+0x130fb3,&changed,1);assert(!crossbow_reload::Install(module,&Patch) && !patches);Change(base+0x130fb3,&saved,1);
+    const uintptr_t automatic=base+(steam?0x131bc0:0x130f90);
+    const uintptr_t gate=automatic+0x23;
+    const uint8_t saved=*reinterpret_cast<uint8_t*>(gate),changed=saved^1;
+    Change(gate,&changed,1);assert(!crossbow_reload::Install(module,&Patch) && !patches);Change(gate,&saved,1);
     assert(crossbow_reload::Install(module,&Patch)==!failPatch && patches==1);
     assert(crossbow_reload::Install(module,&Patch)==!failPatch && patches==1);
-    Jump(base+0x156190,reinterpret_cast<void*>(&GetPawn));Jump(base+0x18bb00,reinterpret_cast<void*>(&Reserve));
-    Jump(base+0x12eeb0,reinterpret_cast<void*>(&EndUpdate));DispatchCounterSeam();Init();
-    const auto update=reinterpret_cast<Update>(base+0x130f90);
-    const auto empty=reinterpret_cast<Query>(base+0x12fd70);
-    const auto weaponEmpty=reinterpret_cast<Query>(base+0x12fe30),canReload=reinterpret_cast<Query>(base+0x12f220);
+    Jump(base+(steam?0x156ba0:0x156190),reinterpret_cast<void*>(&GetPawn));Jump(base+(steam?0x18dc50:0x18bb00),reinterpret_cast<void*>(&Reserve));
+    Jump(base+(steam?0x12fa80:0x12eeb0),reinterpret_cast<void*>(&EndUpdate));DispatchCounterSeam(automatic);Init();
+    const auto update=reinterpret_cast<Update>(automatic);
+    const auto empty=reinterpret_cast<Query>(base+(steam?0x130940:0x12fd70));
+    const auto weaponEmpty=reinterpret_cast<Query>(base+(steam?0x130a00:0x12fe30)),canReload=reinterpret_cast<Query>(base+(steam?0x12fdf0:0x12f220));
     assert(!crossbow_reload::Enabled() && !crossbow_reload::Active());
     crossbow_reload::SetEnabled(true);
     assert(!crossbow_reload::Active() && !crossbow_reload::ManualOnly(weapon.ptr()));

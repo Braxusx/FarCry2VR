@@ -1,6 +1,7 @@
-// Real GOG bytes are mapped without invoking its entry point. Only synthetic
+// Real retail bytes are mapped without invoking its entry point. Only synthetic
 // objects and mock original functions are executed; no save/game file is changed.
 #include "outposts_saves_native.h"
+#include "outpost_engine_profile.h"
 #include <array>
 #include <cassert>
 #include <cstdarg>
@@ -44,13 +45,14 @@ void __fastcall NativeWorker(void* worker,void* edx){
 }
 bool __fastcall NativeLoad(void*,void* edx){assert(edx==reinterpret_cast<void*>(17));++nativeLoad;order.push_back('L');return loadAccepted;}
 void __fastcall NativeNewGame(void*,void* edx){assert(edx==reinterpret_cast<void*>(17));++nativeNewGame;order.push_back('G');}
+const outpost_engine::Profile* profile=nullptr;
 bool Patch(uintptr_t at,const uint8_t* expected,size_t n,void* hook,void** original){
     ++patches;assert(n==6 && !std::memcmp(reinterpret_cast<void*>(at),expected,n));
     if(patches==failAt)return false;
-    if(at==moduleBase+0x721e10){captureHook=reinterpret_cast<LoadFn>(hook);*original=reinterpret_cast<void*>(&NativeCapture);}
-    else if(at==moduleBase+0x1cadc0){workerHook=reinterpret_cast<VoidFn>(hook);*original=reinterpret_cast<void*>(&NativeWorker);}
-    else if(at==moduleBase+0x728d10){loadHook=reinterpret_cast<LoadFn>(hook);*original=reinterpret_cast<void*>(&NativeLoad);}
-    else if(at==moduleBase+0x8bb4c0){newGameHook=reinterpret_cast<VoidFn>(hook);*original=reinterpret_cast<void*>(&NativeNewGame);}
+    if(at==moduleBase+profile->capture){captureHook=reinterpret_cast<LoadFn>(hook);*original=reinterpret_cast<void*>(&NativeCapture);}
+    else if(at==moduleBase+profile->worker){workerHook=reinterpret_cast<VoidFn>(hook);*original=reinterpret_cast<void*>(&NativeWorker);}
+    else if(at==moduleBase+profile->load){loadHook=reinterpret_cast<LoadFn>(hook);*original=reinterpret_cast<void*>(&NativeLoad);}
+    else if(at==moduleBase+profile->newGame){newGameHook=reinterpret_cast<VoidFn>(hook);*original=reinterpret_cast<void*>(&NativeNewGame);}
     else assert(false);
     return true;
 }
@@ -63,9 +65,10 @@ int wmain(int argc,wchar_t** argv){
     assert(argc>=2);
     auto module=LoadLibraryExW(argv[1],nullptr,DONT_RESOLVE_DLL_REFERENCES);assert(module);
     moduleBase=reinterpret_cast<uintptr_t>(module);
+    profile=gameaddr::Detect()==gameaddr::Steam ? &outpost_engine::Steam : &outpost_engine::Gog;
     outposts_saves_native::Callbacks callbacks{Captured,Completed,Loading,Result,NewGame,[]{return observing;}};
     Block<0x78> file;Block<0x104> worker;Block<0x148> service;
-    expectedFile=file.address();file.word(0,moduleBase+0xe15500);
+    expectedFile=file.address();file.word(0,moduleBase+profile->campaignVtable);
     std::string name="Saved Games\\1234567890.sav",empty,root="C:\\Synthetic FC2\\",overrideRoot="D:\\Alternate\\";
     file.string(0x10,name);file.string(0x2c,empty);
     worker.word(0xe4,file.address());worker.string(0xe8,root);
@@ -75,7 +78,7 @@ int wmain(int argc,wchar_t** argv){
         std::puts("Unsupported edition rejected before any patch");return 0;
     }
     if(argc==3 && std::wcscmp(argv[2],L"bad")==0){
-        auto* instruction=reinterpret_cast<unsigned char*>(moduleBase+0x1caea3);DWORD protection=0;
+        auto* instruction=reinterpret_cast<unsigned char*>(moduleBase+profile->worker+0xe3);DWORD protection=0;
         assert(VirtualProtect(instruction,1,PAGE_EXECUTE_READWRITE,&protection));*instruction^=1;
         assert(!outposts_saves_native::Install(module,callbacks,Patch) && !outposts_saves_native::Ready() && patches==0);
         std::puts("Modified native save result guard rejected");return 0;
@@ -105,10 +108,10 @@ int wmain(int argc,wchar_t** argv){
     workerHook(worker.data.data(),reinterpret_cast<void*>(17));assert(lastPath==root+shortName);
     const int goodCompletions=completions,goodLoads=loads,goodCaptures=captures;
     // An unrelated map gamefile must never acquire campaign metadata.
-    file.word(0,moduleBase+0xe15504);captureHook(file.data.data(),reinterpret_cast<void*>(17));
+    file.word(0,moduleBase+profile->campaignVtable+4);captureHook(file.data.data(),reinterpret_cast<void*>(17));
     workerHook(worker.data.data(),reinterpret_cast<void*>(17));loadHook(service.data.data(),reinterpret_cast<void*>(17));
     assert(completions==goodCompletions+1 && loads==goodLoads+1 && captures==goodCaptures && invalidCompletions==1 && invalidLoads==1);
-    file.word(0,moduleBase+0xe15500);
+    file.word(0,moduleBase+profile->campaignVtable);
     // Malformed inline length, unreadable heap data, embedded NUL, and overflow.
     file.word(0x10+0x14,16);workerHook(worker.data.data(),reinterpret_cast<void*>(17));
     file.string(0x10,name);file.word(0x14,1);workerHook(worker.data.data(),reinterpret_cast<void*>(17));

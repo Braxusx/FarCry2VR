@@ -2,7 +2,7 @@
 #include <cstddef>
 #include <cstdint>
 
-// Authored guard identities cross-checked against stock GOG campaign sector resources.
+// Authored guard identities cross-checked against the identical stock GOG and Steam campaign sector resources.
 // Trial includes isolated main-layer rosters; nearby ambiguous and mission actors exclude a post.
 namespace fc2vr::outposts::catalog {
 struct Guard { std::uint64_t entityId; std::uint32_t layerHash; std::uint16_t sector; std::uint8_t world, outpost; };

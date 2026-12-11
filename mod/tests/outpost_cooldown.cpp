@@ -14,6 +14,7 @@ int main() {
     assert(!policy.Suppress(2,11)&&!policy.Suppress(1,31));
     policy.Advance(1000);const auto elapsed=policy.Save();
     assert(!policy.Died(1,13)&&policy.Save()[0].remainingMs==elapsed[0].remainingMs);
+    assert(!policy.Spawning(1,11) && policy.Save()[0].remainingMs==elapsed[0].remainingMs);
     Policy resumed;assert(resumed.Configure(roster,3)&&resumed.Restore(elapsed));
     resumed.Advance(FourHoursMs-1001);assert(resumed.Suppress(1,11));
     resumed.Advance(1);assert(!resumed.Suppress(1,11)&&resumed.Save()[0].dead==0);

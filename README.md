@@ -24,7 +24,7 @@ To play without weapon jams, open **Cheats** in the desktop launcher, enable **N
   - every eye is a real engine render with the headset's off-axis projection;
   - one wide culling camera shared by both eyes;
   - sun shadows shared between the eyes and binocular visibility checks for the Pala approach.
-- **DLC crossbow on GOG** — With physical crossbow reload enabled, take one bolt from the ammo pouch with the support hand. Bring it to the front of the rail and pull back until it seats.
+- **DLC crossbow on GOG and Steam** — With physical crossbow reload enabled, take one bolt from the ammo pouch with the support hand. Bring it to the front of the rail and pull back until it seats.
 - **Smooth motion:** frame pacing (even movement steps at the headset's rate), steady arms and hands (float-precision fix, steadied shoulders, a hand stabiliser), and a steady view in cars, taxis and buses.
 - **Head tracking** with recentering. Use the system recenter on Meta headsets, or hold both upper face buttons for two seconds on other controllers. F8 also recenters.
 - **Room-scale walking (optional):** walking around your room moves you in the game; walls stop you, and leaning stays leaning.
@@ -214,7 +214,7 @@ The launcher's controls guide shows the handbrake and seat-change bindings for y
 
 With **VR Settings > Vehicles > Steer by gripping wheel** enabled, the latest turn of the physical wheel sets the steering target. Far Cry 2 controls how far the front tires turn at speed. The Datsun, Wrangler, Liberty, Rover, big truck and DLC utility truck also show the physical turn on the cockpit wheel.
 
-On the stock GOG campaign, use **VR Settings > Gameplay modifiers > Outpost cooldown (4 hours)**. It defaults to off. Turn it on to delay guards returning to fully cleared, eligible roadside posts for four hours of active play. Mission-linked posts keep their original respawn behavior.
+On the stock GOG and Steam campaigns, use **VR Settings > Gameplay modifiers > Outpost cooldown (4 hours)**. It defaults to off. Turn it on to delay guards returning to fully cleared, eligible roadside posts for four hours of active play. Mission-linked posts keep their original respawn behavior.
 
 Other in-game options include **Vehicles > Driver sidearm and speed hold**, magnification and virtual gunstock preferences under **Sights and scopes**, and **Reloading > Manual crossbow reload**. Magnified scope lenses default to on. Physical crossbow reload follows the reload choice in play setup and can be changed separately. On supported installations, turn the driver sidearm on or off in VR and select **Apply changes**.
 

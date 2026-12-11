@@ -1,19 +1,17 @@
 #include "outposts_saves_native.h"
-#include "gameaddr.h"
+#include "outpost_engine_profile.h"
 #include "log.h"
 #include <atomic>
 #include <cstring>
 
 namespace outposts_saves_native {
 namespace {
-constexpr uintptr_t CaptureRva=0x721e10,WorkerRva=0x1cadc0,LoadRva=0x728d10;
-constexpr uintptr_t NewGameRva=0x8bb4c0;
-constexpr uintptr_t CampaignVtableRva=0xe15500;
 constexpr size_t MaxPath=1024;
 static_assert(sizeof(void*)==4);
 using VoidFn=void(__fastcall*)(void*,void*);
 using LoadFn=bool(__fastcall*)(void*,void*);
 uintptr_t base=0;
+const outpost_engine::Profile* profile=nullptr;
 size_t imageSize=0;
 Callbacks callbacks{};
 void* originalCapture=nullptr;
@@ -44,7 +42,7 @@ bool Pointer(uintptr_t rva,uintptr_t target) {
 }
 bool Campaign(uintptr_t file) {
     uintptr_t vtable=0;
-    return file && !(file&3) && file<=UINTPTR_MAX-0x78 && Read(file,vtable) && vtable==base+CampaignVtableRva;
+    return file && !(file&3) && file<=UINTPTR_MAX-0x78 && Read(file,vtable) && vtable==base+profile->campaignVtable;
 }
 // Retail CryStringBase<char>: allocator at+0, union inline[16]/pointer at+4,
 // size at+14, capacity at+18. No engine methods are called on these objects.
@@ -125,8 +123,10 @@ bool Verify() {
     const uint8_t capture[]={0x55,0x8b,0xec,0x83,0xe4,0xf8,0x81,0xec,0x90,0,0,0,0x53,0x55,0x56};
     const uint8_t worker[]={0x83,0xec,0x20,0x53,0x56,0x57,0x8b,0xf9,0x8b,0xb7,0xe4,0,0,0};
     const uint8_t load[]={0x81,0xec,0xec,0x01,0,0,0x56,0x57,0x8b,0xf9,0x8b,0x77,0x44,0x85,0xf6,0x74,0x2a};
-    const uint8_t writer[]={0x56,0x51,0xe8,0x65,0xc2,0x01,0};
-    const uint8_t close[]={0x83,0xc4,0x08,0x8a,0xd8,0x56,0x80,0xe3,0x01,0xe8,0xb1,0xaf,0x07,0};
+    uint8_t writer[]={0x56,0x51,0xe8,0x65,0xc2,0x01,0};
+    outpost_engine::SetCallTarget<2>(writer,profile->worker+0xc4,profile->At(0x1e70f0,0x1e9890));
+    uint8_t close[]={0x83,0xc4,0x08,0x8a,0xd8,0x56,0x80,0xe3,0x01,0xe8,0xb1,0xaf,0x07,0};
+    outpost_engine::SetCallTarget<9>(close,profile->worker+0xd1,profile->At(0x245e50,0x248660));
     const uint8_t result[]={0xf6,0xdb,0x1b,0xdb,0x83,0xe3,0xf5,0x83,0xc3,0x0c,0x83,0x7c,0x24,0x28,0x10,
         0x89,0x9f,0xe0,0,0,0};
     const uint8_t pathPart[]={0x83,0x7e,0x30,0,0x6a,0xff,0x8d,0x4c,0x24,0x14,0x6a,0,0x74,0x06,
@@ -136,20 +136,23 @@ bool Verify() {
     const uint8_t newGame[]={0x81,0xec,0x24,0x01,0,0,0x53,0x56,0x57,0x8b,0xf1,0x33,0xdb};
     const uint8_t avatar[]={0x8b,0x86,0x78,0x01,0,0,0x8b,0x80,0xd4,0,0,0,0x6b,0xc0,0x54,
         0x03,0x86,0x80,0x01,0,0};
-    const uint8_t avatarSet[]={0xe8,0x59,0x63,0xe6,0xff,0x6a,0x01};
-    const uint8_t waitPlay[]={0xe8,0x27,0x62,0xe6,0xff};
-    const uint8_t switchWorld[]={0xe8,0x8e,0x62,0x78,0xff};
+    uint8_t avatarSet[]={0xe8,0x59,0x63,0xe6,0xff,0x6a,0x01};
+    outpost_engine::SetCallTarget<0>(avatarSet,profile->newGame+0x42,profile->At(0x721860,0x72ed00));
+    uint8_t waitPlay[]={0xe8,0x27,0x62,0xe6,0xff};
+    outpost_engine::SetCallTarget<0>(waitPlay,profile->newGame+0x54,profile->At(0x721740,0x72ebe0));
+    uint8_t switchWorld[]={0xe8,0x8e,0x62,0x78,0xff};
+    outpost_engine::SetCallTarget<0>(switchWorld,profile->newGame+0x11d,profile->At(0x41870,0x41820));
     const uint8_t newGameCaller[]={0xe8,0x64,0xfe,0xff,0xff};
     const char world[]="world1";char actualWorld[sizeof world]{};
-    return Match(CaptureRva,capture) && Match(WorkerRva,worker) && Match(LoadRva,load)
-        && Pointer(CampaignVtableRva+8,CaptureRva) && Pointer(0xda22a4,WorkerRva)
-        && Match(0x1cae84,writer) && Match(0x1cae91,close) && Match(0x1caea3,result)
-        && Match(0x1cae0f,pathPart) && Match(0x728d3a,loadType) && Pointer(0x728d45,0x15995a8)
-        && Pointer(0x7218f5,CampaignVtableRva) && Match(0x72261e,captureReturn)
-        && Match(NewGameRva,newGame) && Match(0x8bb4e1,avatar)
-        && Match(0x8bb502,avatarSet) && Match(0x8bb514,waitPlay) && Match(0x8bb5dd,switchWorld)
-        && Match(0x8bb657,newGameCaller) && Pointer(0x8bb543,0xe0b5a8) && Pointer(0x8bb552,0xe0b5a8)
-        && Read(base+0xe0b5a8,actualWorld,sizeof actualWorld) && !std::memcmp(actualWorld,world,sizeof world);
+    return Match(profile->capture,capture) && Match(profile->worker,worker) && Match(profile->load,load)
+        && Pointer(profile->campaignVtable+8,profile->capture) && Pointer(profile->At(0xda22a4,0xe286ac),profile->worker)
+        && Match(profile->worker+0xc4,writer) && Match(profile->worker+0xd1,close) && Match(profile->worker+0xe3,result)
+        && Match(profile->worker+0x4f,pathPart) && Match(profile->load+0x2a,loadType) && Pointer(profile->load+0x35,profile->At(0x15995a8,0x164a1c8))
+        && Pointer(profile->At(0x7218f5,0x72ed95),profile->campaignVtable) && Match(profile->At(0x72261e,0x72fabe),captureReturn)
+        && Match(profile->newGame,newGame) && Match(profile->newGame+0x21,avatar)
+        && Match(profile->newGame+0x42,avatarSet) && Match(profile->newGame+0x54,waitPlay) && Match(profile->newGame+0x11d,switchWorld)
+        && Match(profile->At(0x8bb657,0x8cbed7),newGameCaller) && Pointer(profile->newGame+0x83,profile->At(0xe0b5a8,0xe939c0)) && Pointer(profile->newGame+0x92,profile->At(0xe0b5a8,0xe939c0))
+        && Read(base+profile->At(0xe0b5a8,0xe939c0),actualWorld,sizeof actualWorld) && !std::memcmp(actualWorld,world,sizeof world);
 }
 }
 bool Install(HMODULE module,const Callbacks& requested,PatchFn patch) {
@@ -161,25 +164,27 @@ bool Install(HMODULE module,const Callbacks& requested,PatchFn patch) {
         const bool result=same && ready.load(std::memory_order_acquire);
         ReleaseSRWLockExclusive(&installLock);return result;
     }
-    base=reinterpret_cast<uintptr_t>(module);imageSize=0;
+    base=reinterpret_cast<uintptr_t>(module);imageSize=0;profile=nullptr;
     IMAGE_DOS_HEADER dos{};IMAGE_NT_HEADERS32 nt{};
     const bool header=base && Read(base,dos) && dos.e_magic==IMAGE_DOS_SIGNATURE && dos.e_lfanew>0 && dos.e_lfanew<0x10000
         && Read(base+uintptr_t(dos.e_lfanew),nt) && nt.Signature==IMAGE_NT_SIGNATURE
-        && nt.FileHeader.Machine==IMAGE_FILE_MACHINE_I386 && nt.OptionalHeader.Magic==IMAGE_NT_OPTIONAL_HDR32_MAGIC
-        && nt.FileHeader.TimeDateStamp==0x49fb4bf6 && nt.OptionalHeader.SizeOfImage==0x192a000;
-    if(header)imageSize=nt.OptionalHeader.SizeOfImage;
+        && nt.FileHeader.Machine==IMAGE_FILE_MACHINE_I386 && nt.OptionalHeader.Magic==IMAGE_NT_OPTIONAL_HDR32_MAGIC;
+    if(header) {
+        imageSize=nt.OptionalHeader.SizeOfImage;
+        profile=outpost_engine::Select(gameaddr::Detect(),nt.FileHeader.TimeDateStamp,nt.OptionalHeader.SizeOfImage);
+    }
     const bool verified=patch && requested.capture && requested.completed && requested.loading && requested.loadResult && requested.newGame
-        && header && gameaddr::Verified() && gameaddr::Detect()==gameaddr::GOG && Verify();
+        && profile && gameaddr::Verified() && Verify();
     bool capture=false,worker=false,load=false,newGame=false;
     if(verified) {
         uint8_t a[6],b[6],c[6],d[6];
-        if(Read(base+CaptureRva,a,sizeof a) && Read(base+WorkerRva,b,sizeof b) && Read(base+LoadRva,c,sizeof c)
-            && Read(base+NewGameRva,d,sizeof d)) {
+        if(Read(base+profile->capture,a,sizeof a) && Read(base+profile->worker,b,sizeof b) && Read(base+profile->load,c,sizeof c)
+            && Read(base+profile->newGame,d,sizeof d)) {
             callbacks=requested;attempted=true;
-            capture=patch(base+CaptureRva,a,sizeof a,reinterpret_cast<void*>(&Capture),&originalCapture);
-            if(capture)worker=patch(base+WorkerRva,b,sizeof b,reinterpret_cast<void*>(&Worker),&originalWorker);
-            if(worker)load=patch(base+LoadRva,c,sizeof c,reinterpret_cast<void*>(&Load),&originalLoad);
-            if(load)newGame=patch(base+NewGameRva,d,sizeof d,reinterpret_cast<void*>(&NewGame),&originalNewGame);
+            capture=patch(base+profile->capture,a,sizeof a,reinterpret_cast<void*>(&Capture),&originalCapture);
+            if(capture)worker=patch(base+profile->worker,b,sizeof b,reinterpret_cast<void*>(&Worker),&originalWorker);
+            if(worker)load=patch(base+profile->load,c,sizeof c,reinterpret_cast<void*>(&Load),&originalLoad);
+            if(load)newGame=patch(base+profile->newGame,d,sizeof d,reinterpret_cast<void*>(&NewGame),&originalNewGame);
         }
     }
     ready.store(capture && worker && load && newGame,std::memory_order_release);

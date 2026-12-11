@@ -1,6 +1,7 @@
 // Production controller with synthetic native events, wall time and storage.
 #include <windows.h>
 #include "outposts.h"
+#include "outpost_content.h"
 #include "outposts_native.h"
 #include "outposts_saves_native.h"
 #include "outpost_storage.h"
@@ -18,7 +19,11 @@ using outpost_storage::Snapshot;
 using fc2vr::outposts::FourHoursMs;
 uint64_t now = 10000;
 int world = 1, queries = 0, hashes = 0, reads = 0, writes = 0;
-bool uncontested = true, contentRequested = false, stockFiles = true;
+bool uncontested = true, contentRequested = false, stockFiles = true, checking = false;
+enum class WaitEvent { Finish, Reject, Timeout, Switch, Disable, Cycle };
+WaitEvent waitEvent = WaitEvent::Finish;
+unsigned waitCalls = 0;
+void RestoreDelay(DWORD);
 outposts_native::Callbacks actors;
 outposts_saves_native::Callbacks saves;
 std::map<std::string, Snapshot> sidecars;
@@ -29,7 +34,11 @@ volatile bool g_diagLog = false;
 
 namespace outpost_content {
 void SetEnabled(bool enabled) { fixture::contentRequested = enabled; }
-bool Verified() { return fixture::contentRequested && fixture::stockFiles; }
+bool Verified() { return fixture::contentRequested && fixture::stockFiles && !fixture::checking; }
+Verification Status() {
+    if (!fixture::contentRequested || !fixture::stockFiles) return Verification::Unavailable;
+    return fixture::checking ? Verification::Pending : Verification::Verified;
+}
 }
 namespace outposts_native {
 bool Install(HMODULE, const Callbacks& value, PatchFn) { fixture::actors = value; return true; }
@@ -70,8 +79,10 @@ bool Store(const Digest& hash, const Digest&, std::size_t count, const Snapshot&
 }
 // Keep time deterministic for production callbacks that sample time themselves.
 #define GetTickCount64() fixture::now
+#define Sleep(ms) fixture::RestoreDelay(ms)
 #include "../src/outposts.cpp"
 #undef GetTickCount64
+#undef Sleep
 
 namespace fixture {
 uintptr_t nextFile = 10;
@@ -99,6 +110,19 @@ void Load(const char* path, bool accepted = true) {
     saves.loadResult(token, accepted);
     outposts::ObserveCampaignLoading();
     Context();
+}
+void RestoreDelay(DWORD ms) {
+    ++waitCalls;
+    now += ms;
+    // All of these reenter the production locks. The wait must hold neither.
+    if (waitEvent == WaitEvent::Finish) checking = false;
+    else if (waitEvent == WaitEvent::Reject) stockFiles = false;
+    else if (waitEvent == WaitEvent::Timeout) now += 60000;
+    else if (waitEvent == WaitEvent::Switch) Load("other");
+    else {
+        outposts::SetEnabled(false);
+        if (waitEvent == WaitEvent::Cycle) outposts::SetEnabled(true);
+    }
 }
 void New() {
     saves.newGame();
@@ -168,23 +192,28 @@ int main() {
     Context();
     assert(!Suppressed(post) && !Save("before-loading"));
     outposts::ObserveCampaignLoading();
-    assert(!Suppressed(post) && !Save("before-play"));
+    assert(Suppressed(post) && Save("before-play") && sidecars.at("before-play")[post].remainingMs == FourHoursMs);
     Context();
     assert(Suppressed(post));
     Context(500, true, true);
-    assert(!Suppressed(post));
+    assert(Suppressed(post));
     Context(600000, true, true);
     Context();
     assert(Suppressed(post) && Save("paused") && sidecars.at("paused")[post].remainingMs == FourHoursMs);
     Context(86400000, false);
-    assert(!Suppressed(post));
+    assert(Suppressed(post));
     Context();
     assert(Save("closed") && sidecars.at("closed")[post].remainingMs == FourHoursMs);
     now += 251;
-    assert(!Suppressed(post));
+    assert(Suppressed(post));
     actors.spawning(world, Guard(post));
     Context();
-    assert(!Suppressed(post)); // A stock candidate was allowed while stale.
+    assert(Suppressed(post)); // A racing candidate cannot cancel a completed timer.
+    outposts::SetSceneExcluded(true);
+    assert(!Suppressed(post) && !Save("excluded"));
+    outposts::SetSceneExcluded(false);
+    assert(Suppressed(post));
+    Load("stock");
     Context(100, true, true);
     for(size_t i=0; i<count; ++i) actors.died(world, Guard(post,i));
     Context();
@@ -196,6 +225,31 @@ int main() {
     Context();
     assert(!Suppressed(post));
 
+    // A startup verification only holds a selected load with real saved timers.
+    checking = true;
+    Load("other");
+    assert(!waitCalls && !Suppressed(post));
+    Load("cleared");
+    assert(waitCalls == 1 && !checking && Suppressed(post));
+    for (const auto event : {WaitEvent::Reject, WaitEvent::Timeout, WaitEvent::Switch,
+                             WaitEvent::Disable, WaitEvent::Cycle}) {
+        checking = true;
+        waitEvent = event;
+        const auto before = waitCalls;
+        Load("cleared");
+        assert(waitCalls == before + 1 && !Suppressed(post));
+        stockFiles = true;
+        checking = false;
+        outposts::SetEnabled(true);
+        Context();
+        // A failed/abandoned restore must never poison or overwrite its source.
+        assert(sidecars.at("cleared")[post].remainingMs == FourHoursMs);
+        if (event == WaitEvent::Reject || event == WaitEvent::Timeout)
+            assert(!Save("unverified-restore"));
+        Load("cleared");
+        assert(Suppressed(post) && waitCalls == before + 1);
+    }
+    waitEvent = WaitEvent::Finish;
     // Loads, invalid save metadata and toggles invalidate pending snapshots.
     Clear(post);
     saves.capture(102);
@@ -221,8 +275,9 @@ int main() {
     const auto earlyLoading = saves.loading("cleared");
     outposts::ObserveCampaignLoading();
     Context();
-    saves.loadResult(earlyLoading,true);
     assert(!Suppressed(post));
+    saves.loadResult(earlyLoading,true);
+    assert(Suppressed(post));
     Context();
     assert(Suppressed(post));
     const auto old = saves.loading("cleared");

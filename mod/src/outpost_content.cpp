@@ -19,7 +19,8 @@ struct StockFile {
     uint64_t size;
     const char* sha256;
 };
-// Stock GOG Fortune's Edition. Every archive index is checked. Sound, localized
+// The two retail campaigns share these files except for the patch pair below.
+// Every archive index is checked. Sound, localized
 // audio and compiled shader data can only supply names from their stock indices.
 constexpr StockFile files[] = {
     {LR"(common.dat)", 104581293ull, "32bcc281f88687e58a665df6a05c0d88b1b83d72584976f20da6ff0a2de0d2f9"},
@@ -143,14 +144,29 @@ bool Verify(Run& run) {
     constexpr DWORD capacity = 256 * 1024;
     std::unique_ptr<unsigned char[]> chunk(new (std::nothrow) unsigned char[capacity]);
     if (!chunk) return false;
-    // Choose a matching archive pair. The trial pair adds exactly one driver graph.
-    const bool driverPair=fs::file_size(root / L"patch.fat")==driver_graph::Gog.index.driverSize;
+    // A stock Steam index and a modified GOG index happen to have the same
+    // size. Identify the archive pair together before verifying both digests.
+    const auto dataSize = fs::file_size(root / L"patch.dat");
+    const auto indexSize = fs::file_size(root / L"patch.fat");
+    const driver_graph::ArchivePair* patch = nullptr;
+    bool driver = false;
+    for (const auto* pair : {&driver_graph::Gog, &driver_graph::Steam}) {
+        driver = dataSize == pair->data.driverSize && indexSize == pair->index.driverSize;
+        if (driver || (dataSize == pair->data.retailSize && indexSize == pair->index.retailSize)) {
+            patch = pair;
+            break;
+        }
+    }
+    if (!patch) return false;
     for (size_t i = 0; i < found.size(); ++i) {
         StockFile file=files[i];
-        if (driverPair && !_wcsicmp(file.path,L"patch.fat"))
-            file={file.path,driver_graph::Gog.index.driverSize,driver_graph::Gog.index.driverHash};
-        if (driverPair && !_wcsicmp(file.path,L"patch.dat"))
-            file={file.path,driver_graph::Gog.data.driverSize,driver_graph::Gog.data.driverHash};
+        for (const auto* member : {&patch->index, &patch->data}) {
+            if (!_wcsicmp(file.path,member->live)) {
+                file = {member->live, driver ? member->driverSize : member->retailSize,
+                        driver ? member->driverHash : member->retailHash};
+                break;
+            }
+        }
         if (!found[i] || !MatchFile(root / file.path, file, run, algorithm.value, chunk.get(), capacity))
             return false;
     }
@@ -167,7 +183,7 @@ DWORD WINAPI Check(void* argument) {
     if (success) verified.store(true, std::memory_order_release);
     ReleaseSRWLockExclusive(&lock);
     if (!Stopped(*run)) {
-        LOG("outposts: stock GOG campaign content %s", success ? "verified; cooldown available" : "unverified; native respawns retained");
+        LOG("outposts: stock campaign content %s", success ? "verified; cooldown available" : "unverified; native respawns retained");
     }
     if (success) {
         const HANDLE handles[] = {run->stop, run->changed};
@@ -229,6 +245,16 @@ void SetEnabled(bool enabled) {
         LOG("outposts: stock campaign verification %s", active ? "started" : "unavailable");
     }
     ReleaseSRWLockExclusive(&lock);
+}
+Verification Status() {
+    AcquireSRWLockShared(&lock);
+    Verification result = Verification::Unavailable;
+    if (active) {
+        if (!verified.load(std::memory_order_relaxed)) result = Verification::Pending;
+        else if (!Changed(*active)) result = Verification::Verified;
+    }
+    ReleaseSRWLockShared(&lock);
+    return result;
 }
 bool Verified() {
     if (!verified.load(std::memory_order_acquire)) return false;

@@ -1,8 +1,8 @@
-// Actual GOG filter/erase and production entry-hook forwarding. The DLL is
+// Actual retail filter/erase and production entry-hook forwarding. The DLL is
 // mapped without initialization. Only lookup and the heavy Die body are mocked;
 // no game is started and no on-disk engine bytes or saves are written.
 #include "outposts_native.h"
-#include "gameaddr.h"
+#include "outpost_engine_profile.h"
 #include "common/outpost_catalog.h"
 #include <algorithm>
 #include <array>
@@ -15,9 +15,10 @@
 void LogWrite(const char* f,...){va_list a;va_start(a,f);std::vprintf(f,a);va_end(a);std::puts("");}
 volatile bool g_diagLog=false;
 namespace outpost_content {void Configure(HMODULE) {}}
-namespace gameaddr {bool Verified(){return true;}int Detect(){return GOG;}}
+
 namespace {
 uintptr_t base=0;
+const outpost_engine::Profile* profile=nullptr;
 bool partial=false;
 unsigned patchCalls=0,nativeDead=0,suppressed=0;
 uintptr_t sentinel=0x24681350,found=0x13572460;
@@ -84,12 +85,12 @@ void Jump(uintptr_t target,void* fn,size_t n) {
 }
 bool Patch(uintptr_t target,const uint8_t* expected,size_t n,void* hook,void** original) {
     ++patchCalls;assert(std::memcmp(reinterpret_cast<void*>(target),expected,n)==0);
-    if(partial && target==base+0x68fd90)return false;
+    if(partial && target==base+profile->death)return false;
     auto* trampoline=static_cast<uint8_t*>(VirtualAlloc(nullptr,64,MEM_COMMIT|MEM_RESERVE,PAGE_EXECUTE_READWRITE));assert(trampoline);
     std::memcpy(trampoline,expected,n);trampoline[n]=0xe9;
     // Execute the real relocated Die prologue too, replacing only its heavy
     // remainder; Filter continues through its complete native body.
-    const uintptr_t resume=target==base+0x68fd90?reinterpret_cast<uintptr_t>(&OriginalDie):target+n;
+    const uintptr_t resume=target==base+profile->death?reinterpret_cast<uintptr_t>(&OriginalDie):target+n;
     const int32_t delta=int32_t(resume-(reinterpret_cast<uintptr_t>(trampoline)+n+5));std::memcpy(trampoline+n+1,&delta,4);
     FlushInstructionCache(GetCurrentProcess(),trampoline,n+5);*original=trampoline;
     Jump(target,hook,n);return true;
@@ -107,6 +108,7 @@ int wmain(int argc,wchar_t** argv) {
     if(argc>2 && !std::wcscmp(argv[2],L"--relocated"))reserve=VirtualAlloc(reinterpret_cast<void*>(0x10000000),0x192a000,MEM_RESERVE,PAGE_NOACCESS);
     const auto module=LoadLibraryExW(argv[1],nullptr,DONT_RESOLVE_DLL_REFERENCES);assert(module);
     base=reinterpret_cast<uintptr_t>(module);if(reserve)assert(base!=0x10000000);
+    profile=gameaddr::Detect()==gameaddr::Steam ? &outpost_engine::Steam : &outpost_engine::Gog;
     const outposts_native::Callbacks callbacks{&Suppress,&Spawning,&Died,&Enabled};
     assert(!outposts_native::Ready() && !outposts_native::QueryWorld());
     if(argc>2 && !std::wcscmp(argv[2],L"--unsupported")) {
@@ -116,14 +118,14 @@ int wmain(int argc,wchar_t** argv) {
         return 0;
     }
     // A guard mismatch rejects the whole installation without touching entries.
-    auto* guard=reinterpret_cast<uint8_t*>(base+0x529d80);const auto saved=*guard;
+    auto* guard=reinterpret_cast<uint8_t*>(base+profile->At(0x529d80,0x537d10));const auto saved=*guard;
     ChangeByte(reinterpret_cast<uintptr_t>(guard),saved^1);assert(!outposts_native::Install(module,callbacks,&Patch));
     assert(!patchCalls && !outposts_native::Ready());ChangeByte(reinterpret_cast<uintptr_t>(guard),saved);
     const bool installed=outposts_native::Install(module,callbacks,&Patch);
     assert(installed==!partial && patchCalls==2 && outposts_native::Ready()==!partial);
     if(!partial)assert(outposts_native::Install(module,callbacks,&Patch) && patchCalls==2);
-    Jump(base+0x559da0,reinterpret_cast<void*>(&Lookup),5);
-    auto* worldSlot=reinterpret_cast<uintptr_t*>(base+0x1555da0);const auto oldSlot=*worldSlot;
+    Jump(base+profile->At(0x559da0,0x540190),reinterpret_cast<void*>(&Lookup),5);
+    auto* worldSlot=reinterpret_cast<uintptr_t*>(base+profile->world);const auto oldSlot=*worldSlot;
     *worldSlot=reinterpret_cast<uintptr_t>(world.data());SetWorld();
     if(!partial) {
         assert(outposts_native::QueryWorld()==1);SetWorld("world2");assert(outposts_native::QueryWorld()==2);
@@ -135,7 +137,7 @@ int wmain(int argc,wchar_t** argv) {
         assert(outposts_native::QueryWorld()==2);Put(world,0xc8,uintptr_t(1));assert(!outposts_native::QueryWorld());SetWorld();
     }
     using Filter=void(__fastcall*)(void*,void*,uint32_t,Vector*);
-    const auto filter=reinterpret_cast<Filter>(base+0x55a480);
+    const auto filter=reinterpret_cast<Filter>(base+profile->filter);
     uintptr_t table[2]{0,reinterpret_cast<uintptr_t>(&Destroy)};
     unsigned cases=0;
     for(nativeDead=0;nativeDead<16;++nativeDead)for(suppressed=0;suppressed<256;++suppressed) {
@@ -172,7 +174,7 @@ int wmain(int argc,wchar_t** argv) {
         filter(limiter.data(),nullptr,TestSector,&one);
         assert(one.count==1 && node.refs==1 && asked.empty() && spawned.empty());SetWorld();
         using Die=void(__fastcall*)(void*,void*,const uint32_t*,uint32_t,uint32_t);
-        const auto die=reinterpret_cast<Die>(base+0x68fd90);uint32_t reason=0x12345678;
+        const auto die=reinterpret_cast<Die>(base+profile->death);uint32_t reason=0x12345678;
         expectedReason=&reason;expectedLow=0x76543210;expectedHigh=0xfedcba98;
         InitOwner(ids[3]);destroyOwner=true;die(component.data(),nullptr,&reason,expectedLow,expectedHigh);
         assert(dieCalls==1 && deaths==std::vector<uint64_t>{ids[3]});

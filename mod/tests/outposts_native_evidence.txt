@@ -59,13 +59,38 @@ exact campaign world, sector and guard ID. The stock vector erase operation
 retains native node ownership/destruction. RVA 0x68fd90 is the final Die
 event; read the cross-linked owner identity before calling the original and
 notify only after its return in the same world. Streaming and downing alone
-do not call the trial's death policy. Steam/unrecognized images and partial
+do not call the trial's death policy. Unrecognized images and partial
 native installations remain pass-through.
 
 The mapped-image native fixture checks 4,096 eligibility/ownership combinations
 per normal, relocated and partially installed adapter. It also tests unknown
-worlds, an excluded mission ID, other-sector guards, unrelated IDs, OFF, Steam
+worlds, an excluded mission ID, other-sector guards, unrelated IDs, OFF,
 and changed native signatures. The stock content fixture verifies the actual
 GOG calibration assets; adding a loose file in a separate disposable clone
 invalidates a running trial and rejects a subsequent verification. No in-game
 actions or player save writes are involved in these checks.
+
+Steam parity, December 11
+
+All campaign files in the owned GOG and Steam Data_Win32 trees matched by
+relative name and SHA-256 except patch.dat and patch.fat. Steam's 216 stock
+patch entries contain no accepted guard ID in binary or decimal encoding,
+and none overrides a retained sector or its neighboring sectors. Both known
+retail patch pairs and the corresponding launcher-built driver pairs are
+checked as pairs. Loose files or changed campaign hashes disable filtering.
+
+The Steam spawn limiter is called from RVA 0x53f361 with the sector and vector.
+Its RVA 0x568170 filter retains the original native limiter and the owning
+erase (RVA 0x2284b0). Final death dispatch is RVA 0x69d680. The owner and
+world checks, entry signatures, call destinations and native vector tables
+are verified before installation. Save capture, writer completion, selected
+load and new-game callbacks use the Steam campaign vtable and independently
+verified routines. The negative cases include modified code and partial
+installation. The mapped-image tests are independent of gameplay evidence.
+
+On both editions disposable campaign trees accepted the retail and supported
+driver pairs, rejected mismatched archive pairs, and reverted to stock on a
+live loose-file change. The same-sized GOG driver/Steam retail index swap
+failed verification. A changed retail image timestamp installed no actor or
+save hooks. Production controller tests cover restored clears during loading,
+pause and streaming, and the native save captured before the first live frame.

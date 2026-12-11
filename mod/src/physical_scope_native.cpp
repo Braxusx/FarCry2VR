@@ -2,10 +2,16 @@
 #include "log.h"
 #include <atomic>
 #include <cstring>
+#include <initializer_list>
 namespace physical_scope_native { namespace {
-constexpr uintptr_t Site=0x6c6320;
+struct Layout {
+ DWORD timestamp, imageSize;
+ uintptr_t visibility, getObject, setVisible;
+};
+constexpr Layout Gog{0x49fb4bf6,0x192a000,0x6c6270,0x50b780,0x50c450};
+constexpr Layout Steam{0x4aae9636,0x19e8000,0x6d3b80,0x519770,0x51a440};
+constexpr uintptr_t SelectPart=0x9f, SetPart=0xb0, Finish=0xb5;
 constexpr uint32_t ScopeHi=0xf1ffce61;
-constexpr uint8_t Call[]={0xe8,0x2b,0x61,0xe4,0xff};
 uintptr_t base=0;
 void* original=nullptr;
 EligibleFn eligible=nullptr;
@@ -66,12 +72,12 @@ void* MakeStub() {
  DWORD old=0;if(!VirtualProtect(memory,128,PAGE_EXECUTE_READ,&old)){VirtualFree(memory,0,MEM_RELEASE);return nullptr;}
  FlushInstructionCache(GetCurrentProcess(),memory,size_t(q-memory));return memory;
 }
-void* MakeReplay() {
+void* MakeReplay(const Layout& layout) {
  auto* memory=static_cast<uint8_t*>(VirtualAlloc(nullptr,16,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE));
  if(!memory)return nullptr;
- memory[0]=0xe8;int32_t relative=int32_t((base+0x50c450)-(reinterpret_cast<uintptr_t>(memory)+5));
+ memory[0]=0xe8;int32_t relative=int32_t((base+layout.setVisible)-(reinterpret_cast<uintptr_t>(memory)+5));
  std::memcpy(memory+1,&relative,4);memory[5]=0xe9;
- relative=int32_t((base+Site+5)-(reinterpret_cast<uintptr_t>(memory)+10));std::memcpy(memory+6,&relative,4);
+ relative=int32_t((base+layout.visibility+SetPart+5)-(reinterpret_cast<uintptr_t>(memory)+10));std::memcpy(memory+6,&relative,4);
  DWORD old=0;if(!VirtualProtect(memory,16,PAGE_EXECUTE_READ,&old)){VirtualFree(memory,0,MEM_RELEASE);return nullptr;}
  FlushInstructionCache(GetCurrentProcess(),memory,10);return memory;
 }
@@ -81,24 +87,33 @@ bool Install(HMODULE module,PatchFn patch,EligibleFn match) {
  if(attempted)return base==reinterpret_cast<uintptr_t>(module)&&Ready();
  attempted=true;base=reinterpret_cast<uintptr_t>(module);eligible=match;
  IMAGE_DOS_HEADER dos{};IMAGE_NT_HEADERS32 nt{};
- bool ok=base&&patch&&match&&Read(base,dos)&&dos.e_magic==IMAGE_DOS_SIGNATURE
+ bool header=base&&patch&&match&&Read(base,dos)&&dos.e_magic==IMAGE_DOS_SIGNATURE
   &&dos.e_lfanew>0&&dos.e_lfanew<0x10000&&Read(base+uintptr_t(dos.e_lfanew),nt)
   &&nt.Signature==IMAGE_NT_SIGNATURE&&nt.FileHeader.Machine==IMAGE_FILE_MACHINE_I386
-  &&nt.FileHeader.TimeDateStamp==0x49fb4bf6&&nt.OptionalHeader.SizeOfImage==0x192a000;
+  &&nt.OptionalHeader.Magic==IMAGE_NT_OPTIONAL_HDR32_MAGIC;
+ const Layout* layout=nullptr;
+ for(const auto* candidate:{&Gog,&Steam})
+  if(header && nt.FileHeader.TimeDateStamp==candidate->timestamp && nt.OptionalHeader.SizeOfImage==candidate->imageSize)
+   layout=candidate;
+ if(!layout)return false;
+ const auto site=layout->visibility+SetPart;
+ uint8_t call[5]={0xe8};
+ const int32_t relative=int32_t(layout->setVisible-(site+5));
+ std::memcpy(call+1,&relative,sizeof relative);
  // All proof windows are relative instructions or field operations; no absolute
  // image addresses are assumed inside the guards.
  const uint8_t entry[]={0x53,0x8b,0x5c,0x24,0x08,0x55,0x8b,0xe9,0x38,0x9d,0x84,0,0,0};
  const uint8_t select[]={0x39,0x48,0x0c,0x8b,0xcf,0x75,0x03,0x53,0xeb,0x06,0x84,0xdb,0x0f,0x94,0xc2,0x52,0x56};
  const uint8_t finish[]={0x83,0xc6,0x01,0x3b,0x77,0x34,0x7c,0xb6,0x5f,0x5e,0x88,0x9d,0x84,0,0,0,0x5d,0x5b,0xc2,0x04,0};
- const uint8_t get[]={0x8b,0x44,0x24,0x04};
+ const uint8_t get[]={0x8b,0x44,0x24,0x04,0x3b,0x41,0x34,0x73,0x09,0x8b,0x49,0x30,0x8b,0x04,0x81,0xc2,0x04,0x00};
  const uint8_t set[]={0x8b,0x44,0x24,0x04,0x56,0x57,0x50,0x8b,0xf9,0xe8,0xf2,0xfd,0xff,0xff};
- ok=ok&&Match(0x6c6270,entry)&&Match(0x6c630f,select)&&Match(Site,Call)
-  &&Match(0x6c6325,finish)&&Match(0x50b780,get)&&Match(0x50c450,set);
- original=ok?MakeReplay():nullptr;auto hook=original?MakeStub():nullptr;void* unused=nullptr;
+ bool ok=Match(layout->visibility,entry)&&Match(layout->visibility+SelectPart,select)&&Match(site,call)
+  &&Match(layout->visibility+Finish,finish)&&Match(layout->getObject,get)&&Match(layout->setVisible,set);
+ original=ok?MakeReplay(*layout):nullptr;auto hook=original?MakeStub():nullptr;void* unused=nullptr;
  // The shared patcher copies bytes without relocating relative CALLs. Replay
  // this call explicitly; never execute its generic copied trampoline.
- ok=ok&&hook&&patch(base+Site,Call,sizeof Call,hook,&unused);
- if(ok){getObject=reinterpret_cast<GetObjectFn>(base+0x50b780);setVisible=reinterpret_cast<SetVisibleFn>(base+0x50c450);}
+ ok=ok&&hook&&patch(base+site,call,sizeof call,hook,&unused);
+ if(ok){getObject=reinterpret_cast<GetObjectFn>(base+layout->getObject);setVisible=reinterpret_cast<SetVisibleFn>(base+layout->setVisible);}
  ready.store(ok,std::memory_order_release);LOG("physical scopes: native visibility ready=%d",ok?1:0);return ok;
 }
 bool Ready(){return ready.load(std::memory_order_acquire);}

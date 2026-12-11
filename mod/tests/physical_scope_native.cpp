@@ -1,4 +1,4 @@
-// Actual GOG visibility loop/setter, synthetic graphics only; no game startup.
+// Actual GOG/Steam visibility loop/setter, synthetic graphics only; no game startup.
 #include "physical_scope_native.h"
 #include <array>
 #include <vector>
@@ -21,7 +21,7 @@ template<size_t N>struct Block {
  template<class T>void put(size_t off,T a){assert(off+sizeof a<=N);memcpy(b.data()+off,&a,sizeof a);}
 };
 static Block<0x90> weapon;static Block<0x1c4> graphics;static Block<0x38> parts[3];static uintptr_t list[3];
-static uintptr_t moduleBase=0;static bool allow=true,failPatch=false;static unsigned checks=0,patches=0;
+static uintptr_t moduleBase=0,visibilityEntry=0,setter=0;static bool allow=true,failPatch=false;static unsigned checks=0,patches=0;
 struct Snapshot {uint32_t regs[8]{},flags=0;alignas(16)uint8_t fx[512]{};};
 static Snapshot before,after;
 static bool Eligible(uintptr_t w,uintptr_t g){++checks;
@@ -33,14 +33,14 @@ static void SnapshotCode(Code& c,Snapshot& out){
 }
 static void* replay=nullptr;static void* stub=nullptr;
 static bool Patch(uintptr_t address,const uint8_t* bytes,size_t count,void* hook,void** out){
- ++patches;assert(address==moduleBase+0x6c6320&&count==5&&!memcmp((void*)address,bytes,count));
+ ++patches;assert(address==moduleBase+visibilityEntry+0xb0&&count==5&&!memcmp((void*)address,bytes,count));
  if(failPatch)return false;
  // Deliberately match main's unrelocated trampoline behavior. Production must
  // ignore this copy and use its own explicitly relocated original-call replay.
  Code generic;generic.v.insert(generic.v.end(),bytes,bytes+count);*out=generic.Make();
  replay=physical_scope_native::original;stub=hook;
  const auto* r=(const uint8_t*)replay;int32_t d=0;memcpy(&d,r+1,4);
- assert(r[0]==0xe8 && (uintptr_t)r+5+d==moduleBase+0x50c450);
+ assert(r[0]==0xe8 && (uintptr_t)r+5+d==moduleBase+setter);
  memcpy(&d,r+6,4);assert(r[5]==0xe9 && (uintptr_t)r+10+d==address+5);
  Code a;SnapshotCode(a,after);a.s({0xff,0x25});a.d((uintptr_t)&replay);physical_scope_native::original=a.Make();
  Code b;SnapshotCode(b,before);b.s({0xff,0x25});b.d((uintptr_t)&stub);auto* wrapped=b.Make();
@@ -55,7 +55,7 @@ static RunFn Harness(bool zoom){
  // Stack consumed by the original ShowHiResScope epilogue and RET 4.
  for(unsigned i=0;i<4;++i){c.b(0x68);c.d(0x12340000+i);}
  c.b(0xbd);c.d(weapon.at());c.b(0xbf);c.d(graphics.at());c.b(0xbb);c.d(zoom?1:0);c.b(0xbe);c.d(0);
- c.b(0xb8);c.d(moduleBase+0x6c62e3);c.s({0xff,0xe0});return (RunFn)c.Make();
+ c.b(0xb8);c.d(moduleBase+visibilityEntry+0x73);c.s({0xff,0xe0});return (RunFn)c.Make();
 }
 static void Check(RunFn run,bool zoom,bool physical){
  for(auto& p:parts)p.b[0x30]=0x7f;before={};after={};checks=0;run();
@@ -68,12 +68,22 @@ static void Check(RunFn run,bool zoom,bool physical){
 }
 int wmain(int argc,wchar_t** argv){
  assert(argc>=2);auto module=LoadLibraryExW(argv[1],nullptr,DONT_RESOLVE_DLL_REFERENCES);assert(module);moduleBase=(uintptr_t)module;
+ auto* dos=(const IMAGE_DOS_HEADER*)module;
+ auto* nt=(const IMAGE_NT_HEADERS32*)(moduleBase+dos->e_lfanew);
+ if(nt->FileHeader.TimeDateStamp==0x49fb4bf6){visibilityEntry=0x6c6270;setter=0x50c450;}
+ else if(nt->FileHeader.TimeDateStamp==0x4aae9636){visibilityEntry=0x6d3b80;setter=0x51a440;}
  if(argc>2 && !wcscmp(argv[2],L"unsupported")){
+  // Exercise an unknown layout using this process's private mapped image.
+  DWORD old;
+  auto* timestamp=const_cast<DWORD*>(&nt->FileHeader.TimeDateStamp);
+  assert(VirtualProtect(timestamp,sizeof(*timestamp),PAGE_READWRITE,&old));
+  *timestamp=0;
+  assert(VirtualProtect(timestamp,sizeof(*timestamp),old,&old));
   assert(!physical_scope_native::Install(module,Patch,Eligible)&&!patches&&!physical_scope_native::Ready());
   puts("PASS: unsupported edition leaves native visibility untouched");return 0;
  }
  if(argc>2 && !wcscmp(argv[2],L"bad")){
-  DWORD old;auto* p=(uint8_t*)(moduleBase+0x6c632f);assert(VirtualProtect(p,1,PAGE_READWRITE,&old));*p^=1;
+  DWORD old;auto* p=(uint8_t*)(moduleBase+visibilityEntry+0xbf);assert(VirtualProtect(p,1,PAGE_READWRITE,&old));*p^=1;
   assert(!physical_scope_native::Install(module,Patch,Eligible)&&!patches);
   puts("PASS: modified native zoom-state seam rejected before patching");return 0;
  }

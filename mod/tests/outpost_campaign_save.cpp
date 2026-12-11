@@ -29,6 +29,7 @@ void Load(const std::string& path,bool accepted=true) {
 namespace outpost_content {
 void SetEnabled(bool on) { contentVerified=on; }
 bool Verified() { return contentVerified; }
+Verification Status() { return contentVerified ? Verification::Verified : Verification::Unavailable; }
 }
 namespace outposts_native {
 bool Install(HMODULE,const Callbacks& callbacks,PatchFn) { actors=callbacks; return true; }
@@ -48,8 +49,10 @@ int main(int argc,char** argv) {
     assert(fs::is_directory(root) && fs::is_empty(root));
     const fs::path metadata=root/"fc2vr_outposts";
     const std::string a=(root/"A.sav").string(), b=(root/"B.sav").string();
+    const std::string autosave=(root/"early-auto.sav").string();
     const std::string original="Synthetic native save bytes";
     for(const auto& path : {a,b}) std::ofstream(path,std::ios::binary)<<original;
+    std::ofstream(autosave,std::ios::binary)<<"Native autosave bytes";
     assert(outposts::Install(nullptr,argv[1],nullptr));
     outposts::SetTimerHookReady(true);
     const auto post=catalog::kOutposts[0];
@@ -65,7 +68,31 @@ int main(int argc,char** argv) {
     assert(fs::is_directory(metadata) && !fs::is_empty(metadata));
     Load(b);
     assert(!actors.suppress(post.world,guard));
-    Load(a);
+    // A selected save owns its ledger only after native acceptance and the
+    // observed campaign loading screen. Before then streaming is passthrough.
+    const auto loadToken=saves.loading(a.c_str());
+    assert(!actors.suppress(post.world,guard));
+    actors.spawning(post.world,guard);
+    saves.loadResult(loadToken,true);
+    assert(!actors.suppress(post.world,guard));
+    actors.spawning(post.world,guard);
+    outposts::ObserveCampaignLoading();
+    assert(actors.suppress(post.world,guard));
+    assert(!actors.suppress(0,guard));
+    // The engine can stream and autosave before a pawn, poses or timer samples.
+    saves.capture(2);
+    saves.completed(2,autosave.c_str(),true);
+    outposts::PublishPlayContext(false,GetTickCount64(),0,0);
+    outposts::Tick(GetTickCount64(),true);
+    assert(actors.suppress(post.world,guard));
+    actors.spawning(post.world,guard);
+    assert(actors.suppress(post.world,guard));
+    outposts::SetSceneExcluded(true);
+    assert(!actors.suppress(post.world,guard));
+    actors.spawning(post.world,guard);
+    outposts::SetSceneExcluded(false);
+    assert(actors.suppress(post.world,guard));
+    Load(autosave);
     assert(actors.suppress(post.world,guard));
     Load(a,false);
     assert(!actors.suppress(post.world,guard));

@@ -80,7 +80,10 @@ public:
     bool Spawning(uint8_t world,uint64_t id) {
         const auto* guard=Find(world,id);if(!guard)return false;
         auto& state=states[guard->post];
-        if(state.remainingMs){state={};return true;}
+        // A streamed candidate is not a confirmed new life. It may be seen
+        // while changing scenes or racing the final death at another callback.
+        // A confirmed timer expires only after the four hours of active play.
+        if(state.remainingMs)return false;
         const auto previous=state.dead;state.dead&=~guard->bit;return previous!=state.dead;
     }
     // Called only for the native final Die event, never for downed-health or

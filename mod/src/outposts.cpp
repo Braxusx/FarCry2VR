@@ -31,6 +31,7 @@ model::PlayClock clock;
 outpost_storage::Digest catalogHash{};
 std::atomic<bool> initialized{false}, timerReady{false}, requested{false}, excluded{false};
 bool attempted = false, contentRequested = false;
+uint64_t optionGeneration = 0;
 
 struct Campaign {
     uint64_t token = 0;
@@ -54,6 +55,7 @@ struct Pending {
 std::array<Pending, 16> pending{};
 std::array<bool, model::MaxPosts> reportedSuppression{};
 uint64_t captureOrder = 0;
+std::array<unsigned char,catalog::kGuardCount> reportedGuards{};
 
 void ResetSamples() {
     clock.Reset();
@@ -66,6 +68,7 @@ void ResetLedger() {
     policy.Reset();
     pending = {};
     reportedSuppression = {};
+    reportedGuards = {};
     campaign.sawGameplay = false;
     ResetSamples();
 }
@@ -90,11 +93,46 @@ bool Live(int world, uint64_t now) {
         && !paused && context.active && context.pawn && context.space
         && Fresh(now, context.stamp) && Fresh(now, timerStamp);
 }
+// Only roster events are logged, once per guard and disposition per load.
+void TraceGuard(int world, uint64_t id, bool death, bool accepted) {
+    if (!g_diagLog) return;
+    const auto post = policy.PostIndex(static_cast<uint8_t>(world),id);
+    if (post >= catalog::kOutpostCount) return;
+    const auto& roster = catalog::kOutposts[post];
+    const unsigned char flag = static_cast<unsigned char>(1u << (2 * unsigned(death) + unsigned(accepted)));
+    for (size_t i = roster.begin; i < roster.begin + roster.count; ++i) {
+        if (catalog::kGuards[i].entityId != id || (reportedGuards[i] & flag)) continue;
+        reportedGuards[i] |= flag;
+        DLOG("outposts: roster %s post=%s world=%d sector=%u guard=%llu active=%d",
+             death ? "death" : "spawn",roster.name,world,unsigned(catalog::kGuards[i].sector),
+             static_cast<unsigned long long>(id),int(accepted));
+        return;
+    }
+}
+bool HasClear(const model::Snapshot& snapshot) {
+    return std::any_of(snapshot.begin(), snapshot.end(),
+                       [](const model::State& state) { return state.remainingMs != 0; });
+}
+void TraceSnapshot(const char* action,const model::Snapshot& snapshot) {
+    if (!g_diagLog) return;
+    unsigned cleared = 0;
+    for (size_t i=0; i<catalog::kOutpostCount; ++i) {
+        if (!snapshot[i].remainingMs) continue;
+        ++cleared;
+        DLOG("outposts: %s post=%s remaining_ms=%llu",action,catalog::kOutposts[i].name,
+             static_cast<unsigned long long>(snapshot[i].remainingMs));
+    }
+    DLOG("outposts: %s completed_posts=%u",action,cleared);
+}
 bool Suppress(int world, uint64_t id) {
     const char* first = nullptr;
     {
         Lock lock(stateLock);
-        if (!Live(world, GetTickCount64()) || !policy.Suppress(static_cast<uint8_t>(world), id)) return false;
+        // Sector streaming also runs during loading and between pose samples.
+        // The accepted campaign, native world/sector and completed clear own
+        // this decision. Only counting deaths and elapsed time needs a live frame.
+        if (!CampaignActive() || (world != 1 && world != 2)
+            || !policy.Suppress(static_cast<uint8_t>(world), id)) return false;
         const auto index = policy.PostIndex(static_cast<uint8_t>(world), id);
         if (!reportedSuppression[index]) {
             reportedSuppression[index] = true;
@@ -106,16 +144,18 @@ bool Suppress(int world, uint64_t id) {
 }
 void Spawning(int world, uint64_t id) {
     Lock lock(stateLock);
-    // A candidate that the native limiter admits can be alive. Cancel any
-    // contradictory clear even if its spawn happened during a pause or stall.
-    if (CampaignActive() && (world == 1 || world == 2))
-        policy.Spawning(static_cast<uint8_t>(world), id);
+    // An admitted native candidate invalidates partial kills for its previous life.
+    const bool active = CampaignActive() && (world == 1 || world == 2);
+    TraceGuard(world,id,false,active);
+    if (active) policy.Spawning(static_cast<uint8_t>(world), id);
 }
 void Died(int world, uint64_t id) {
     const char* cleared = nullptr;
     {
         Lock lock(stateLock);
-        if (Live(world, GetTickCount64()) && policy.Died(static_cast<uint8_t>(world), id)) {
+        const bool live = Live(world, GetTickCount64());
+        TraceGuard(world,id,true,live);
+        if (live && policy.Died(static_cast<uint8_t>(world), id)) {
             const auto index = policy.PostIndex(static_cast<uint8_t>(world), id);
             reportedSuppression[index] = false;
             cleared = catalog::kOutposts[index].name;
@@ -128,12 +168,16 @@ void Capture(uintptr_t file) {
     if (!file) return;
     Lock lock(stateLock);
     for (auto& row : pending) if (row.file == file) row = {};
-    if (!CampaignActive() || !campaign.sawGameplay) return;
+    if (!CampaignActive()) return;
+    const auto snapshot = policy.CompletedClears();
+    // The game can autosave during streaming before its first playable frame.
+    // Carry a restored clear into the new slot without recording empty startup saves.
+    if (!campaign.sawGameplay && !HasClear(snapshot)) return;
     auto row = std::find_if(pending.begin(), pending.end(), [](const Pending& p) { return !p.file; });
     if (row == pending.end())
         row = std::min_element(pending.begin(), pending.end(),
             [](const Pending& a, const Pending& b) { return a.order < b.order; });
-    *row = {file, ++captureOrder, policy.CompletedClears()};
+    *row = {file, ++captureOrder, snapshot};
 }
 void Completed(uintptr_t file, const char* path, bool success) {
     // Save I/O is serialized with option/branch changes. Render and gameplay
@@ -147,16 +191,28 @@ void Completed(uintptr_t file, const char* path, bool success) {
         if (row == pending.end()) return;
         snapshot = row->snapshot;
         *row = {};
-        if (!success || !path || !CampaignActive() || !campaign.sawGameplay) return;
+        if (!success || !path || !CampaignActive()) return;
     }
     try {
         outpost_storage::Digest hash{};
         if (!outpost_storage::HashSave(path, hash) || !outposts_saves_native::WriteIsUncontested()
             || !outpost_storage::Store(hash, catalogHash, catalog::kOutpostCount, snapshot))
             LOG("outposts: could not persist cooldown metadata");
+        else TraceSnapshot("saved",snapshot);
     } catch (...) { LOG("outposts: cooldown metadata save failed"); }
 }
-uint64_t Loading(const char* path) {
+// Both callers run outside loader initialization and hold stateLock.
+void StartContentCheck() {
+    if (!contentRequested) {
+        contentRequested = true;
+        outpost_content::SetEnabled(true);
+    }
+}
+struct RestoreCheck {
+    bool required = false;
+    uint64_t generation = 0;
+};
+uint64_t ReadSelectedSave(const char* path, RestoreCheck& check) {
     Lock io(storageLock);
     uint64_t token;
     {
@@ -177,12 +233,47 @@ uint64_t Loading(const char* path) {
         if (result == outpost_storage::ReadResult::Missing || result == outpost_storage::ReadResult::Loaded) {
             Lock lock(stateLock);
             campaign.identified = policy.Restore(snapshot);
-            if (campaign.identified) policy.ForgetPartial();
+            if (campaign.identified) {
+                policy.ForgetPartial();
+                if (HasClear(snapshot) && !outpost_content::Verified()) {
+                    StartContentCheck();
+                    check = {true, optionGeneration};
+                }
+                TraceSnapshot(result == outpost_storage::ReadResult::Loaded ? "restored" : "no prior metadata",snapshot);
+            }
         } else {
             LOG("outposts: unreadable cooldown metadata; using native respawns");
         }
     } catch (...) { LOG("outposts: cooldown metadata load failed"); }
     return token;
+}
+uint64_t Loading(const char* path) {
+    RestoreCheck check;
+    const uint64_t token = ReadSelectedSave(path, check);
+    if (!check.required) return token;
+
+    // A native stream that starts before verification can already have created
+    // living actors. Only an actual saved clear needs the archive verdict
+    // before forwarding this load. Normal frames and empty saves never wait.
+    const auto start = GetTickCount64();
+    constexpr uint64_t timeoutMs = 60000;
+    for (;;) {
+        const auto status = outpost_content::Status();
+        {
+            Lock lock(stateLock);
+            if (campaign.token != token || optionGeneration != check.generation || !Enabled()) return token;
+            if (status == outpost_content::Verification::Verified) return token;
+            if (status != outpost_content::Verification::Pending || GetTickCount64() - start >= timeoutMs) {
+                // Leave this load stock. A later retry can still read the
+                // original sidecar once the archive check has succeeded.
+                campaign.identified = false;
+                ResetLedger();
+                LOG("outposts: saved cooldown could not verify campaign content before load; native respawns retained");
+                return token;
+            }
+        }
+        Sleep(25);
+    }
 }
 void LoadResult(uint64_t token, bool accepted) {
     Lock lock(stateLock);
@@ -250,6 +341,7 @@ void SetEnabled(bool value) {
     Lock lock(stateLock);
     if (requested.load(std::memory_order_relaxed) == value) return;
     ResetLedger();
+    ++optionGeneration;
     requested.store(value, std::memory_order_release);
     if (!value && contentRequested) {
         contentRequested = false;
@@ -283,12 +375,7 @@ void Tick(uint64_t now, bool nativePaused) {
     if (!Enabled()) return;
     Lock lock(stateLock);
     if (!Enabled()) return;
-    // The startup preference is read during DLL initialization. Start archive
-    // verification from a game tick only after the player opts in.
-    if (!contentRequested) {
-        contentRequested = true;
-        outpost_content::SetEnabled(true);
-    }
+    StartContentCheck();
     if (!outpost_content::Verified()) {
         clock.Reset();
         return;
