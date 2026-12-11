@@ -749,10 +749,10 @@ static void PublishInput(bool synced, const XrPosef& head, bool headValid, XrTim
         | (g_hs[1].poseAuthority ? 8 : 0) | (headValid ? 16 : 0);
     if (state != previousState || stamp.sequence % 900 == 0) {
         previousState = state;
-        DLOG("XR: input-authority-1 seq=%llu gen=%llu focused=%d sync=%d headTracked=%d L(active=%d gripValid=%d gripTracked=%d aimValid=%d aimTracked=%d held=%d authority=%d) R(active=%d gripValid=%d gripTracked=%d aimValid=%d aimTracked=%d held=%d authority=%d)",
+        DLOG("XR: input-authority-1 seq=%llu gen=%llu focused=%d sync=%d headTracked=%d L(active=%d gripValid=%d gripTracked=%d aimValid=%d aimTracked=%d held=%d authority=%d gripReason=%s aimReason=%s) R(active=%d gripValid=%d gripTracked=%d aimValid=%d aimTracked=%d held=%d authority=%d gripReason=%s aimReason=%s)",
             (unsigned long long)stamp.sequence,(unsigned long long)stamp.generation,stamp.focused,synced,headValid,
-            g_hs[0].active,g_hs[0].gripEvidence.Valid(),g_hs[0].gripEvidence.Tracked(),g_hs[0].aimEvidence.Valid(),g_hs[0].aimEvidence.Tracked(),g_hs[0].gripHeld||g_hs[0].aimHeld,g_hs[0].poseAuthority,
-            g_hs[1].active,g_hs[1].gripEvidence.Valid(),g_hs[1].gripEvidence.Tracked(),g_hs[1].aimEvidence.Valid(),g_hs[1].aimEvidence.Tracked(),g_hs[1].gripHeld||g_hs[1].aimHeld,g_hs[1].poseAuthority);
+            g_hs[0].active,g_hs[0].gripEvidence.Valid(),g_hs[0].gripEvidence.Tracked(),g_hs[0].aimEvidence.Valid(),g_hs[0].aimEvidence.Tracked(),g_hs[0].gripHeld||g_hs[0].aimHeld,g_hs[0].poseAuthority,g_poseCache[0][0].Reason(),g_poseCache[0][1].Reason(),
+            g_hs[1].active,g_hs[1].gripEvidence.Valid(),g_hs[1].gripEvidence.Tracked(),g_hs[1].aimEvidence.Valid(),g_hs[1].aimEvidence.Tracked(),g_hs[1].gripHeld||g_hs[1].aimHeld,g_hs[1].poseAuthority,g_poseCache[1][0].Reason(),g_poseCache[1][1].Reason());
     }
 }
 static void InvalidateInput(const char* reason, bool clearPoses = false,bool publicationGap = false) {
@@ -760,6 +760,7 @@ static void InvalidateInput(const char* reason, bool clearPoses = false,bool pub
     // may survive, and only across a gap within the same focused input session.
     g_weaponHoldInputGap.store(publicationGap&&g_heldWeaponForGap.load());
     g_supportSqueeze.Update(0);
+    const auto nowMs = GetTickCount64();
     for (int h = 0; h < 2; ++h) {
         g_buttonGate[h].Clear(); g_poseGate[h].Clear();
         g_hs[h] = HandState{};
@@ -771,7 +772,7 @@ static void InvalidateInput(const char* reason, bool clearPoses = false,bool pub
         g_hs[h].palmOffsetValid=g_palmCalibration[h].Valid();g_hs[h].palmOffset=g_palmCalibration[h].Offset();
         for (int k = 0; k < 2; ++k) {
             if (clearPoses) g_poseCache[h][k].Clear();
-            const auto kept = g_poseCache[h][k].Resolve(XrPosef{}, {}, g_holdLost);
+            const auto kept = g_poseCache[h][k].Resolve(XrPosef{}, {}, g_holdLost, nowMs);
             if (k) { g_hs[h].aim = kept.pose; g_hs[h].aimValid = kept.visualValid; g_hs[h].aimHeld = kept.held; }
             else { g_hs[h].grip = kept.pose; g_hs[h].gripValid = kept.visualValid; g_hs[h].gripHeld = kept.held; }
         }
@@ -892,6 +893,7 @@ static void SyncInput(XrTime t,FrameViews& views) {
     // Publish once with both location results. Valid inferred eyes can share
     // a LOCAL frame with a directly tracked head and controllers.
     const bool headOk = views.valid && views.positionValid && views.localHeadTracked;
+    const auto poseNowMs = GetTickCount64();
     for (int h = 0; h < 2; ++h) {
         HandState s;
         s.questTouch = g_controllerDetection.QuestTouch(h,g_forceQuestTouch);
@@ -904,7 +906,7 @@ static void SyncInput(XrTime t,FrameViews& views) {
             XrSpaceLocation l{XR_TYPE_SPACE_LOCATION};
             const bool located = active && p_xrLocateSpace(k ? g_aimSpace[h] : g_gripSpace[h],g_local,t,&l) == XR_SUCCESS;
             const auto evidence = Evidence(active,located,l);
-            const auto visual = g_poseCache[h][k].Resolve(l.pose,evidence,g_holdLost);
+            const auto visual = g_poseCache[h][k].Resolve(l.pose, evidence, g_holdLost, poseNowMs);
             if (k) { s.aim = visual.pose; s.aimEvidence = evidence; s.aimValid = visual.visualValid; s.aimHeld = visual.held; }
             else { s.grip = visual.pose; s.gripEvidence = evidence; s.gripValid = visual.visualValid; s.gripHeld = visual.held; }
             s.active |= active;

@@ -20,7 +20,7 @@ Adds a vehicle radio for your own music, with Liberation Radio between songs. Al
 
 ## Steady hands when idle
 
-With **Hands and interaction > Hold hand on tracking loss** (on by default), a controller that briefly loses tracking now stays where it was, instead of letting the hand and arm drift away. While held, it can't trigger anything; live tracking takes over again as soon as it returns.
+With **Hands and interaction > Hold hand on tracking loss** (on by default), a controller that sits idle and loses tracking now stays where it was, instead of letting the hand and arm drift away. A hand that briefly leaves the headset's view while moving, for example reaching behind your head, still follows its motion. While held, a hand can't trigger anything; live tracking takes over again as soon as it returns.
 
 ## Options buttons
 

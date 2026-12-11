@@ -36,7 +36,7 @@ To play without weapon jams, open **Cheats** in the desktop launcher, enable **N
   - **VR HUD** shows ammo beside your weapon and the grenade or Molotov count at the wrist that holds it. Native warnings, tutorials, objectives and subtitles still appear in view.
   - **Monocular:** open the map, hold your right hand in front of you, and squeeze the right grip clear of the holsters. Bring the monocular to your eye, then use the right trigger to tag points of interest. In Hold mode, release the grip to go back to the map. In Sticky mode, squeeze again.
   - **Mounted guns,** aimed with either stick.
-  - **Steady hands when idle:** with **Hands and interaction > Hold hand on tracking loss** (on by default), a controller that briefly loses tracking stays where it was instead of drifting, and it can't trigger anything until tracking returns.
+  - **Steady hands when idle:** with **Hands and interaction > Hold hand on tracking loss** (on by default), a controller that sits idle and loses tracking stays where it was instead of drifting, and it can't trigger anything until tracking returns.
   - **Optional flashlight:** raise the left hand to your left temple and pull the trigger.
 - **Menus and game messages** appear on floating panels. On the stock options pages, squeeze either grip to jump to the **Back / Default / Apply** buttons, move between them with the left stick and press **A**; **B** or stick up returns to the list. The aiming dot follows the gun. Wrist and map counters are the default. Incoming hits briefly light the edge of the headset toward the attacker. You can select the original floating status HUD in settings.
 - **DLSS / DLAA** (NVIDIA RTX) through a small 64-bit helper process, with per-eye history.

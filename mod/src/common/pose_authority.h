@@ -60,21 +60,72 @@ template<class Pose> bool FiniteOrientation(const Pose& p) {
 }
 // A held visual pose never changes the original location evidence.
 template<class Pose> struct PoseResult { Pose pose{}; bool visualValid = false, held = false; };
+constexpr float StillPositionMeters = 0.02f;
+constexpr float StillOrientationDegrees = 6.0f;
+constexpr std::uint64_t IdleBeforeLossMs = 1000;
+constexpr std::uint64_t HoldAfterLossMs = 1500;
+
 template<class Pose> class PoseCache {
-    Pose saved{};
-    bool have = false;
+    Pose saved{}, anchor{};
+    std::uint64_t stillSince = 0, lostSince = 0;
+    bool have = false, lost = false, idleAtLoss = false;
+    const char* reason = "inactive";
+
+    bool WithinAnchor(const Pose& raw) const {
+        const auto& p = raw.position;
+        const auto& a = anchor.position;
+        const float dx = p.x - a.x, dy = p.y - a.y, dz = p.z - a.z;
+        if (dx*dx + dy*dy + dz*dz > StillPositionMeters * StillPositionMeters) return false;
+
+        const auto& q = raw.orientation;
+        const auto& r = anchor.orientation;
+        const float dot = q.x*r.x + q.y*r.y + q.z*r.z + q.w*r.w;
+        const float qNormSq = q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w;
+        const float rNormSq = r.x*r.x + r.y*r.y + r.z*r.z + r.w*r.w;
+        // Squaring the normalized dot compares the shortest rotation and treats q and -q alike.
+        const float limit = std::cos(StillOrientationDegrees * (3.14159265358979323846f / 360.0f));
+        return dot*dot >= qNormSq * rNormSq * limit*limit;
+    }
+
 public:
-    PoseResult<Pose> Resolve(const Pose& raw, const PoseEvidence& evidence, bool hold) {
+    PoseResult<Pose> Resolve(const Pose& raw, const PoseEvidence& evidence, bool hold, std::uint64_t nowMs) {
         if (evidence.Tracked()) {
+            if (!have || lost || !WithinAnchor(raw)) {
+                anchor = raw;
+                stillSince = nowMs;
+            }
             saved = raw;
             have = true;
-        } else if (hold && have) {
-            // Runtimes can report an estimated pose as valid after optical tracking drops.
-            return {saved,true,true};
+            lost = idleAtLoss = false;
+            lostSince = 0;
+            reason = "tracked";
+            return {raw, true, false};
         }
-        return evidence.Valid() ? PoseResult<Pose>{raw,true,false} : PoseResult<Pose>{};
+
+        if (have && !lost) {
+            lost = true;
+            lostSince = nowMs;
+            idleAtLoss = nowMs - stillSince >= IdleBeforeLossMs;
+        }
+
+        if (!evidence.Valid()) {
+            reason = "inactive";
+            return hold && have ? PoseResult<Pose>{saved, true, true} : PoseResult<Pose>{};
+        }
+        if (hold && have && idleAtLoss) {
+            reason = "idle";
+            return {saved, true, true};
+        }
+        if (hold && have && nowMs - lostSince >= HoldAfterLossMs) {
+            reason = "lost >1.5 s";
+            return {saved, true, true};
+        }
+        reason = "estimate";
+        return {raw, true, false};
     }
-    void Clear() { have = false; saved = {}; }
+
+    const char* Reason() const { return reason; }
+    void Clear() { *this = {}; }
 };
 class RearmGate {
     bool armed = false;
