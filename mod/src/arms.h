@@ -2,6 +2,7 @@
 #pragma once
 #include "common/handedness.h"
 #include "common/stowed_graphics.h"
+#include "common/weapon_alignment.h"
 #include "common/freecam_readiness.h"
 #include <windows.h>
 #include <cstdint>
@@ -439,6 +440,11 @@ void SetVehicleRepairVisualReady(bool ready);
 bool ReadVehicleRepairVisual(RepairVisual& visual);
 void* LocalPawnIdentity(); // borrowed identity for a guarded current-vehicle lookup on the input thread
 bool DriverSidearmAnimating(uintptr_t vehicle);
+bool ReadNotebookAlignment(fc2vr::alignment::Weapon& weapon);
+bool SaveNotebookAlignment(const fc2vr::alignment::Weapon& opened, const fc2vr::alignment::Sliders& values);
+void CancelAlignMode();
+void SetAlignMode(int mode);   // v234 test 84: the weapon alignment menu - 0 off, 1 the right stick turns the gun, 2 it moves the dot
+int AlignStatus(uint32_t* key, float adj[4]);   // adj: gun right/up, dot right/up (deg);   // 0 no gun, 1 measuring the eye, 2 the right stick turns the gun, 3 a gun held (box unticked)
 int HeldMelee();        // v234 test 70: 1 the held weapon is the machete, 0 another weapon, -1 unknown
 // the weapon's sight line (ref frame: origin, unit direction); false if not updated recently
 bool SightRay(float o[3], float d[3], RayContext* context = nullptr, bool throughScope = false);

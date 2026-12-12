@@ -654,10 +654,17 @@ static M4 g_prevFinalRh; static bool g_havePrevFinal = false;
 // the game's own pose of it (the axis nearest the camera's forward / up, never the axis the model is mirrored across -
 // the crossbow's limbs), its offset in the hand, and where the game's camera sits relative to it (the sight line).
 static bool g_wfActive = false; static M4 g_wfOff; static float g_wfCam[3], g_wfFwd[3], g_wfUp[3], g_wfFwdL[3], g_wfUpL[3];   // ...L: in the gun's frame (test 85)
-static float g_wfDe[3]={1,0,0};
+// v234 test 80: sight calibration (Ctrl+F1) - with the sights lined up on something far away, the eye behind them is on
+// the gun's sight line; its place relative to the gun is saved per gun type ([Sights] in fc2vr.ini) and the dot and shots
+// start from it
+static float g_wfDe[3] = { 1, 0, 0 };
+struct SightCal { uint32_t key; float p[3]; bool have; float adj[4]; };   // adj: the gun turned right / up, the dot turned right / up (deg)
+static SightCal g_sightCal[32]; static int g_nSightCal = 0;
 static char g_ini[MAX_PATH];
-static float g_wfAdj[4]{};
-// Shipped sight offsets used by existing weapon poses and shot alignment.
+static float g_wfAdj[4] = { 0, 0, 0, 0 }; static volatile bool g_calAdjOn = false; static float g_calAdjLive[4] = { 0, 0, 0, 0 };   // v234 test 82: the gun turned right / up (deg)
+// The native notebook, pose worker and live alignment panel share the same per-gun cache.
+struct SightGuard { SightGuard(){Lock();} ~SightGuard(){Unlock();} };
+static fc2vr::alignment::Weapon g_notebookWeapon;
 struct SightProfile {uint32_t key;float origin[3],adjust[4];};
 static constexpr SightProfile sightProfiles[]={
     {0x3F2A9792u,{-0.5036f,0.1266f,0.0754f},{0.39f,1.61f,0.00f,0.00f}},
@@ -669,6 +676,77 @@ static constexpr SightProfile sightProfiles[]={
 static const SightProfile* FindSightProfile(uint32_t key) {
     for(const auto& profile:sightProfiles)if(profile.key==key)return &profile;
     return nullptr;
+}
+static bool SightCalGet(uint32_t key, float out[3], float adj[4] = nullptr) {
+    if (!key || !g_csInit) return false;
+    SightGuard guard;
+    for (int i = 0; i < g_nSightCal; ++i) if (g_sightCal[i].key == key) { if (g_sightCal[i].have) { memcpy(out, g_sightCal[i].p, 12); if (adj) memcpy(adj, g_sightCal[i].adj, 16); } return g_sightCal[i].have; }
+    SightCal c{ key, {}, false, { 0, 0, 0, 0 } };
+    char k[16], value[128]{};
+    snprintf(k,sizeof k,"S%08X",key);
+    if (g_ini[0]) GetPrivateProfileStringA("Sights",k,"",value,sizeof value,g_ini);
+    const int fields=sscanf(value,"%f %f %f %f %f %f %f",&c.p[0],&c.p[1],&c.p[2],&c.adj[0],&c.adj[1],&c.adj[2],&c.adj[3]);
+    c.have=fields==3 || fields==7;
+    for (float v:c.p) c.have=c.have && std::isfinite(v) && fabsf(v)<1;
+    for (float v:c.adj) c.have=c.have && std::isfinite(v) && fabsf(v)<=10;
+    if (!c.have) {
+        if (const auto* profile=FindSightProfile(key)) {
+            memcpy(c.p,profile->origin,sizeof c.p);
+            memcpy(c.adj,profile->adjust,sizeof c.adj);
+            c.have=true;
+        }
+    }
+    if (g_nSightCal < 32) g_sightCal[g_nSightCal++]=c;
+    if (c.have) { memcpy(out, c.p, 12); if (adj) memcpy(adj, c.adj, 16); LOG("arms: gun %08x sight line from its calibration %.3f %.3f %.3f, gun turned %.2f right %.2f up, dot %.2f right %.2f up", key, c.p[0], c.p[1], c.p[2], c.adj[0], c.adj[1], c.adj[2], c.adj[3]); }
+    return c.have;
+}
+static bool SightCalPut(uint32_t key, const float p[3], const float adj[4]) {
+    if(!key || !g_ini[0] || !g_csInit) return false;
+    for(int i=0;i<3;++i) if(!std::isfinite(p[i]) || fabsf(p[i])>=1) return false;
+    for(int i=0;i<4;++i) if(!std::isfinite(adj[i]) || fabsf(adj[i])>10) return false;
+    SightGuard guard;
+    char k[16], value[96];
+    snprintf(k,sizeof k,"S%08X",key);
+    snprintf(value,sizeof value,"%.4f %.4f %.4f %.2f %.2f %.2f %.2f",p[0],p[1],p[2],adj[0],adj[1],adj[2],adj[3]);
+    if(!WritePrivateProfileStringA("Sights",k,value,g_ini)) return false;
+    int s = -1; for (int i = 0; i < g_nSightCal; ++i) if (g_sightCal[i].key == key) s = i;
+    if (s < 0) s = g_nSightCal < 32 ? g_nSightCal++ : 31;
+    g_sightCal[s] = { key, { p[0], p[1], p[2] }, true, { adj[0], adj[1], adj[2], adj[3] } };
+    if(g_notebookWeapon.key==key) {
+        memcpy(g_notebookWeapon.origin.data(),p,sizeof(float)*3);
+        memcpy(g_notebookWeapon.degrees.data(),adj,sizeof(float)*4);
+    }
+    return true;
+}
+bool ReadNotebookAlignment(fc2vr::alignment::Weapon& weapon) {
+    if(!g_csInit || !g_c.weaponFollow || controls::LoadingControls()) return false;
+    SightGuard guard;
+    weapon=g_notebookWeapon;
+    return weapon.owner && weapon.key;
+}
+bool SaveNotebookAlignment(const fc2vr::alignment::Weapon& opened,const fc2vr::alignment::Sliders& values) {
+    if(!g_csInit || controls::LoadingControls()) return false;
+    SightGuard guard;
+    auto current=g_notebookWeapon;
+    if(!fc2vr::alignment::Apply(opened,values,current)) return false;
+    if(current.degrees==g_notebookWeapon.degrees) return true;
+    const bool saved=SightCalPut(current.key,current.origin.data(),current.degrees.data());
+    if(saved) LOG("notebook: saved weapon alignment %08x",current.key);
+    return saved;
+}
+static std::atomic<bool> g_alignDiscard{false};
+static std::atomic<int> g_alignWant{0}, g_alignState{0}; static std::atomic<uint32_t> g_alignKey{0}; static float g_alignAdj[4];   // g_alignWant: 0 off, 1 the gun, 2 the dot
+void CancelAlignMode() { g_alignDiscard=true; g_alignWant=0; }
+void SetAlignMode(int mode) { if(mode) g_alignDiscard=false; if (!g_alignWant && mode) g_alignState = 0; g_alignWant = mode; static const char* nm[3] = { "off", "turn the gun", "move the dot" }; LOG("arms: weapon alignment: %s", nm[mode < 0 || mode > 2 ? 0 : mode]); }
+int AlignStatus(uint32_t* key, float adj[4]) {
+    if (!g_csInit) return 0;
+    SightGuard guard;
+    const int st = g_alignWant ? g_alignState.load() : 0;
+    if (key) *key = st ? g_alignKey.load() : uint32_t(g_typeKey);
+    if (adj) { if (st == 2) memcpy(adj, g_alignAdj, 16); else { adj[0] = adj[1] = adj[2] = adj[3] = 0; float c[3]; SightCalGet(g_typeKey, c, adj); } }
+    if (st) return st;
+    const auto drawn=EquippedWeapon();
+    return (drawn.kind==fc2vr::weapons::Kind::Other && WeaponVisibleForHud() && g_typeKey) ? 3 : 0;
 }
 static bool g_wfAds = false; static float g_wfAdsDir[3], g_wfAdsUp[3];   // v234 test 78: the sight line measured in the game's aim pose
 static int WeaponMirrorAxis(void* sk) {   // the weapon-model axis its bones are mirrored across (-1 = none)
@@ -752,6 +830,9 @@ static void ReadEquippedWeapon(uint8_t* pd) {
     const bool changed=g_equippedWeapon.owner!=identity.owner || g_equippedWeapon.kind!=identity.kind;
     const bool modeChanged=iedMode!=g_iedMode;
     g_iedMode=iedMode; g_iedStrategy=iedStrategy;
+    if(!controls::MenuControls() && (g_notebookWeapon.owner!=uintptr_t(weapon) || !WeaponVisibleForHud()
+        || !controls::HandPresentationControls() || controls::MapOpen() || controls::PhoneOut()
+        || identity.kind!=fc2vr::weapons::Kind::Other)) g_notebookWeapon={};
     if(g_curWeapon!=weapon) {
         g_typeKey=0; // never expose the preceding weapon's hold key with a new owner
         g_weaponRecoil={};
@@ -2797,9 +2878,8 @@ static void Apply(uint8_t* skel) {
                     for (int i = 0; i < 3; ++i) for (int k = 0; k < 3; ++k) R[i][k] = de[i] * fw[k] + uw[i] * uc[k] + sw[i] * cw[k];
                     // v234 test 82: the calibrated turn of the gun on the controller (right / up, deg) - the dot stays on the
                     // controller line; the gun's sights are brought onto it
-                    const auto* profile=FindSightProfile(g_typeKey);
-                    if (profile && (profile->adjust[0] || profile->adjust[1])) {
-                        const auto& ga=profile->adjust;
+                    float ga[4] = { 0, 0, 0, 0 }; { float cal[3]; if (g_calAdjOn && g_alignKey==g_typeKey) memcpy(ga, g_calAdjLive, 16); else SightCalGet(g_typeKey, cal, ga); }
+                    if (ga[0] != 0 || ga[1] != 0) {
                         float rt[3] = { fw[1] * uc[2] - fw[2] * uc[1], fw[2] * uc[0] - fw[0] * uc[2], fw[0] * uc[1] - fw[1] * uc[0] }; Normalize(rt);
                         const float ty = tanf(ga[0] * 0.0174533f), tp = tanf(ga[1] * 0.0174533f);
                         float f2[3]; for (int k = 0; k < 3; ++k) f2[k] = fw[k] + rt[k] * ty + uc[k] * tp; Normalize(f2);
@@ -2842,10 +2922,16 @@ static void Apply(uint8_t* skel) {
                         if (g_wfAds) { memcpy(g_wfCam, wf.adsCam, 12); memcpy(g_wfAdsDir, wf.adsDir, 12); memcpy(g_wfAdsUp, wf.adsUp, 12); }
                         if (HeldMelee() == 0) {
                             memcpy(g_wfDe,gunDirection,12);
-                            g_wfAdj[0]=g_wfAdj[1]=g_wfAdj[2]=g_wfAdj[3]=0;
-                            if(const auto* profile=FindSightProfile(g_typeKey)){
-                                memcpy(g_wfAdj,profile->adjust,sizeof g_wfAdj);
-                                if(!flame)memcpy(g_wfCam,profile->origin,sizeof g_wfCam);
+                            float cal[3];g_wfAdj[0]=g_wfAdj[1]=g_wfAdj[2]=g_wfAdj[3]=0;
+                            if(SightCalGet(g_typeKey,cal,g_wfAdj) && !flame) memcpy(g_wfCam,cal,12);
+                            if(g_typeKey && !controls::MenuControls() && controls::HandPresentationControls()
+                                && WeaponVisibleForHud()) {
+                                SightGuard guard;
+                                if(g_equippedWeapon.owner==uintptr_t(f.weapon) && g_equippedWeapon.kind==fc2vr::weapons::Kind::Other) {
+                                    g_notebookWeapon.owner=uintptr_t(f.weapon);g_notebookWeapon.key=g_typeKey;
+                                    memcpy(g_notebookWeapon.origin.data(),g_wfCam,sizeof g_wfCam);
+                                    memcpy(g_notebookWeapon.degrees.data(),g_wfAdj,sizeof g_wfAdj);
+                                }
                             }
                         }
                     }
@@ -3086,9 +3172,66 @@ static void Apply(uint8_t* skel) {
                   fc2vr::weapons::DesertEagleSight(model,count,&Wf.m[0][0],so,sf,su);
               }
           }
+          {   // v234 test 83: weapon alignment (the F1 menu's tick box). Ticked: 1 s with the sights lined up - the eye behind
+              // them becomes the gun's sight line start (test 80) - then the right stick turns the gun onto the dot (test 82).
+              // Unticked (or another gun drawn): saved per gun type ([Sights] in fc2vr.ini).
+              static bool on = false; static ULONGLONG t0 = 0; static double acc[2][3]; static int n = 0; static uint32_t key = 0;
+              static uintptr_t owner = 0;
+              static bool adjOn = false; static float adjP[3], adj[4]; static ULONGLONG lastA = 0;
+              SightGuard guard;
+              const ULONGLONG tn = GetTickCount64();
+              const bool gun = g_typeKey && WeaponVisibleForHud() && EquippedWeapon().kind==fc2vr::weapons::Kind::Other;
+              const bool sameGun = key == g_typeKey && owner == uintptr_t(f.weapon) && gun;
+              if ((on || adjOn) && (!g_alignWant || !sameGun)) {   // untick or another weapon: save
+                  if (adjOn && !g_alignDiscard.exchange(false) && sameGun && SightCalPut(key,adjP,adj)) { xr::Haptic(1, 0.5f, 0.06f);
+                      LOG("arms: gun %08x alignment saved: sight line %.3f %.3f %.3f, gun turned %.2f deg right %.2f deg up, dot %.2f deg right %.2f deg up", key, adjP[0], adjP[1], adjP[2], adj[0], adj[1], adj[2], adj[3]); }
+                  if (!sameGun) CancelAlignMode();
+                  on = adjOn = false; g_calAdjOn = false; g_alignState = 0;
+              }
+              if (g_alignWant == 2 && !on && !adjOn && gun) {   // the dot: no eye reading, straight to the stick
+                  owner = uintptr_t(f.weapon); key = g_typeKey; g_alignKey = key; memcpy(adjP, g_wfCam, 12); memcpy(adj, g_wfAdj, 16); memcpy(g_calAdjLive, adj, 16); memcpy(g_alignAdj, adj, 16);
+                  g_calAdjOn = true; adjOn = true; lastA = 0; g_alignState = 2; xr::Haptic(1, 0.3f, 0.05f);
+              }
+              if (g_alignWant && !on && !adjOn) {
+                  if (gun && f.headValid) { on = true; t0 = tn; n = 0; owner = uintptr_t(f.weapon); key = g_typeKey; memset(acc, 0, sizeof acc); g_alignKey = key; g_alignState = 1; xr::Haptic(1, 0.3f, 0.05f); }
+                  else g_alignState = 0;
+              }
+              if (adjOn) {   // the right stick turns the gun (up to 3 deg/s; a light push for fine steps)
+                  float dt = lastA ? (float)(tn - lastA) * 0.001f : 0; lastA = tn; if (dt > 0.1f) dt = 0.1f;
+                  xr::HandState hs[2]; XrPosef hp; bool hv = false;
+                  if (xr::InputSnapshot(hs, hp, hv)) for (int a2 = 0; a2 < 2; ++a2) {
+                      float v = a2 ? hs[1].stick.y : hs[1].stick.x; if (fabsf(v) < 0.15f) continue;
+                      float sg = v > 0 ? 1.0f : -1.0f; v = (fabsf(v) - 0.15f) / 0.85f;
+                      const int ix = (g_alignWant == 2 ? 2 : 0) + a2;
+                      adj[ix] += sg * v * v * 3.0f * dt; if (adj[ix] > 10) adj[ix] = 10; if (adj[ix] < -10) adj[ix] = -10;
+                  }
+                  memcpy(g_calAdjLive, adj, 16); memcpy(g_alignAdj, adj, 16);
+              }
+              M4 iwf;
+              if (on && f.headValid && Inv(Wf, iwf)) {
+                  for (int e = 0; e < 2; ++e) { float ew[3], el[3]; toWorld(e ? f.eyeR : f.eyeL, ew, true); XformPt(iwf, ew, el); for (int k = 0; k < 3; ++k) acc[e][k] += el[k]; }
+                  ++n;
+                  if (tn - t0 > 1000 && n > 10) {
+                      on = false; float best = 1e9f; int be = -1; float pe[2][3];
+                      for (int e = 0; e < 2; ++e) {
+                          for (int k = 0; k < 3; ++k) pe[e][k] = (float)(acc[e][k] / n);
+                          // the eye nearer the gun's centre plane (the sights sit on it)
+                          float uw[3] = { -g_wfDe[0] * g_wfDe[2], -g_wfDe[1] * g_wfDe[2], 1.0f - g_wfDe[2] * g_wfDe[2] }; Normalize(uw);
+                          float sw[3] = { g_wfDe[1] * uw[2] - g_wfDe[2] * uw[1], g_wfDe[2] * uw[0] - g_wfDe[0] * uw[2], g_wfDe[0] * uw[1] - g_wfDe[1] * uw[0] };
+                          float dl = fabsf(Dot3(pe[e], sw)); if (dl < best) { best = dl; be = e; }
+                      }
+                      LOG("arms: alignment eye capture for gun %08x - left eye %.3f %.3f %.3f, right eye %.3f %.3f %.3f (gun frame); %s eye %.1f cm beside the gun's centre",
+                          key, pe[0][0], pe[0][1], pe[0][2], pe[1][0], pe[1][1], pe[1][2], be ? "right" : "left", best * 100.0f);
+                      if (be >= 0 && best < 0.15f && Dot3(pe[be], pe[be]) < 0.8f * 0.8f) { memcpy(adjP, pe[be], 12); memcpy(g_wfCam, pe[be], 12); XformPt(Wf, g_wfCam, so); }
+                      else { memcpy(adjP, g_wfCam, 12); LOG("arms: alignment - neither eye was behind the sights, the sight line start is kept"); }
+                      memcpy(adj, g_wfAdj, 16); memcpy(g_calAdjLive, adj, 16); memcpy(g_alignAdj, adj, 16); g_calAdjOn = true; adjOn = true; lastA = 0; g_alignState = 2;
+                      xr::Haptic(1, 0.5f, 0.06f); LOG("arms: gun %08x alignment - right stick turns the gun onto the dot", key);
+                  }
+              }
+          }
           // v234 test 79: the gun is turned so its own sight line runs along the controller, so the dot follows the controller
-          if (HeldMelee() == 0) {   // v234 test 84: the dot's own turn (right / up), from the saved sight profile
-              const float* da = g_wfAdj + 2;
+          if (HeldMelee() == 0) {   // v234 test 84: the dot's own turn (right / up), set in the alignment menu
+              const float* da = g_calAdjOn && g_alignKey==g_typeKey ? g_calAdjLive + 2 : g_wfAdj + 2;
               if (da[0] != 0 || da[1] != 0) {
                   float r[3] = { sf[1] * su[2] - sf[2] * su[1], sf[2] * su[0] - sf[0] * su[2], sf[0] * su[1] - sf[1] * su[0] }; Normalize(r);
                   const float ty = tanf(da[0] * 0.0174533f), tp = tanf(da[1] * 0.0174533f);
@@ -3127,6 +3270,7 @@ static void Apply(uint8_t* skel) {
               gustafBoreValid=fc2vr::launchers::GustafBore(tube,lens,axis);
               if(gustafBoreValid){Put3(so,lens);Put3(sf,axis);}
           }
+      } else if (g_alignWant) { g_alignState = 0;
       } else if (g_relHave && !f.map) {
           M4 ir; if (Inv(g_relR, ir)) {
               M4 V = Mul(Mul(ir, Bw[rh]), Map);   // the capture-time camera, re-posed with the weapon

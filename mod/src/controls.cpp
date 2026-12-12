@@ -157,7 +157,7 @@ static std::atomic<unsigned> g_physicalClaim{0};
 static std::atomic<uint64_t> g_physicalUntil{0};
 static volatile bool g_rightFree = false;
 static uint8_t g_titleConsumed[2]{};
-static fc2vr::notebook_controls::HandRearm g_notebookRearm[2];
+static fc2vr::notebook_controls::HandRearm g_notebookRearm[2],g_alignmentRearm[2];
 static bool g_vehicleWalkHandoff=false;
 static uint64_t g_vehicleWalkHandGeneration=0;
 static fc2vr::dealer::Navigation g_dealer;
@@ -596,6 +596,14 @@ void SetRightHandFree(bool f) { g_rightFree = f; }
 static volatile bool g_handsAway = false; static volatile LONG g_mapLiftReq = 0;
 void SetHandsAway(bool a) { g_handsAway = a; }
 int TakeMapLift() { return (int)InterlockedExchange(&g_mapLiftReq, 0); }
+// The render thread can close alignment on B before the gameplay thread polls
+// that press. Keep its XR sample number so even a queued older neutral sample
+// cannot give the closing button back to reload.
+static constexpr uint64_t AlignmentOpen=UINT64_MAX;
+static std::atomic<uint64_t> g_alignmentCapture{0};
+void CaptureAlignmentInput(bool on) {
+    g_alignmentCapture.store(on ? AlignmentOpen : xr::CurrentInputStamp().sequence);
+}
 static volatile bool g_menuMode = false;
 static SRWLOCK g_weaponTestLock=SRWLOCK_INIT;
 static fc2vr::weapon_test::Menu g_weaponTestMenu;
@@ -1261,7 +1269,7 @@ static bool MapFreecamInput(xr::HandState (&hands)[2],bool headValid,const xr::I
     const bool eligible=g_actionMapId && FreecamControls() && !g_menuMode && !g_menuMap && !g_loadingMap
         && !g_cinematicMap && !g_vehMode && !g_mounted && !PassiveRide()
         && !g_mortarMap && !g_iedMap && !g_mapOpen && !MapControls() && !PhoneOut()
-        && !g_weaponTestMenu.open
+        && !g_alignmentCapture.load() && !g_weaponTestMenu.open
         && !notebook::MenuOwnsInput() && !notebook::MissionPromptOwnsInput() && freecam::desktop::Ready();
     const bool neutral=current && !lowerFaceHeld && FreecamHandNeutral(hands[0]) && FreecamHandNeutral(hands[1]);
     const bool changed=!fc2vr::authority::SameContext(g_freecamSource,stamp)
@@ -1352,6 +1360,18 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
         radio::Update(0,false,true,false,0,0,GetTickCount64());
         return;
     }
+    auto capture=g_alignmentCapture.load();
+    const bool align=capture==AlignmentOpen && !g_menuMap && !g_loadingMap;
+    const bool resume=capture && capture!=AlignmentOpen;
+    if(resume && stamp.sequence>capture) g_alignmentCapture.compare_exchange_strong(capture,0);
+    for(int side=0;side<2;++side) {
+        auto& gate=g_alignmentRearm[side];
+        if(align || resume) {
+            gate.stick.Changed();gate.stickClick.Changed();gate.button1.Changed();
+            gate.button2.Changed();gate.trigger.Changed();
+        }
+        gate.Filter(gameplayHands[side]);
+    }
     h=gameplayHands;
     const auto now=GetTickCount64();
     {   // Vehicle radio, driver seat: right stick (unused there) held straight up / down = next / previous track, two quick downs = on/off.
@@ -1366,7 +1386,7 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
     if(nativePhone>=0) g_phoneOut.store(nativePhone!=0,std::memory_order_relaxed);
     auto& recenterChord=g_history.recenterChord;
     auto& recenterStamp=g_history.recenterStamp;
-    const bool chordContext=!g_menuMode && !g_menuMap && !g_loadingMap && !g_cinematicMap
+    const bool chordContext=!align && !resume && !g_menuMode && !g_menuMap && !g_loadingMap && !g_cinematicMap
         && !g_weaponTestMenu.open && !PassiveRide() && headValid && g_c.recenterHoldMs>0
         && h[0].active && h[1].active && !h[0].systemRecenter && !h[1].systemRecenter
         && xr::InputCurrent(stamp,0) && xr::InputCurrent(stamp,1);

@@ -139,7 +139,7 @@ constexpr size_t kMaxControls = 14; // Plus Apply, Discard and hint: 17 visible 
 constexpr unsigned kChoiceValues[] = {0,1,2,3,4,5,6,7,8};
 
 struct PageState;
-enum class Action { Open, Apply, Discard, HandFit, FitActor, OpenSetup, KeepSetup, Immersive, Classic, NextSetup, FinishSetup, Back };
+enum class Action { Open, Apply, Discard, HandFit, FitActor, Alignment, SaveAlignment, ReloadAlignment, LiveAlignment, OpenSetup, KeepSetup, Immersive, Classic, NextSetup, FinishSetup, Back };
 struct Handler {
     void** table = nullptr;
     PageState* owner = nullptr;
@@ -158,8 +158,13 @@ struct PageState {
     Values staged{};
     notebook::Mask visibleMask = 0;
     Handler children[kPageCount - 1]{};
-    Handler actorButton{}, apply{}, discard{}, handFit{};
-    bool rebuild=false;
+    Handler actorButton{}, apply{}, discard{}, alignment{}, saveAlignment{}, reloadAlignment{}, liveAlignment{};
+    bool showingAlignment=false, rebuild=false;
+    Values returnEdits{};
+    Mask returnMask{};
+    fc2vr::alignment::Weapon alignmentWeapon{};
+    std::array<void*,4> angles{};
+    fc2vr::alignment::Sliders seededAngles{};
     wchar_t titleText[128]{};
     void* pendingPage = nullptr;
     void* resumeFitPage = nullptr;
@@ -506,6 +511,41 @@ int ActionButton(PageState& state, Handler& handler, Action action, const wchar_
     return Native<AddButtonFn>(0x00ca2920)(state.object,label,1,&handler);
 }
 #include "notebook_setup.inl"
+bool BuildAlignment(PageState& state) {
+    SetTitle(state,L"Weapon alignment");
+    state.alignmentWeapon={};
+    state.angles={};
+    if(g_callbacks.readAlignment && g_callbacks.readAlignment(state.alignmentWeapon)) {
+        static constexpr const wchar_t* labels[]={L"Gun left / right",L"Gun down / up",L"Dot left / right",L"Dot down / up"};
+        const auto values=fc2vr::alignment::Display(state.alignmentWeapon);
+        for(size_t i=0;i<values.size();++i) {
+            char slot[16];std::snprintf(slot,sizeof slot,"FCSE_SLIDER_%02u",unsigned(i+1));
+            auto* slider=Native<SliderFn>(0x00ca4da0)(state.object,labels[i],"SETTING_LABEL_LIST",slot,-100,100,1,nullptr);
+            if(!BoundSlider(slider)) return false;
+            state.angles[i]=slider;SetValue(slider,values[i]);
+            if(!GetValue(slider,state.seededAngles[i])) return false;
+            Native<VisibleFn>(0x00aa0a90)(state.cells[1][i],1);
+        }
+        ActionButton(state,state.saveAlignment,Action::SaveAlignment,L"Save for this gun");
+        ActionButton(state,state.reloadAlignment,Action::ReloadAlignment,L"Discard changes");
+    } else SetTitle(state,L"Draw a gun to edit");
+    ActionButton(state,state.liveAlignment,Action::LiveAlignment,L"Adjust while aiming");
+    ActionButton(state,state.alignment,Action::Alignment,L"Back to weapons");
+    return true;
+}
+void SaveAlignment(PageState& state) {
+    fc2vr::alignment::Sliders values{};
+    for(size_t i=0;i<values.size();++i)
+        if(!state.angles[i] || !GetValue(state.angles[i],values[i])) return;
+    const auto edits=fc2vr::alignment::Edits(state.alignmentWeapon,state.seededAngles,values);
+    if(!g_callbacks.saveAlignment || !g_callbacks.saveAlignment(state.alignmentWeapon,edits)) {
+        SetTitle(state,L"Could not save - reopen with the gun drawn");
+        return;
+    }
+    g_callbacks.readAlignment(state.alignmentWeapon);
+    state.seededAngles=values;
+    SetTitle(state,L"Alignment saved for this gun");
+}
 void BuildRows(PageState& state) {
     state.building = true;
     state.rowsValid = false;
@@ -523,6 +563,8 @@ void BuildRows(PageState& state) {
     bool built = true;
     if(state.kind==Page::Root && g_setup.step!=setup::Step::Closed) {
         built=BuildSetup(state);
+    } else if(state.showingAlignment) {
+        built=BuildAlignment(state);
     } else if (state.kind == Page::Root) {
         SetupButton(state,0,Action::OpenSetup,L"Play style setup");
         for (size_t row = 0; row < kMenuPages.size(); ++row) {
@@ -543,19 +585,23 @@ void BuildRows(PageState& state) {
             built = Valid(state.accepted, state.visibleMask);
         }
         if (built) {
-            SeedControls(state,state.accepted);
+            auto shown=state.accepted;
+            Merge(shown,state.returnEdits,state.returnMask & state.visibleMask);state.returnMask={};
+            SeedControls(state,shown);
             for (size_t i = 0; i < state.count; ++i) {
                 const size_t bank = Def(state.controls[i].id).kind == Kind::Slider ? 1 : 0;
                 Native<VisibleFn>(0x00aa0a90)(state.cells[bank][i], 1);
             }
             if(state.kind==Page::Controls && g_callbacks.requestHandFit) {
-                ActionButton(state,state.handFit,Action::HandFit,L"Calibrate controllers");
+                ActionButton(state,state.alignment,Action::HandFit,L"Calibrate controllers");
                 if(g_callbacks.titleFitContext && g_callbacks.titleFitContext()) {
                     if(!fitActorChosen)fitActor=LatestCampaignActor();
                     wchar_t label[64];FitActorLabel(label);
                     state.actorRow=ActionButton(state,state.actorButton,Action::FitActor,label);
                 }
             }
+            if(state.kind==Page::Weapons && g_callbacks.alignInPlay)
+                ActionButton(state,state.alignment,Action::Alignment,L"Weapon alignment");
             state.apply = {g_handlerTable, &state, nullptr, Action::Apply};
             state.discard = {g_handlerTable, &state, nullptr, Action::Discard};
             if (state.count) {
@@ -587,7 +633,7 @@ void BuildRows(PageState& state) {
 // Display/Back/Apply/Refresh have no stack args; Update/Changed have one (RET 4).
 void __thiscall Display(void* page) {
     PageState* state = State(page);
-    if (state && state->ready) {state->rebuild=false;BuildRows(*state);}
+    if (state && state->ready) {state->showingAlignment=false;state->rebuild=false;state->returnMask={};BuildRows(*state);}
     At<uint32_t>(page, 0x200) = 0;
     Native<PageFn>(0x00871ec0)(page);
     if (state && state->ready)
@@ -601,6 +647,7 @@ void __thiscall Back(void* page) {
         BackFromSetup(*state);
         return;
     }
+    if(state->showingAlignment) {state->showingAlignment=false;state->rebuild=true;state->rowsValid=false;return;}
     void* parent = At<void*>(page, 0xec);
     if (!parent) return;
     state->pendingPage = parent;
@@ -652,7 +699,17 @@ void __thiscall OnChanged(void* page, void*) {
             At<uint8_t>(page,0x1b8)=0;
             return;
         }
-        SetTitle(*state,state->kind==Page::Controls?g_fitNotice:nullptr);
+        if(state->showingAlignment) {
+            fc2vr::alignment::Sliders v{};
+            bool valid=true;
+            for(size_t i=0;i<v.size();++i) valid=valid && state->angles[i] && GetValue(state->angles[i],v[i]);
+            if(valid) {
+                v=fc2vr::alignment::Edits(state->alignmentWeapon,state->seededAngles,v);
+                wchar_t title[96];
+                std::swprintf(title,96,L"Gun H %+.1f  V %+.1f    Dot H %+.1f  V %+.1f",v[0]*.1,v[1]*.1,v[2]*.1,v[3]*.1);
+                SetTitle(*state,title);
+            }
+        } else SetTitle(*state,state->kind==Page::Controls?g_fitNotice:nullptr);
     }
     At<uint8_t>(page, 0x1b8) = 0;
 }
@@ -754,7 +811,18 @@ unsigned __thiscall ActivateHandler(Handler* handler, unsigned) {
             }
         }
         SetTitle(state,L"Open calibration from Story or the pause menu");
-    }
+    } else if(handler->action==Action::Alignment) {
+        if(!state.showingAlignment) {
+            state.returnEdits=state.accepted;
+            if(!ReadControls(state,state.returnEdits)) {SetTitle(state,L"Reopen the Weapons page");return 0;}
+            state.returnMask=Changed(state.accepted,state.returnEdits,state.visibleMask);
+        }
+        state.showingAlignment=!state.showingAlignment;state.rebuild=true;state.rowsValid=false;
+        LOG("notebook: weapon alignment page %s",state.showingAlignment?"open":"back");
+    } else if(handler->action==Action::SaveAlignment) SaveAlignment(state);
+    else if(handler->action==Action::ReloadAlignment) {state.rebuild=true;state.rowsValid=false;}
+    else if(handler->action==Action::LiveAlignment && g_callbacks.alignInPlay)
+        SetTitle(state,g_callbacks.alignInPlay()?L"Resume to align - A again cancels":L"Live alignment canceled");
     else if (handler->action == Action::Apply) ApplyControls(state);
     else if (handler->action == Action::Discard) DiscardControls(state);
     else if (handler->target && handler->target->ready) state.pendingPage = handler->target->object;

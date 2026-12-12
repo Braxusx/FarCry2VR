@@ -100,6 +100,7 @@ bool FlashlightOn();
 bool TakeShadowTestToggle();     // render thread: consume a fresh request before drawing either eye
 bool TakeRecenterRequest();      // Once per completed controller recenter chord
 bool MonocularAtFace();           // ... and held at the eye: scope view, the trigger tags       // the right controller's trigger (0..1), last frame
+void CaptureAlignmentInput(bool on);
 void SetMenuMode(bool on);
 void SetMountedCamera(float yaw, float pitch);
 bool TurretGripped();   // v234 test 91: a grip aims the mounted gun - the hands stay on its handles (the game's pose)   // v234 test 88: the game camera's heading on a mounted gun (radians; render thread)

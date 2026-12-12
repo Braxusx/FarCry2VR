@@ -2,11 +2,11 @@
 
 A native stereo OpenXR mod for **Far Cry 2**, developed by **Braxus** and **[thefreemike](https://github.com/thefreemike31)**.
 
-**[Download Far Cry 2 VR 1.2 for Steam and GOG](https://github.com/Braxusx/FarCry2VR/releases/download/v1.2/FarCry2VR-Launcher_1.2.exe)** | [What’s new in 1.2](docs/RELEASE_NOTES_1.2.md)
+**[Download Far Cry 2 VR 1.2.1 for Steam and GOG](https://github.com/Braxusx/FarCry2VR/releases/download/v1.2.1/FarCry2VR-Launcher_1.2.1.exe)** | [What’s new in 1.2.1](docs/RELEASE_NOTES_1.2.1.md)
 
 The game renders each eye itself through its own engine, with the headset's per-eye projection, so the image has correct depth and scale. It is not a 3D re-projection. Output goes through **OpenXR**. Development and testing used a Meta Quest 3 through Virtual Desktop (VDXR), but any OpenXR runtime should work.
 
-**Already installed?** Close Far Cry 2, open your usual launcher and click **Update to 1.2**. The button is available in launcher 1.1.3 and newer. For a first install or an older launcher, use the download above.
+**Already installed?** Close Far Cry 2, open your usual launcher and click **Update to 1.2.1**. The button is available in launcher 1.1.3 and newer. For a first install or an older launcher, use the download above.
 
 **Valve Index controllers** are detected automatically when SteamVR reports the Index profile. The mod uses Valve's handle position for the default fit. A saved manual fit takes priority.
 
@@ -31,6 +31,7 @@ To play without weapon jams, open **Cheats** in the desktop launcher, enable **N
 - **Head-based movement (optional):** the left stick walks you where you look instead of where your body faces.
 - **Motion controls:** tracked VR controllers drive the game's own gamepad input, so every menu, vehicle and button prompt works.
   - **Weapons in your hands:** each weapon has its own grip pose. Supporting it with your other hand uses its in-game aimed spread while standing or crouching. Raise it to your eye to use the sights or scope.
+  - **Weapon alignment** is saved separately for each gun. Draw it and open **Options > VR Settings > Weapons and holsters > Weapon alignment** to adjust the gun or aiming dot. Choose **Adjust while aiming** for a live preview.
   - **Body holsters.** Separate shoulders and hips, adjustable reach and hip depth, and chest-mounted gear for your selected throwable and ammo.
   - **Physical machete swings.** The blade follows the controller grip.
   - **Grenades and Molotovs.** Reach to your left chest, squeeze either free hand, then swing and release. Release at your chest to put the item back. An optional mode offers an arc preview.

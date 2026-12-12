@@ -4,6 +4,7 @@
 #include <cstdint>
 #include "common/dealer_page.h"
 #include "common/play_setup.h"
+#include "common/weapon_alignment.h"
 
 namespace notebook {
 
@@ -15,6 +16,9 @@ struct Callbacks {
     // Hide controls which have no effect in the current rendering mode or
     // whose required native hook did not install. They never silently apply.
     bool (*available)(Id);
+    bool (*readAlignment)(fc2vr::alignment::Weapon&);
+    bool (*saveAlignment)(const fc2vr::alignment::Weapon&,const fc2vr::alignment::Sliders&);
+    bool (*alignInPlay)();
     unsigned (*setupVersion)();
     bool (*saveSetup)(const setup::Choices*,int weaponHand); // null keeps the player's current settings
     const wchar_t* (*requestHandFit)(bool title)=nullptr;

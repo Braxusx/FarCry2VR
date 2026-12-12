@@ -210,6 +210,7 @@ static float IniF(const char* k, float def) {
     GetPrivateProfileStringA("VR", k, d, buf, 64, path);
     return (float)atof(buf);
 }
+static std::atomic<bool> g_liveAlignment{false};
 static SRWLOCK g_notebookLock=SRWLOCK_INIT;
 static std::atomic<int> g_handSmoothingPercent{100};
 static std::atomic<bool> g_cleanHud{false};
@@ -1846,7 +1847,7 @@ static int g_drawPolicy(uintptr_t* sp, int slot) {
                 if (r) r->Release(); srv->Release(); }
         }
         if (skip) return 1;     // draws that only put an opaque black box into the transparent layer
-        if (ret && (g_cfg.reticleDot) && controls::Active()) return 1;   // the game's crosshair is replaced by the aiming dot
+        if (ret && (g_cfg.reticleDot || g_liveAlignment) && controls::Active()) return 1;   // the game's crosshair is replaced by the aiming dot
         ID3D10RenderTargetView* want = ret ? g_uiRetRTV : g_uiLayerRTV;
         if (!g_uiRedirect) {
             if (g_uiSavedEyeRTV) { g_uiSavedEyeRTV->Release(); g_uiSavedEyeRTV = nullptr; }
@@ -3032,7 +3033,7 @@ static uint8_t* g_hudCross=nullptr;
 static bool g_scopeHudPass=false;
 static uint8_t* g_maskedHudRoot=nullptr;
 static bool HideGameplayHud() {
-    return g_cleanHud && g_cfg.enable && xr::SessionRunning()
+    return g_cleanHud && g_cfg.enable && xr::SessionRunning() && !g_liveAlignment
         && !g_handFitActive && !g_handFitDeadline.load() && g_fitWorld.load()==FitWorld::Idle
         && !g_loadingPresentation.Active(controls::LoadingControls())
         && !controls::MenuControls() && !controls::MapControls() && !controls::MapOpen()
@@ -3060,7 +3061,7 @@ static void HudVisibilityBegin(bool inEye) {
     for(int i=0;i<24;++i) {
         if(i>=7?(g_cfg.hideHurt || hideStatus):(i<6 && hidePrompts)) mask(g_hudElements[i]);
     }
-    if(!(clean && g_scopeHudPass) && (g_cfg.reticleDot)) mask(g_hudCross);
+    if(!(clean && g_scopeHudPass) && (g_cfg.reticleDot || g_liveAlignment)) mask(g_hudCross);
     auto* hud=g_hudObj;
     if(!gameaddr::Verified() || !hud || IsBadReadPtr(hud,0x2B4)) return;
     auto widget=[&](unsigned offset){return *reinterpret_cast<uint8_t**>(hud+offset);};
@@ -3271,7 +3272,7 @@ static LodField g_lod[] = {
     { 0x6d8, "RealTreeHLeafMinSize", 1 },
     { 0x6dc, "RealTreeNodeMinSize", 1 },
 };
-bool g_lodOn = false; static volatile double g_macheteCalAt = 0;   // set from LodBoost at startup
+bool g_lodOn = false; static volatile double g_macheteCalAt = 0; static XrPosef g_menuPoseX{};   // set from LodBoost at startup
 static void ShowToast(const char* t);
 #include "binocular_occlusion.inl"
 static void ApplyLod(void* self) {
@@ -4705,6 +4706,119 @@ static void TurnMenu() {
     }
     prevH = h; prevL = kl; prevR = kr;
 }
+// v234 test 83: F1 weapon alignment menu - a tick box that hands the right stick to turning the held gun onto the dot
+static int g_alignKeyVk = VK_F1;
+static std::atomic<bool> g_notebookAlignPending{false};
+static bool QueueNotebookAlignment() {
+    const bool next=!g_notebookAlignPending.load();
+    g_notebookAlignPending=next;
+    LOG("notebook: live alignment %s",next?"queued":"canceled");
+    return next;
+}
+static void DrawAlignMenu(int mode, int sel, int st, uint32_t key, const float adj[4]) {
+    static HDC dc = nullptr; static HBITMAP bmp = nullptr; static uint32_t* bits = nullptr; static HFONT big = nullptr, mid = nullptr, small_ = nullptr;
+    const int W = xr::MenuW, H = xr::MenuH;
+    if (!dc) {
+        dc = CreateCompatibleDC(nullptr);
+        BITMAPINFO bi{}; bi.bmiHeader.biSize = sizeof bi.bmiHeader; bi.bmiHeader.biWidth = W; bi.bmiHeader.biHeight = -H; bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32;
+        bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, (void**)&bits, nullptr, 0); SelectObject(dc, bmp);
+        big = CreateFontA(27, 0, 0, 0, FW_BOLD, 0, 0, 0, ANSI_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, "Arial");
+        mid = CreateFontA(21, 0, 0, 0, FW_BOLD, 0, 0, 0, ANSI_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, "Arial");
+        small_ = CreateFontA(17, 0, 0, 0, FW_NORMAL, 0, 0, 0, ANSI_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, "Arial");
+        SetBkMode(dc, TRANSPARENT);
+    }
+    if (!bits) return;
+    RECT all{ 0, 0, W, H }; HBRUSH bg = CreateSolidBrush(RGB(24, 24, 24)); FillRect(dc, &all, bg); DeleteObject(bg);
+    SelectObject(dc, big); SetTextColor(dc, RGB(235, 225, 190));
+    { RECT r{ 16, 10, W - 16, 42 }; DrawTextA(dc, "Weapon alignment", -1, &r, DT_CENTER | DT_SINGLELINE); }
+    static const char* rows[2] = { "Turn the gun with the right stick", "Move the dot with the right stick" };
+    for (int i = 0; i < 2; ++i) {   // the two tick boxes (one at a time)
+        const int y = 48 + i * 38; const bool on = mode == i + 1;
+        if (sel == i) { RECT hl{ 10, y, W - 10, y + 34 }; HBRUSH br = CreateSolidBrush(RGB(60, 52, 36)); FillRect(dc, &hl, br); DeleteObject(br);
+                        HBRUSH fb = CreateSolidBrush(RGB(240, 200, 90)); FrameRect(dc, &hl, fb); DeleteObject(fb); }
+        RECT bx{ 22, y + 5, 46, y + 29 }; HBRUSH wb = CreateSolidBrush(RGB(220, 220, 220)); FrameRect(dc, &bx, wb); RECT bx2{ 23, y + 6, 45, y + 28 }; FrameRect(dc, &bx2, wb); DeleteObject(wb);
+        if (on) { RECT in{ 27, y + 10, 41, y + 24 }; HBRUSH tb = CreateSolidBrush(RGB(240, 200, 90)); FillRect(dc, &in, tb); DeleteObject(tb); }
+        SelectObject(dc, mid); SetTextColor(dc, on ? RGB(140, 230, 140) : sel == i ? RGB(255, 240, 200) : RGB(200, 200, 200));
+        RECT r{ 58, y + 6, W - 16, y + 32 }; DrawTextA(dc, rows[i], -1, &r, DT_LEFT | DT_SINGLELINE);
+    }
+    {   // status
+        char t[160];
+        if (st == 0) snprintf(t, sizeof t, mode ? "Draw a gun to align it" : "No gun in hand");
+        else if (st == 1) snprintf(t, sizeof t, "Hold still - reading your aiming eye...");
+        else snprintf(t, sizeof t, "Gun %.1f\xB0 %s %.1f\xB0 %s   Dot %.1f\xB0 %s %.1f\xB0 %s%s",
+                      fabsf(adj[0]), adj[0] >= 0 ? "R" : "L", fabsf(adj[1]), adj[1] >= 0 ? "up" : "down",
+                      fabsf(adj[2]), adj[2] >= 0 ? "R" : "L", fabsf(adj[3]), adj[3] >= 0 ? "up" : "down", st == 2 ? "" : "  (saved)");
+        SelectObject(dc, small_); SetTextColor(dc, st == 2 ? RGB(140, 230, 140) : st == 1 ? RGB(240, 200, 90) : RGB(200, 200, 200));
+        RECT r{ 22, 128, W - 16, 150 }; DrawTextA(dc, t, -1, &r, DT_LEFT | DT_SINGLELINE);
+        (void)key;
+    }
+    SelectObject(dc, small_); SetTextColor(dc, RGB(185, 185, 185));
+    RECT r{ 22, 156, W - 18, H - 6 };
+    DrawTextA(dc,
+        "Left stick up/down: choose. A: edit. Right stick: adjust. A again: save for this gun. B: cancel and close.\n"
+        "Turn gun: look along the sights and hold still for one second. Move dot: steer it onto the sights.",
+        -1, &r, DT_LEFT | DT_WORDBREAK);
+    GdiFlush();
+    static uint32_t out[xr::MenuW * xr::MenuH];
+    for (int i = 0; i < W * H; ++i) { uint32_t p = bits[i]; out[i] = 0xF0000000u | ((p & 0xFF) << 16) | (p & 0xFF00) | ((p >> 16) & 0xFF); }
+    xr::SetMenu(out, g_menuPoseX, 0.50f);
+}
+static bool AlignMenu(const xr::FrameViews& fv) {   // true while the menu is up
+    static bool open = false, prevKey = false, prevUp = false, prevDn = false, prevEnter = false, prevClick = false; static double lastDraw = 0;
+    static int lastSt = -1, mode = 0, lastMode = -1, sel = 0, lastSel = -1; static float lastAdj[4] = { 99, 99, 99, 99 };
+    static bool keyRead = false; if (!keyRead) { keyRead = true; int vk = (int)IniF("WeaponAlignKey", (float)VK_F1); if (vk >= 0 && vk < 256) g_alignKeyVk = vk; LOG("weapon alignment menu key 0x%02X (WeaponAlignKey)", g_alignKeyVk); }
+    const bool k = g_alignKeyVk && (GetAsyncKeyState(g_alignKeyVk) & 0x8000) != 0 && !(GetAsyncKeyState(VK_CONTROL) & 0x8000);
+    bool redraw = false;
+    const bool play=controls::NormalControls() && !controls::MenuControls() && !controls::LoadingControls()
+        && !controls::MapOpen() && !controls::PhoneOut() && !controls::MountedWeapon()
+        && !freecam::FlightOwnsInput() && !arms::LoadingTransition() && xr::InputCurrent() && controls::VehicleMode()==0;
+    if(controls::LoadingControls()) g_notebookAlignPending=false;
+    const bool requested=play && g_notebookAlignPending.exchange(false);
+    const auto left=xr::Hand(0),right=xr::Hand(1);
+    static bool prevBack=false,controllerReady=false;
+    const bool back=right.active && right.btn2;
+    const bool cancel=open && (!play || (controllerReady && back && !prevBack));
+    prevBack=back;
+    if ((k && !prevKey && (play || open)) || requested || cancel) {
+        open=!open && !cancel;
+        if (open) {
+            const XrPosef& h = fv.views[0].pose;
+            V3 mid = (ToV3(fv.views[0].pose.position) + ToV3(fv.views[1].pose.position)) * 0.5f;
+            V3 fwd = QRot(h.orientation, { 0, 0, -1 }); fwd.y = 0; fwd = Norm(fwd);
+            V3 zq = fwd * -1.0f, xq = Norm(Cross(V3{ 0, 1, 0 }, zq)), yq = Cross(zq, xq);
+            g_menuPoseX.orientation = QuatFromBasis(xq, yq, zq);
+            V3 p = mid + fwd * 0.82f + xq * (xr::LeftHanded() ? 0.34f : -0.34f) + V3{ 0, 0.13f, 0 }; g_menuPoseX.position = { p.x, p.y, p.z };   // leave the gun and centre aim line visible
+            g_liveAlignment=true;controls::CaptureAlignmentInput(true);controllerReady=false;sel=0;mode=0;
+            lastDraw=0;redraw=true;LOG("weapon alignment menu open");
+        } else {
+            if(mode) {mode=0;if(cancel) arms::CancelAlignMode();else arms::SetAlignMode(0);}
+            g_liveAlignment=false;controls::CaptureAlignmentInput(false); LOG("weapon alignment menu closed");
+        }
+    }
+    prevKey = k;
+    if (!open) return false;
+    const bool enter = (GetAsyncKeyState(VK_RETURN) & 0x8000) != 0;
+    if(!controllerReady && right.active && left.active && !back && !right.btn1 && !right.stickClick
+        && fabsf(left.stick.y)<.25f && fabsf(right.stick.x)<.25f && fabsf(right.stick.y)<.25f) controllerReady=true;
+    const bool click=controllerReady && right.active && (right.btn1 || right.stickClick);
+    const bool up=(GetAsyncKeyState(VK_UP)&0x8000) || (controllerReady && left.active && left.stick.y>.65f);
+    const bool dn=(GetAsyncKeyState(VK_DOWN)&0x8000) || (controllerReady && left.active && left.stick.y<-.65f);
+    if (!mode && ((up && !prevUp) || (dn && !prevDn))) { const int ns = up ? 0 : 1; if (ns != sel) { sel = ns; redraw = true; } }   // v234 test 86: Up / Down choose the row
+    prevUp = up; prevDn = dn;
+    if ((enter && !prevEnter) || (click && !prevClick)) {   // Enter ticks the chosen row, again unticks (saves)
+        if(mode || arms::AlignStatus(nullptr,nullptr)>0) {
+            mode=mode?0:sel+1; arms::SetAlignMode(mode);
+            xr::Haptic(1,.25f,.03f); redraw=true;
+        }
+    }
+    prevEnter = enter; prevClick = click;
+    uint32_t key = 0; float adj[4] = { 0, 0, 0, 0 }; const int st = arms::AlignStatus(&key, adj);
+    if (st != lastSt || mode != lastMode || sel != lastSel) redraw = true; for (int i = 0; i < 4; ++i) if (fabsf(adj[i] - lastAdj[i]) > 0.05f) redraw = true;
+    const double now = NowMs();
+    if (redraw && now - lastDraw > 50) { DrawAlignMenu(mode, sel, st, key, adj); lastDraw = now; lastSt = st; lastMode = mode; lastSel = sel; memcpy(lastAdj, adj, 16); }
+    else xr::SetMenu(nullptr, g_menuPoseX, 0.50f);
+    return true;
+}
 // v232 micro-stabilisation: a One Euro filter on the controller poses the arms and the weapon are built from.
 // Extra smoothing lowers the resting cutoff for small motions. Speed still opens the filter for deliberate movements.
 static float g_handCut = 8.0f, g_handBeta = 4.0f, g_handRotBeta = 0.06f;
@@ -4960,7 +5074,7 @@ static void VehicleTrace(const PoseFrame& frame, int phase) {
 static void SubmitArmsFrame(const xr::FrameViews& fv, uint8_t* rc, const PoseFrame& frame) {
     const float s = frame.worldScale;
     if (!g_handFitActive) TurnMenu();
-    if (!g_handFitActive && !DrawWeaponTestMenu(fv)) {
+    if (!g_handFitActive && !DrawWeaponTestMenu(fv) && !AlignMenu(fv)) {
         ToastTick(fv);
         TutorialTick(fv);
     } else SuspendTutorials();
@@ -5395,7 +5509,7 @@ static bool FreecamSceneAllowed() {
     return controls::FreecamControls() && !controls::MenuControls() && !controls::LoadingControls()
         && !controls::VehicleMode() && !controls::MountedWeapon() && !g_riding
         && !controls::MapOpen() && !controls::PhoneOut() && !controls::MonocularOut()
-        && !arms::LoadingTransition() && !g_handFitActive
+        && !arms::LoadingTransition() && !g_liveAlignment && !g_handFitActive
         && !g_handFitDeadline.load() && g_fitWorld.load()==FitWorld::Idle
         && !notebook::MenuVisibleForCapture() && !notebook::MissionPromptOwnsInput();
 }
@@ -5810,7 +5924,7 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
     if(outposts::Enabled()) {
         const bool playing=poseReady && (renderStereo || renderScope) && controls::Active() && xr::InputCurrent()
             && !controls::LoadingControls() && !controls::MenuControls() && !controls::CinematicControls()
-            && !arms::LoadingTransition() && !freecam::FlightOwnsInput()
+            && !arms::LoadingTransition() && !freecam::FlightOwnsInput() && !g_liveAlignment
             && !g_handFitActive && !g_handFitDeadline.load() && g_fitWorld.load()==FitWorld::Idle
             && !notebook::MenuVisibleForCapture() && !notebook::MissionPromptOwnsInput();
         outposts::PublishPlayContext(playing,GetTickCount64(),frame.bodyOwner.skeleton,fv.spaceGeneration);
@@ -6466,7 +6580,7 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
         const bool firearm=drawn.kind==fc2vr::weapons::Kind::Other && arms::WeaponVisibleForHud()
             && controls::HandPresentationControls() && controls::PhysicalThrowHand()!=1 && !arms::VehicleRepairOwnsHands();
         const bool lookingThroughScope=physicalDrawn && (alignedEyes || controls::SightsUp());
-        const bool wantDot=!lookingThroughScope && !flying && poseReady && !frame.mountHandoff && ((g_cfg.reticleDot && !g_cleanHud))
+        const bool wantDot=!lookingThroughScope && !flying && poseReady && !frame.mountHandoff && ((g_cfg.reticleDot && !g_cleanHud) || g_liveAlignment)
             && controls::Active() && !controls::MapOpen() && !controls::PhoneOut()
             && !controls::MenuControls() && !controls::LoadingControls();
         if(wantDot) {
@@ -7314,7 +7428,7 @@ static void Install() {
     if (vehicle_speed::Ready() && g_cfg.enable==1) g_pendingDriverGraph.store(dunia,std::memory_order_release);
     InstallNotebookSettings();
     LOG("notebook: native settings hook %d",notebook::Install(g_base,&PatchJmpN,{&ReadNotebookSettings,&ApplyNotebookSettings,&NotebookSettingAvailable,
-        &PlaySetupVersion,&SavePlaySetup,&QueueHandFit,&TakeFitNotice,&controls::LoadingControls}));
+        &arms::ReadNotebookAlignment,&arms::SaveNotebookAlignment,&QueueNotebookAlignment,&PlaySetupVersion,&SavePlaySetup,&QueueHandFit,&TakeFitNotice,&controls::LoadingControls}));
     InstallDevConsole();
     InstallGameFixes();
     static const uint8_t rsPrologue[8] = { 0x51, 0x56, 0x8B, 0xF1, 0x83, 0x7E, 0x40, 0x00 };  // push ecx; push esi; mov esi,ecx; cmp [esi+40],0
