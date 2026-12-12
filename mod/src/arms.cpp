@@ -2939,6 +2939,21 @@ static void Apply(uint8_t* skel) {
             }
         }
     }
+    // The native on-foot run clip rotates the GPS wrist relative to the
+    // camera. Keep its standing grip in controller space. Grip translation,
+    // map angle settings and the native GPS attachment are applied below.
+    if (f.map && controls::LocalMapControls() && !controls::MonocularOut()
+        && !controls::VehicleMode() && !controls::LoadingControls() && !controls::MenuControls()
+        && f.handAuthority && !f.handSynth) {
+        static constexpr M4 gpsIdleWrist = {{
+            {-0.610528f, 0.497103f, -0.616559f, 0},
+            {-0.590003f, 0.233868f, 0.772789f, 0},
+            {0.528349f, 0.835580f, 0.150510f, 0},
+            {0, 0, 0, 1}
+        }};
+        M4 inverse;
+        if (Inv(Bw[rh],inverse)) Map=Mul(Mul(inverse,gpsIdleWrist),Am);
+    }
     // A long offset from the right wrist amplifies even a small native walk
     // animation. Use the wrist from the same sample as the monocular's mount.
     // The existing tracked grip translation and late presentation still apply.
