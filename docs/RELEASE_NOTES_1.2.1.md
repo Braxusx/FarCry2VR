@@ -6,6 +6,6 @@ Choose **Adjust while aiming** and resume the game, or press **F1** during play.
 
 The physical scopes introduced in 1.2 use their own reticle when you look through the lens. You can keep using the shipped alignment for any gun you haven't customized.
 
-When running on foot with the map open, the GPS now stays in its normal grip and follows the controller.
+When running on foot with the map open, the GPS now stays in its normal grip and follows the controller. Left-handed players hold the GPS in the left hand and the readable map by its right edge.
 
 To update, close the game and use **Update to 1.2.1** in your usual launcher.

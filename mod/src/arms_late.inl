@@ -393,7 +393,8 @@ struct HandSkin {
     int role[MaxBones]{};
     Vec3 lateral[2]{};
     int wristIndex[2]{};
-    Matrix wristModel[2]{};
+    Matrix wristModel[2]{},gloveWrist[2]{};
+    bool mapSocket[2]{};
     std::bitset<MaxBones> wheelBones;
     Matrix wheelModel[MaxBones]{};
 };
@@ -455,6 +456,8 @@ static inline void UpdateHandSkin(Bone* worker,Bone* bones,int n,const Frame& f,
             const auto model=Mul(wheel[i],invRoot);
             handSkin.wheelModel[i]=Affine(Read(model.m));
         }
+        const bool paperMap=f.map && controls::LocalMapControls() && !controls::MonocularOut()
+            && !controls::VehicleMode() && !controls::LoadingControls() && !controls::MenuControls();
         for(int role=0;role<2;++role) {
             const auto axis=f.game.Direction(Read3(role?f.aimR:f.laimR));
             auto column=[&](int i) {return axis.x*invRoot.m[0][i]+axis.y*invRoot.m[1][i]+axis.z*invRoot.m[2][i];};
@@ -462,7 +465,23 @@ static inline void UpdateHandSkin(Bone* worker,Bone* bones,int n,const Frame& f,
             const float length=std::sqrt(DotProduct(normal,normal));
             if(length>.0001f) normal=Scale(normal,1.f/length);
             handSkin.lateral[role]=normal;
-            handSkin.wristModel[role]=Affine(Read(bones[g_slot[role?12:20]].model));
+            auto* model=bones[handSkin.wristIndex[role]].model;
+            const auto wrist=Affine(Read(model));
+            handSkin.gloveWrist[role]=wrist;
+            handSkin.mapSocket[role]=false;
+            const auto& plane=mapGrip[role];
+            const bool tracked=role ? f.handAuthority && !f.handSynth : f.leftAuthority && !f.leftSynth;
+            if(paperMap && tracked && plane.owner && plane.owner==g_playerEntR && GetTickCount()-plane.tick<200
+                && detail::Rigid(wrist) && DotProduct(normal,normal)>.99f) {
+                // Only the attachment socket moves. Fingers, sleeve and IK keep the tracked
+                // glove. All native display children, objective markers and HUD share the socket.
+                const auto socket=Multiply(Multiply(plane.reflection,wrist),GripReflection(Read3(model+12),normal));
+                if(detail::Rigid(socket)) {
+                    for(int row=0;row<4;++row) memcpy(model+row*4,socket.data()+row*4,3*sizeof(float));
+                    handSkin.mapSocket[role]=true;
+                }
+            }
+            handSkin.wristModel[role]=Affine(Read(model));
         }
     }
     skinRigOwner.store(handSkin.worker);
@@ -482,9 +501,14 @@ static void ApplyHandSkin(Matrix* dst,const Bone* bones,const Matrix* bind,const
             continue;
         }
         Matrix pose=Affine(Read(bones[from].model));
-        const int wrist=handSkin.wrist[id];
-        const Vec3 pivot=Read3(wrist>=0?bones[wrist].model+12:pose.data()+12);
-        const auto axis=handSkin.lateral[handSkin.role[id]];
+        const int wrist=handSkin.wrist[id],role=handSkin.role[id];
+        const auto* wristPose=wrist<0 ? nullptr : bones[wrist].model;
+        if(wristPose && handSkin.mapSocket[role]) {
+            wristPose=handSkin.gloveWrist[role].data();
+            if(wrist==from) pose=handSkin.gloveWrist[role];
+        }
+        const Vec3 pivot=Read3(wristPose?wristPose+12:pose.data()+12);
+        const auto axis=handSkin.lateral[role];
         if(!detail::Finite(axis) || DotProduct(axis,axis)<.99f)continue;
         pose=MirrorSkinJoint(pose,pivot,axis);
         dst[i]=skipBind?pose:Multiply(Affine(bind[i]),pose);
@@ -1229,8 +1253,12 @@ static void RememberPresentation(uint8_t* skel,uint8_t* gfx,Bone* bones,int n,co
         p.source.handWorld[side]=Multiply(p.models[p.source.hand[side]],p.source.root);
     for(int side=0;side<(boat?1:2);++side) {
         const int upperArm=g_slot[side?14:18],forearm=g_slot[side?13:17],wrist=g_slot[side?12:20];
-        if(upperArm>=0&&upperArm<n&&forearm>=0&&forearm<n&&wrist>=0&&wrist<n)
-            p.source.arms[side]={Read3(p.models[upperArm].data()+12),Read3(p.models[forearm].data()+12),Read3(p.models[wrist].data()+12),true,bendHints[side]};
+        if(upperArm>=0&&upperArm<n&&forearm>=0&&forearm<n&&wrist>=0&&wrist<n) {
+            const bool mapGlove=frame.leftHanded && frame.map && handSkin.worker==p.workerBones
+                && handSkin.mapSocket[side] && Near(p.models[wrist],handSkin.wristModel[side]);
+            const auto& glove=mapGlove?handSkin.gloveWrist[side]:p.models[wrist];
+            p.source.arms[side]={Read3(p.models[upperArm].data()+12),Read3(p.models[forearm].data()+12),Read3(glove.data()+12),true,bendHints[side]};
+        }
     }
     skinHandleCount=0;
     auto entries=*(uint8_t***)(gfx+0x120);const unsigned count=*(unsigned*)(gfx+0x124);

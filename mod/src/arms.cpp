@@ -5532,10 +5532,33 @@ static void SnapUpdate(uint8_t* playerEnt, float dt) {
 static float g_clkP[3], g_clkW[3], g_clkH[3]; static DWORD g_clkTick = 0;
 static uint8_t* g_gpsGfx = nullptr; static DWORD g_gpsTick = 0;
 static float g_clkRel[9]; static bool g_clkRelOk = false; static uint8_t* g_clkGfx = nullptr; static float g_clkModel[4][3]; static DWORD g_clkModelTick = 0;   // v234: P, W, H in the left controller's aim frame (R, U, B), same game frame
+struct MapGripPlane {
+    fc2vr::presentation::Matrix reflection{};
+    const uint8_t* owner=nullptr;
+    DWORD tick=0;
+};
+static MapGripPlane mapGrip[2]; // g_cs; native attachment offset and screen plane in wrist space
+static MapGripPlane MapScreenPlane(uint8_t* entity,int wrist,fc2vr::tracking::Vec3 centre,fc2vr::tracking::Vec3 width) {
+    using namespace fc2vr::tracking;
+    using namespace fc2vr::presentation;
+    if(!entity || IsBadReadPtr(entity+0x78,4)) return {};
+    auto* attachment=*(uint8_t**)(entity+0x78);
+    if(!attachment || IsBadReadPtr(attachment,0xC0) || *(int*)(attachment+0x1C)!=wrist) return {};
+    auto* handle=*(uint8_t**)(attachment+0x18);
+    if(!handle || IsBadReadPtr(handle+12,4) || *(uint8_t**)(handle+12)!=g_playerEntR) return {};
+    M4 offset;memcpy(offset.m,attachment+0x80,64);
+    float centreInWrist[3],widthInWrist[3],p[3],v[3];Put3(p,centre);Put3(v,width);
+    XformPt(offset,p,centreInWrist);XformDir(offset,v,widthInWrist);
+    const auto c=Read3(centreInWrist),w=Read3(widthInWrist);
+    const float length=std::sqrt(DotProduct(w,w));
+    if(!detail::Finite(c) || !std::isfinite(length) || length<.01f || DotProduct(c,c)>1.f) return {};
+    return {GripReflection(c,Scale(w,1.f/length)),g_playerEntR,GetTickCount()};
+}
 static void ClearMapPanels() {
     // Only the game owner writes these ticks. Most frames have no map out.
     if(!g_clkTick && !g_clkModelTick && !g_gpsTick) return;
     Lock();
+    mapGrip[0]=mapGrip[1]={};
     g_gpsGfx=g_clkGfx=nullptr;
     g_clkTick=g_clkModelTick=g_gpsTick=0;
     g_clkRelOk=false;
@@ -5575,10 +5598,11 @@ static void MapClockUpdate(const Frame& f, uint8_t* pd, const std::function<void
     uint8_t* ent = *(uint8_t**)(h + 0xC); if (!ent) return;
     typedef uint8_t* (__fastcall *Comp_t)(void* ent, void* edx, const void* type);
     if (!*(uint32_t*)A(0x10FDF194)) return;
+    uint8_t* gpsEntity=nullptr;
     {   // v234: the GPS (strategy +0x108 CompassEntity handle -> +0xC entity) for the health panel under it
         uint8_t* gg = nullptr;
         if (!IsBadReadPtr(st + 0x108, 4)) { uint8_t* hg = *(uint8_t**)(st + 0x108);
-            if (hg && !IsBadReadPtr(hg + 0xC, 4)) { uint8_t* ge = *(uint8_t**)(hg + 0xC); if (ge) gg = ((Comp_t)A(0x104E2CC0))(ge, nullptr, (const void*)A(0x10FDF1AC)); } }
+            if (hg && !IsBadReadPtr(hg + 0xC, 4)) { gpsEntity = *(uint8_t**)(hg + 0xC); if (gpsEntity) gg = ((Comp_t)A(0x104E2CC0))(gpsEntity, nullptr, (const void*)A(0x10FDF1AC)); } }
         Lock(); g_gpsGfx = gg && !IsBadReadPtr(gg + 0x170, 64) ? gg : nullptr; g_gpsTick = GetTickCount(); Unlock();
     }
     uint8_t* gfx = ((Comp_t)A(0x104E2CC0))(ent, nullptr, (const void*)A(0x10FDF1AC));
@@ -5592,6 +5616,22 @@ static void MapClockUpdate(const Frame& f, uint8_t* pd, const std::function<void
     float ul[3], dl[3], dr[3];
     if (!bonePos(*(uint32_t*)(st + 0xB8), ul) || !bonePos(*(uint32_t*)(st + 0xC0), dl) || !bonePos(*(uint32_t*)(st + 0xC4), dr)) {
         static int nl = 0; if (nl++ < 3) LOG("map clock: map corner bones not found (%d bones)", n); return; }
+    if(f.leftHanded && !controls::MonocularOut() && controls::LocalMapControls() && !controls::VehicleMode()) {
+        using namespace fc2vr::tracking;
+        auto paper=MapScreenPlane(ent,g_slot[20],Scale(Add(Read3(ul),Read3(dr)),.5f),Subtract(Read3(dr),Read3(dl)));
+        MapGripPlane gps;
+        auto* gg=GpsGfx();
+        if(gg && gpsEntity) {
+            auto* gpsSk=((Sk_t)(*(void***)gg)[0x78/4])(gg,nullptr);
+            if(gpsSk && !IsBadReadPtr(gpsSk+0x20,16) && *(int*)(gpsSk+0x2C)==9) {
+                auto* b=*(Bone**)(gpsSk+0x20);
+                // Opposite display corners and the horizontal axis of the native GPS screen.
+                if(b && !IsBadReadPtr(b,9*sizeof(Bone)) && b[4].hash==0x782d8707 && b[6].hash==0xf07e307d)
+                    gps=MapScreenPlane(gpsEntity,g_slot[12],Scale(Add(Read3(b[4].model+12),Read3(b[6].model+12)),.5f),Read3(b[4].model));
+            }
+        }
+        Lock();mapGrip[0]=paper;mapGrip[1]=gps;Unlock();
+    }
     const float* M = (const float*)(gfx + 0x170);
     auto toW = [&](const float* m, float* w) { for (int k = 0; k < 3; ++k) w[k] = m[0] * M[k] + m[1] * M[4 + k] + m[2] * M[8 + k] + M[12 + k]; };
     float mid[3], top[3], right[3]; for (int k = 0; k < 3; ++k) { mid[k] = (dl[k] + dr[k]) * 0.5f; top[k] = mid[k] + (ul[k] - dl[k]); right[k] = dr[k]; }

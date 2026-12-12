@@ -24,6 +24,13 @@ int main() {
     assert(!stowed_graphics::Contains(reinterpret_cast<void*>(456)));
     stowed_graphics::Publish({});
     using namespace presentation;
+    // The right edge of a readable map meets the reflected grip on the right
+    // controller. A wrist turn carries both corners and preserves front winding.
+    auto trackedWrist=Identity();trackedWrist[0]=0;trackedWrist[1]=1;trackedWrist[4]=-1;trackedWrist[5]=0;trackedWrist[12]=.4f;trackedWrist[13]=.2f;
+    const auto swapEdge=GripReflection({.15f,0,0},{1,0,0});
+    const auto socket=Multiply(Multiply(swapEdge,trackedWrist),GripReflection({.4f,.2f,0},{0,1,0}));
+    assert(detail::Rigid(socket) && std::fabs(socket[13]+.1f)<.0001f);
+    assert(std::fabs(.3f*socket[1]+socket[13]-trackedWrist[13])<.0001f && socket[10]>.99f);
     // A grip at the usual right-hand spoke has a half-turn role offset when
     // left-handed. Its actual right-hand wheel animation needs almost no turn.
     assert(std::fabs(AnatomicalWheelAngle(3.02f,-3.01f,.13f,0.f)+.12f)<.0001f);

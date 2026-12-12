@@ -160,6 +160,18 @@ inline bool ApplyPacked(const Packed& source,const Matrix& modelDelta,Packed& ou
     Matrix transformed;
     return detail::Narrow(wide,transformed) && Pack(transformed,output);
 }
+// Reflect about the display centreline in wrist space, then about the tracked
+// wrist in model space. The two reflections keep text and winding readable.
+inline Matrix GripReflection(Vec3 centre,Vec3 normal) {
+    const float axis[]={normal.x,normal.y,normal.z};
+    auto reflection=Identity();
+    for(int r=0;r<3;++r) for(int c=0;c<3;++c)
+        reflection[4*r+c]-=2.f*axis[r]*axis[c];
+    const float distance=2.f*fc2vr::tracking::DotProduct(centre,normal);
+    for(int c=0;c<3;++c) reflection[12+c]=distance*axis[c];
+    return reflection;
+}
+
 // Reflect both sides of the joint transform. A single reflection turns a
 // triangle inside out. A shared wrist pivot keeps the finger lengths intact.
 inline Matrix MirrorSkinJoint(Matrix pose,Vec3 pivot,Vec3 unitLateral) {
