@@ -72,6 +72,7 @@ To play without weapon jams, open **Cheats** in the desktop launcher, enable **N
 Far Cry 2 is a **32-bit** game, so it needs an OpenXR runtime that supports 32-bit apps. Some runtimes only install a 64-bit version (for example Pimax's own PiOpenXR). The game then starts on the monitor, but the headset stays dark and `fc2vr.log` shows `xrCreateInstance failed: -51`.
 
 - The launcher's **Overview** page has a **VR runtime** section. It says whether the runtime set up for 32-bit games is usable, and lets you pick any installed runtime that supports 32-bit games for Far Cry 2 only.
+- For Meta Air Link or a Quest Link cable, connect the headset to the PC, then choose **Overview → VR runtime → Meta Quest Link (Air Link / USB)** if you want the game to use Meta directly. Press **A** at the title screen. You can point the controller anywhere for this first press.
 - Runtimes known to work: Virtual Desktop (VDXR), and SteamVR 2.17 or later set as the OpenXR runtime in SteamVR's settings. Pimax headsets can run through SteamVR.
 
 ## Set Far Cry 2 to DirectX 10 (required)

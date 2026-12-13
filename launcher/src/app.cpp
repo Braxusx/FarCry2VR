@@ -244,9 +244,10 @@ static void Rescan() {
     if (g_app.gameIdx >= 0) SelectGame(g_app.games[0]); else { g_app.game = Game{}; g_app.state = State{}; }
 }
 static void StatusLine(char kind, const char* text);
-static void ScanRuntimes() { g_app.active32 = xrprobe::Active32(); g_app.runtimes = xrprobe::Installed(); g_app.rtScanned = true; }
+static void ScanRuntimes() { g_app.active32 = xrprobe::Active32(); g_app.runtimes = xrprobe::Installed(g_app.launch.xrRuntime); g_app.rtScanned = true; }
 static void Refresh() { if (g_app.game.valid) { g_app.state = Check(g_app.game); ReadOptional(); } g_app.running = GameRunning(); ScanRuntimes(); }
 static std::string RuntimeLabel(const xrprobe::Runtime& r) {
+    if (xrprobe::IsMetaLink(r)) return "Meta Quest Link (Air Link / USB)";
     std::string n = r.name.empty() ? xrprobe::N(r.json) : r.name + "  (" + xrprobe::N(r.json) + ")";
     return n;
 }
@@ -273,7 +274,7 @@ static void RuntimeSection() {
         t += any ? " Pick a 32-bit runtime below." : " Use Virtual Desktop, or update SteamVR (2.17 or later) and set it as the OpenXR runtime in its settings. Pimax: run the headset through SteamVR.";
         StatusLine('!', t.c_str());
     }
-    std::string cur = pick ? RuntimeLabel(*pick) : "Windows default";
+    std::string cur = pick && pick->bits == xrprobe::Bits32 ? RuntimeLabel(*pick) : "Windows default";
     ImGui::SetNextItemWidth(-1);
     if (ImGui::BeginCombo("##xrruntime", cur.c_str())) {
         if (ImGui::Selectable("Windows default", o.xrRuntime.empty())) { o.xrRuntime.clear(); SetPref(L"Launch", L"XrRuntime", L""); }

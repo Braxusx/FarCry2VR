@@ -560,6 +560,7 @@ static XrAction g_aPalm=XR_NULL_HANDLE;
 static XrSpace g_palmSpace[2]={XR_NULL_HANDLE,XR_NULL_HANDLE};
 static fc2vr::controllers::PalmCalibration g_palmCalibration[2];
 static bool g_inputOk = false;
+static bool g_linkTouchProfiles = false;
 static fc2vr::controllers::Detection g_controllerDetection;
 static bool g_forceQuestTouch=false;
 void SetForceQuestTouch(bool force) {g_forceQuestTouch=force;}
@@ -579,6 +580,8 @@ const char* ControllerModelLabel(int model) {
 }
 void SetControllerOutline(int side,int model) {g_outlineModel[side]=model;}
 static int IdentifyModel(const char* profile) {
+    const int linkModel=fc2vr::controllers::LinkTouchOutline(profile);
+    if (linkModel>=0) return linkModel;
     if (!strcmp(profile,"/interaction_profiles/valve/index_controller")) return 4;
     if (strstr(profile,"/htc/vive_controller")) return 5;
     if (strstr(profile,"/microsoft/motion_") || strstr(profile,"/samsung/odyssey_")) return 6;
@@ -594,6 +597,8 @@ static int IdentifyModel(const char* profile) {
     return -1;
 }
 static uint64_t FitIdentity(const char* profile) {
+    // Keep the hand fits saved on this runtime and headset under 1.2's shared Touch profile.
+    if (fc2vr::controllers::LinkTouchOutline(profile)>=0) profile=fc2vr::controllers::LegacyTouch;
     uint64_t hash=14695981039346656037ULL;
     for (const char* s : {static_cast<const char*>(g_fitRuntime),static_cast<const char*>(g_fitSystem),profile}) {
         while (*s) {hash^=static_cast<unsigned char>(*s++); hash*=1099511628211ULL;}
@@ -630,7 +635,7 @@ static bool InputImpl() {
     if (!Check(p_xrCreateActionSet(g_inst, &si, &g_set), "xrCreateActionSet")) return false;
     g_aGrip = MakeAction("grip_pose", "Grip pose", XR_ACTION_TYPE_POSE_INPUT, true);
     g_aAim = MakeAction("aim_pose", "Aim pose", XR_ACTION_TYPE_POSE_INPUT, true);
-    g_aPalm=g_wantPalmPose && (g_hasPalmPose || g_profileExtensions.Has("XR_KHR_generic_controller")
+    g_aPalm=g_wantPalmPose && (g_hasPalmPose || g_linkTouchProfiles || g_profileExtensions.Has("XR_KHR_generic_controller")
         || g_profileExtensions.Has("XR_BD_ultra_controller_interaction")) ? MakeAction("palm_pose","Palm location",XR_ACTION_TYPE_POSE_INPUT,true) : XR_NULL_HANDLE;
     g_aTrig = MakeAction("trigger", "Trigger", XR_ACTION_TYPE_FLOAT_INPUT, true);
     g_aSqueeze = MakeAction("squeeze", "Grip", XR_ACTION_TYPE_FLOAT_INPUT, true);
@@ -657,6 +662,7 @@ static bool InputImpl() {
     unsigned accepted=0;
     for(const auto& profile:pad::profiles) {
         if(!g_profileExtensions.Has(profile.extension))continue;
+        if(!g_linkTouchProfiles && pad::LinkTouchOutline(profile.path)>=0)continue;
         XrInteractionProfileSuggestedBinding sb{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
         sb.interactionProfile=P(profile.path);
         if(!sb.interactionProfile)continue;
@@ -1119,6 +1125,7 @@ static void Teardown() {
     SafeRelease(g_ctx11); SafeRelease(g_dev11);
     g_running = false; g_state = XR_SESSION_STATE_UNKNOWN;
     g_steamVrRuntime.store(false);
+    g_linkTouchProfiles=false;
     g_inputOk = false; g_set = XR_NULL_HANDLE;g_aPalm=XR_NULL_HANDLE;g_palmBindings=false;
     for (int h = 0; h < 2; ++h) { g_gripSpace[h] = g_aimSpace[h] = g_palmSpace[h] = XR_NULL_HANDLE;g_palmCalibration[h].Reset();g_hs[h] = HandState{}; }
 }
@@ -1161,9 +1168,16 @@ static bool InstanceImpl(ID3D10Device* dev10) {
     strcpy(ici.applicationInfo.applicationName, "FarCry2VR");
     strcpy(ici.applicationInfo.engineName, "Dunia");
     ici.applicationInfo.applicationVersion = 1;
-    ici.applicationInfo.apiVersion = XR_API_VERSION_1_0;
+    const bool metaLink=xrprobe::IsMetaLink(xrprobe::Active32());
+    ici.applicationInfo.apiVersion = metaLink ? XR_API_VERSION_1_1 : XR_API_VERSION_1_0;
     ici.enabledExtensionCount = nExt; ici.enabledExtensionNames = exts;
     {   XrResult cr = p_xrCreateInstance(&ici, &g_inst);
+        if (XR_FAILED(cr) && metaLink) {
+            LOG("XR: Meta Quest Link OpenXR 1.1 startup returned %d, retrying existing 1.0 Touch path",int(cr));
+            ici.applicationInfo.apiVersion=XR_API_VERSION_1_0;
+            g_inst=XR_NULL_HANDLE;
+            cr=p_xrCreateInstance(&ici,&g_inst);
+        }
         if(XR_FAILED(cr) && g_profileExtensions.count) {
             LOG("XR: instance rejected optional controller extensions (%d), retrying core profiles",int(cr));
             nExt-=uint32_t(g_profileExtensions.count);
@@ -1200,7 +1214,10 @@ static bool InstanceImpl(ID3D10Device* dev10) {
                     LOG("XR: Far Cry 2 is a 32-bit game and needs an OpenXR runtime with 32-bit support (for example Virtual Desktop, or SteamVR 2.17 or later set as the OpenXR runtime). Pick one under Launcher > Display > OpenXR runtime.");
             }
         }
-        if (!Check(cr, "xrCreateInstance")) return false; }
+        if (!Check(cr, "xrCreateInstance")) return false;
+        g_linkTouchProfiles=metaLink && ici.applicationInfo.apiVersion==XR_API_VERSION_1_1;
+        if (metaLink) LOG("XR: Meta Quest Link using OpenXR 1.%u",unsigned(XR_VERSION_MINOR(ici.applicationInfo.apiVersion)));
+    }
     if (!LoadInstanceFuncs()) { snprintf(g_err, sizeof(g_err), "function load failed"); return false; }
     if(debugUtils) p_xrGetInstanceProcAddr(g_inst,"xrSessionInsertDebugUtilsLabelEXT",(PFN_xrVoidFunction*)&p_xrSessionInsertDebugUtilsLabelEXT);
     LOG("capture-menu-109: optional frame menu labels %s",p_xrSessionInsertDebugUtilsLabelEXT ? "available" : "unavailable");

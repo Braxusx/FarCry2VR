@@ -661,7 +661,12 @@ bool Launch(const Game& g, const LaunchOptions& o, std::string& err) {
     std::vector<wchar_t> buf(cmd.begin(), cmd.end()); buf.push_back(0);
     Log("launch: %s (core limit %d)", Narrow(cmd).c_str(), o.coreLimit);
     std::vector<wchar_t> environment;
-    const bool overrideRuntime = !o.xrRuntime.empty() && Exists(o.xrRuntime);
+    const auto selectedRuntime = xrprobe::Inspect(o.xrRuntime);
+    const bool overrideRuntime = selectedRuntime.bits == xrprobe::Bits32;
+    if (!o.xrRuntime.empty() && !overrideRuntime) {
+        Log("launch: skipping saved OpenXR runtime %s (%s), using the default for 32-bit apps",
+            Narrow(o.xrRuntime).c_str(), xrprobe::BitsText(selectedRuntime.bits));
+    }
     if (overrideRuntime || o.freecam || GetEnvironmentVariableW(L"FC2VR_FREECAM", nullptr, 0)) {
         const auto inherited = GetEnvironmentStringsW();
         if (!inherited) { err = ErrText(GetLastError()); return false; }
@@ -718,12 +723,18 @@ std::wstring CollectLogs(const Game& g, std::string& err) {
           IDXGIAdapter1* a = nullptr;
           for (UINT i = 0; f->EnumAdapters1(i, &a) == S_OK; ++i) { DXGI_ADAPTER_DESC1 d; a->GetDesc1(&d); info += "GPU " + std::to_string(i) + ": " + Narrow(d.Description) + " (" + std::to_string((unsigned)(d.DedicatedVideoMemory >> 20)) + " MB)\r\n"; a->Release(); }
           f->Release(); } }
-    info += "OpenXR runtime: " + Narrow(RegString(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Khronos\\OpenXR\\1", L"ActiveRuntime", KEY_WOW64_64KEY)) + "\r\n";
-    {   xrprobe::Runtime a = xrprobe::Active32();   // v1.0.2: what the 32-bit game actually gets
-        info += "OpenXR runtime for 32-bit apps: " + (a.json.empty() ? std::string("(none registered)") : Narrow(a.json)) + " (" + xrprobe::BitsText(a.bits) + ")\r\n";
+    info += "Windows OpenXR default (64-bit registry): " + Narrow(RegString(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Khronos\\OpenXR\\1", L"ActiveRuntime", KEY_WOW64_64KEY)) + "\r\n";
+    {   std::wstring source;
+        xrprobe::Runtime a = xrprobe::Active32(&source);
+        info += "OpenXR default for 32-bit apps from " + Narrow(source) + ": " + (a.json.empty() ? std::string("(none registered)") : Narrow(a.json)) + " (" + xrprobe::BitsText(a.bits) + ")\r\n";
         for (auto& r : xrprobe::Installed()) info += "  installed: " + Narrow(r.json) + " (" + xrprobe::BitsText(r.bits) + ")\r\n";
         std::wstring pick = GetPref(L"Launch", L"XrRuntime", L"");
-        info += "Launcher OpenXR runtime choice: " + (pick.empty() ? std::string("Windows default") : Narrow(pick)) + "\r\n"; }
+        info += "Launcher OpenXR runtime choice: " + (pick.empty() ? std::string("Windows default") : Narrow(pick)) + "\r\n";
+        if (!pick.empty()) {
+            const auto selected = xrprobe::Inspect(pick);
+            if (selected.bits != xrprobe::Bits32) info += std::string("  Falling back to the 32-bit default (saved choice: ") + xrprobe::BitsText(selected.bits) + ")\r\n";
+        }
+    }
     for (const auto& layer : xrprobe::RegisteredLayers32()) info += layer + "\r\n";
     info += "Game: " + Narrow(g.root) + " (" + (g.store == StoreSteam ? "Steam" : g.store == StoreGog ? "GOG" : g.store == StoreUbisoft ? "Ubisoft Connect" : "retail/custom") + ", Dunia " + (g.build == BuildSteam ? "Steam" : g.build == BuildGog ? "GOG" : "unknown") + ")\r\n";
     State s = Check(g);

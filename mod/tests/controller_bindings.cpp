@@ -61,7 +61,11 @@ int main(int argc,char**) {
             }
         }
     }
-    assert(core==4 && !FindProfile("/interaction_profiles/unknown/controller"));
+    for(const auto& link:LinkTouchProfiles) {
+        auto p=FindProfile(link.path);
+        assert(p && p->layout==Layout::Touch && LinkTouchOutline(p->path)==link.outline);
+    }
+    assert(core==4+std::size(LinkTouchProfiles) && !FindProfile("/interaction_profiles/unknown/controller"));
     PadPress key;
     assert(key.Update(Layout::Wand,true,.1f,.1f)==PadPress::Lower);
     assert(key.Update(Layout::Wand,true,.8f,.1f)==PadPress::Lower);

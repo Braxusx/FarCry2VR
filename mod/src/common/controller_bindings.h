@@ -1,4 +1,5 @@
 #pragma once
+#include "controller_alignment.h"
 #include <cmath>
 #include <cstring>
 #include <cstddef>
@@ -16,7 +17,12 @@ struct Profile {
 // OpenXR 1.0 core profiles plus runtime-advertised extensions. The loader
 // doesn't need newer types or entry points to negotiate these profile strings.
 inline constexpr Profile profiles[]={
-    {"/interaction_profiles/oculus/touch_controller",Layout::Touch},
+    {LegacyTouch,Layout::Touch},
+    // Additional core profiles suggested only for Link on OpenXR 1.1.
+    {LinkTouchProfiles[0].path,Layout::Touch,nullptr,false,true},
+    {LinkTouchProfiles[1].path,Layout::Touch,nullptr,false,true},
+    {LinkTouchProfiles[2].path,Layout::Touch,nullptr,false,true},
+    {LinkTouchProfiles[3].path,Layout::Touch,nullptr,false,true},
     {"/interaction_profiles/valve/index_controller",Layout::Index},
     {"/interaction_profiles/htc/vive_controller",Layout::Wand,nullptr,true},
     {"/interaction_profiles/microsoft/motion_controller",Layout::Motion,nullptr,true},

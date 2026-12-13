@@ -100,8 +100,14 @@ inline Runtime Active32(std::wstring* source = nullptr) {
 }
 inline Runtime Active64() { return Inspect(RegStr(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Khronos\\OpenXR\\1", L"ActiveRuntime", KEY_WOW64_64KEY)); }
 
+inline bool IsMetaLink(const Runtime& runtime) {
+    const auto start = runtime.library.find_last_of(L"\\/");
+    const wchar_t* filename = runtime.library.c_str() + (start == std::wstring::npos ? 0 : start + 1);
+    return runtime.bits == Bits32 && _wcsicmp(filename, L"LibOVRRTImpl32_1.dll") == 0;
+}
+
 // every manifest listed under AvailableRuntimes in either registry view, plus the active ones
-inline std::vector<Runtime> Installed() {
+inline std::vector<Runtime> Installed(const std::wstring& savedChoice = {}) {
     std::vector<std::wstring> seen;
     std::vector<Runtime> out;
     auto add = [&](const std::wstring& j) {
@@ -109,6 +115,7 @@ inline std::vector<Runtime> Installed() {
         for (auto& s : seen) if (!_wcsicmp(s.c_str(), j.c_str())) return;
         seen.push_back(j); out.push_back(Inspect(j));
     };
+    add(savedChoice); // A saved manifest can still be usable after its registry entry is removed.
     for (REGSAM view : { (REGSAM)KEY_WOW64_32KEY, (REGSAM)KEY_WOW64_64KEY }) {
         add(RegStr(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Khronos\\OpenXR\\1", L"ActiveRuntime", view));
         HKEY k;

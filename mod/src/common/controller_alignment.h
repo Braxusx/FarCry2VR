@@ -3,6 +3,18 @@
 #include <string_view>
 
 namespace fc2vr::controllers {
+inline constexpr char LegacyTouch[] = "/interaction_profiles/oculus/touch_controller";
+struct TouchProfile { const char* path; int outline; };
+inline constexpr TouchProfile LinkTouchProfiles[] = {
+    {"/interaction_profiles/meta/touch_controller_quest_1_rift_s", 2},
+    {"/interaction_profiles/meta/touch_controller_quest_2", 1},
+    {"/interaction_profiles/meta/touch_plus_controller", 0},
+    {"/interaction_profiles/meta/touch_pro_controller", 3}
+};
+inline int LinkTouchOutline(std::string_view path) {
+    for (const auto& profile : LinkTouchProfiles) if (path == profile.path) return profile.outline;
+    return -1;
+}
 inline bool EqualName(std::string_view a, std::string_view b) {
     if (a.size()!=b.size()) return false;
     for (size_t i=0;i<a.size();++i) {
@@ -39,7 +51,7 @@ public:
         if (side<0 || side>1) return;
         // This is the Touch profile the mod supplies bindings for. OpenXR may
         // emulate it, so it is insufficient without the headset check above.
-        touch_[side]=querySucceeded && path=="/interaction_profiles/oculus/touch_controller";
+        touch_[side]=querySucceeded && (path==LegacyTouch || LinkTouchOutline(path)>=0);
     }
     bool QuestTouch(int side,bool forceTouch=false) const { return side>=0 && side<2 && (quest_ || forceTouch) && touch_[side]; }
 };
