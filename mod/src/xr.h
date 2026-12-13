@@ -61,7 +61,7 @@ void PollEvents();
 // Stereo frame: Begin -> CopyEye(0), CopyEye(1) -> End
 double DisplayPeriod();               // v232: the runtime's display period in seconds (0 = unknown)
 bool BeginFrame(FrameViews& out);       // xrWaitFrame + xrBeginFrame + xrLocateViews
-void CopyEye(int eye, ID3D10Texture2D* src);
+void CopyEye(int eye, ID3D10Texture2D* src, bool visibleOnly=false);
 void EndFrame(const FrameViews& fv, bool submittedEyes, bool loadingPanel=false,float mountCover=0);
 // Part of eye e's swapchain image to show this frame (pixels); reset by EndFrame.
 void SetEyeRect(int e, int x, int y, int w, int h);

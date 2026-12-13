@@ -17,6 +17,7 @@
 #include "common/menu_footer.h"
 #include "common/xr_swapchain_image.h"
 #include "common/keyed_texture.h"
+#include "common/eye_transfer.h"
 #include "common/controller_alignment.h"
 #include "common/controller_bindings.h"
 #include "common/gameplay_input.h"
@@ -88,6 +89,8 @@ struct Chain {
     int32_t w = 0, h = 0;
 };
 static Chain g_eye[2];
+static XrRect2Di g_eyeRect[2]; static bool g_eyeRectSet[2];
+static fc2vr::presentation::EyeTransfer g_eyeTransfer[2];
 static Chain g_screen;
 static Chain g_hud, g_ret;
 static bool g_retOn = false; static XrPosef g_retPose{}; static float g_retWidth = 0.1f, g_retFrac = 0.3f;
@@ -462,16 +465,25 @@ static bool PlainWorkDone() {
     g_plainPending = false;
     return true;
 }
+// End the frame-ahead query after the last D3D11 draw/copy, inside the
+// existing submission. Marking after Flush can leave the event buffered
+// until next frame's GetData, even when the GPU already finished the work.
+// Keyed ownership and the plain-resource fence are still handled separately.
+static void FlushFrame() {
+    bool had = false;
+    ForAllShared([&](Shared& s) {
+        if (s.km11 && s.ownership.CompositorOwned()) had = true;
+    });
+    if (had) FrameQueryMark();
+    g_ctx11->Flush();
+}
 static bool HandoverDone() {
     bool ok = PlainWorkDone();
     DWORD timeout = ok ? 100 : 0;
-    bool had = false;
     ForAllShared([&](Shared& s) {
         if (!s.km11) return;
-        had |= s.ownership.CompositorOwned();
         if (s.ownership.ReturnToGame(s.km11, timeout) != S_OK) { ok = false; timeout = 0; }
     });
-    if (had) FrameQueryMark();
     ForAllShared([&](Shared& s) {
         if (s.km10 && s.ownership.TakeGame(s.km10, timeout) != S_OK) { ok = false; timeout = 0; }
     });
@@ -1453,6 +1465,9 @@ static bool WaitBegin(XrFrameState& fs) {
 bool BeginFrame(FrameViews& out) {
     out = FrameViews{};
     if (!SessionRunning() || g_frameBegun) return false;
+    // Screen and scope frames can bypass the stereo EndFrame.
+    g_eyeRectSet[0]=g_eyeRectSet[1]=false;
+    g_eyeTransfer[0]=g_eyeTransfer[1]={};
     const bool gameOwnsTextures = HandoverDone();
     XrFrameState fs{ XR_TYPE_FRAME_STATE };
     if (!WaitBegin(fs)) return false;
@@ -1490,7 +1505,19 @@ static void CopyInto(Shared& s, ID3D10Texture2D* src, bool msaa, DXGI_FORMAT fmt
     else      g_dev10->CopyResource(s.tex10, src);
 }
 
-void CopyEye(int eye, ID3D10Texture2D* src) { if (g_ready) CopyInto(g_shared[eye], src, false, g_eyeFormat); }
+void CopyEye(int eye, ID3D10Texture2D* src, bool visibleOnly) {
+    if(!g_ready || eye<0 || eye>1)return;
+    // Full images are needed by temporal filters and by reconstructed eyes.
+    auto& area=g_eyeTransfer[eye];
+    area={};
+    if(visibleOnly && g_eyeRectSet[eye] && !g_outW && !g_copyBack
+        && g_eye[eye].w==int(g_eyeW) && g_eye[eye].h==int(g_eyeH))
+        area=fc2vr::presentation::VisibleEyeTransfer(g_eye[eye].w,g_eye[eye].h,g_eyeRect[eye]);
+    if(area) {
+        const D3D10_BOX box{area.left,area.top,0,area.right,area.bottom,1};
+        g_dev10->CopySubresourceRegion(g_shared[eye].tex10,0,box.left,box.top,0,src,0,&box);
+    } else CopyInto(g_shared[eye],src,false,g_eyeFormat);
+}
 
 static void DrawEyeFeedback(ID3D11Texture2D* tex, int e, const XrRect2Di& rect, bool transparent=false);
 template<class Draw> static bool WriteChainImage(Chain& chain, Draw draw) {
@@ -1846,9 +1873,17 @@ static bool BlitEye(int e, const XrRect2Di& rect, XrRect2Di& out) {
         });
     }
     g_arcRect[e] = out;
+    const auto& area=g_eyeTransfer[e];
+    if(area) {
+        return WriteChainImage(g_eye[e],[&](ID3D11Texture2D* dest) {
+            const D3D11_BOX box{area.left,area.top,0,area.right,area.bottom,1};
+            g_ctx11->CopySubresourceRegion(dest,0,box.left,box.top,0,g_shared[e].tex11,0,&box);
+            DrawEyeFeedback(dest,e,g_arcRect[e]);
+            return true;
+        });
+    }
     return BlitToChain(g_eye[e], g_shared[e], e, &g_arcRect[e]);
 }
-static XrRect2Di g_eyeRect[2]; static bool g_eyeRectSet[2];
 void SetEyeRect(int e, int x, int y, int w, int h) { if (e < 0 || e > 1 || w <= 0 || h <= 0) return; g_eyeRect[e] = { { x, y }, { w, h } }; g_eyeRectSet[e] = true; }
 
 // v232: the lowered top strip of the HUD was cut at a fixed row, and a tutorial message crossing that row was split
@@ -2044,7 +2079,7 @@ void EndFrame(const FrameViews& fv, bool submittedEyes, bool loadingPanel,float 
         AddMenuPointer(fv,hq,pointer,layers,layerCount);
     g_hudOn = false; g_retOn = false; g_dotOn = false; g_menuOn = false; g_menuFooterRows=0; g_clkOn = false; g_hpOn = false; g_arcFrame = false;
     g_outlineModel[0]=g_outlineModel[1]=-2;
-    g_ctx11->Flush();
+    FlushFrame();
     XrFrameEndInfo ei{ XR_TYPE_FRAME_END_INFO };
     ei.displayTime = fv.displayTime; ei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
     ei.layerCount = layerCount; ei.layers = layers;
@@ -2098,7 +2133,7 @@ void EndFrameScreen(const FrameViews& fv, ID3D10Texture2D* src, const XrPosef& p
     }
     g_hudOn = false; g_retOn = false;
     if(menu && layerCount)AddMenuPointer(fv,quad,pointer,layers,layerCount);
-    g_ctx11->Flush();
+    FlushFrame();
     XrFrameEndInfo ei{ XR_TYPE_FRAME_END_INFO };
     ei.displayTime = fv.displayTime; ei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
     ei.layerCount = layerCount; ei.layers = layers;
@@ -2200,7 +2235,7 @@ void EndFrameScope(const FrameViews& fv, ID3D10Texture2D* src, const XrPosef& po
         layers[n++]=reinterpret_cast<const XrCompositionLayerBaseHeader*>(&damage);
     }
     g_hudOn = false; g_retOn = false; g_dotOn = false; g_arcFrame=false;
-    g_ctx11->Flush();
+    FlushFrame();
     XrFrameEndInfo ei{ XR_TYPE_FRAME_END_INFO };
     ei.displayTime = fv.displayTime; ei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
     ei.layerCount = n; ei.layers = layers;
@@ -2264,7 +2299,7 @@ void SubmitScreen(ID3D10Texture2D* src, const XrPosef* pose, float width, float 
         }
     }
     if(layerCount)AddMenuPointer(fv,quad,pointer,layers,layerCount);
-    g_ctx11->Flush();
+    FlushFrame();
     XrFrameEndInfo ei{ XR_TYPE_FRAME_END_INFO };
     ei.displayTime = fv.displayTime; ei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
     ei.layerCount = layerCount; ei.layers = layers;

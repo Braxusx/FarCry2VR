@@ -6496,7 +6496,7 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
                 perf::GpuMark(e ? perf::G_EYE1 : perf::G_EYE0);
                 perf::SetPhase(perf::P_HOOKMISC);
                 double tR = NowMs(); (e ? g_prof.eye1 : g_prof.eye0) += tR - tE0;
-                xr::CopyEye(e, g_eyeTex);
+                xr::CopyEye(e, g_eyeTex, !dlssOn && !afwOn && !g_scopeFrame);
                 g_prof.copies += NowMs() - tR;
             } else {
                 o_RenderViewport(self, edx, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13);
