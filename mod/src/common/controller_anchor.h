@@ -42,4 +42,24 @@ template<class Pose> bool PalmPosition(const Pose& grip,Vec3 offset,Vec3& out) {
     const auto rotated=fc2vr::tracking::Add(offset,fc2vr::tracking::Add(fc2vr::tracking::Scale(t,w),cross(axis,t)));
     out=fc2vr::tracking::Add({grip.position.x,grip.position.y,grip.position.z},rotated);return true;
 }
+// An Index binding can be emulated. Use the handle correction only when
+// the runtime supplies Valve's actual grip-to-tip transform. Compare in
+// grip space so neither the headset nor the player's wrist angle matters.
+template<class Pose> bool IndexGeometry(int side,const Pose& grip,const Pose& aim) {
+    if(!fc2vr::authority::FinitePosition(grip) || !fc2vr::authority::FiniteOrientation(grip)
+        || !fc2vr::authority::FinitePosition(aim) || !fc2vr::authority::FiniteOrientation(aim))return false;
+    const auto& q=grip.orientation;
+    const auto& a=aim.orientation;
+    const float mirror=side?-1.f:1.f;
+    // grip * expectedAimFromGrip, from SteamVR valve_controller_knu_1_0.
+    const float x=-.464771165f,y=-mirror*.024408040f,z=-mirror*.008024781f,w=.885057973f;
+    const float dot=a.x*(q.w*x+q.x*w+q.y*z-q.z*y)+a.y*(q.w*y-q.x*z+q.y*w+q.z*x)
+        +a.z*(q.w*z+q.x*y-q.y*x+q.z*w)+a.w*(q.w*w-q.x*x-q.y*y-q.z*z);
+    Vec3 tip;
+    const float norm=(q.x*q.x+q.y*q.y+q.z*q.z+q.w*q.w)*(a.x*a.x+a.y*a.y+a.z*a.z+a.w*a.w);
+    if(dot*dot<.998f*norm || !PalmPosition(grip,{mirror*.002020828f,-.029265436f,-.106185924f},tip))return false;
+    const auto error=tracking::Subtract(tip,{aim.position.x,aim.position.y,aim.position.z});
+    return tracking::DotProduct(error,error)<.012f*.012f;
+}
+
 } // namespace fc2vr::controllers

@@ -4886,7 +4886,7 @@ static xr::HandState SmoothHand(int side, XrTime t,bool palmAnchor,const xr::Inp
     // static calibration to the filtered hand contact point, in metres, before
     // reference/world scaling. Saved weapon rotations and aim axes are intact.
     fc2vr::tracking::Vec3 palm{};
-    const bool indexHandle=g_otherControllerPalms && !h.questTouch && xr::IsIndexController(controller)
+    const bool indexHandle=g_otherControllerPalms && !h.questTouch && xr::UseIndexHandle(controller)
         && !g_controllerFit[controller].adjusted && h.gripValid && h.aimValid;
     h.usingRuntimePalm=!indexHandle && !g_controllerFit[controller].adjusted && palmAnchor && h.palmOffsetValid && h.gripValid
         && fc2vr::controllers::PalmPosition(h.grip,h.palmOffset,palm);

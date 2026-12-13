@@ -18,6 +18,7 @@
 #include "common/xr_swapchain_image.h"
 #include "common/keyed_texture.h"
 #include "common/controller_alignment.h"
+#include "common/controller_bindings.h"
 #include "common/controller_anchor.h"
 #include "common/hand_stabilizer.h"
 #include "../assets/controllers/outlines.h"
@@ -529,7 +530,13 @@ static bool CreateChain(Chain& c, int32_t w, int32_t h, int64_t fmt) {
 }
 
 // ---------------------------------------------------------------- controller input
-// One action set; per-hand subaction paths for the shared actions (Touch and Valve Index interaction profiles).
+// Profiles bind to the same logical actions, regardless of headset or dominant hand.
+namespace pad=fc2vr::controllers;
+static pad::ProfileExtensions g_profileExtensions;
+static const pad::Profile* g_layout[2]{};
+static pad::PadPress g_padPress[2];
+static int g_indexHandle[2]={-1,-1};
+static XrAction g_gripClick{},g_pad{},g_padClick{},g_otherLower{},g_otherUpper{};
 static XrActionSet g_set = XR_NULL_HANDLE;
 static XrAction g_aGrip = XR_NULL_HANDLE, g_aAim = XR_NULL_HANDLE, g_aTrig = XR_NULL_HANDLE, g_aSqueeze = XR_NULL_HANDLE,
                 g_aStick = XR_NULL_HANDLE, g_aStickClick = XR_NULL_HANDLE, g_aBtn1 = XR_NULL_HANDLE, g_aBtn2 = XR_NULL_HANDLE,
@@ -552,7 +559,7 @@ static bool g_preferLeft=false;
 using fc2vr::handedness::useLeft;
 uint64_t ControllerFitIdentity(int side) {return g_fitIdentity[side];}
 // The detected profile belongs to the device; cycling the hologram is visual only.
-bool IsIndexController(int side) { return g_detectedModel[side]==4; }
+bool UseIndexHandle(int side) { return g_indexHandle[side]==1; }
 int SuggestedControllerModel(int side) {return g_detectedModel[side];}
 const char* ControllerModelLabel(int model) {
     return model>=0 && model<8 ? fc2vr::reference::models[model].label : "GRIP AXES";
@@ -561,11 +568,12 @@ void SetControllerOutline(int side,int model) {g_outlineModel[side]=model;}
 static int IdentifyModel(const char* profile) {
     if (!strcmp(profile,"/interaction_profiles/valve/index_controller")) return 4;
     if (strstr(profile,"/htc/vive_controller")) return 5;
-    if (strstr(profile,"/microsoft/motion_")) return 6;
-    if (strstr(profile,"pico4") || strstr(g_fitSystem,"PICO 4") || strstr(g_fitSystem,"Pico 4")) return 7;
+    if (strstr(profile,"/microsoft/motion_") || strstr(profile,"/samsung/odyssey_")) return 6;
+    if (strstr(profile,"/bytedance/pico4_")) return 7;
     if (strstr(profile,"touch_controller_plus") || strstr(profile,"touch_plus")) return 0;
     if (strstr(profile,"touch_controller_pro") || strstr(profile,"touch_pro")) return 3;
     if (!strstr(profile,"/oculus/touch_controller")) return -1;
+    if (strstr(g_fitSystem,"PICO 4") || strstr(g_fitSystem,"Pico 4")) return 7;
     if (strstr(g_fitSystem,"Quest 3")) return 0;
     if (strstr(g_fitSystem,"Quest 2") || strstr(g_fitSystem,"Quest2")) return 1;
     if (strstr(g_fitSystem,"Quest Pro")) return 3;
@@ -609,7 +617,8 @@ static bool InputImpl() {
     if (!Check(p_xrCreateActionSet(g_inst, &si, &g_set), "xrCreateActionSet")) return false;
     g_aGrip = MakeAction("grip_pose", "Grip pose", XR_ACTION_TYPE_POSE_INPUT, true);
     g_aAim = MakeAction("aim_pose", "Aim pose", XR_ACTION_TYPE_POSE_INPUT, true);
-    g_aPalm=g_hasPalmPose ? MakeAction("palm_pose","Palm location",XR_ACTION_TYPE_POSE_INPUT,true) : XR_NULL_HANDLE;
+    g_aPalm=g_wantPalmPose && (g_hasPalmPose || g_profileExtensions.Has("XR_KHR_generic_controller")
+        || g_profileExtensions.Has("XR_BD_ultra_controller_interaction")) ? MakeAction("palm_pose","Palm location",XR_ACTION_TYPE_POSE_INPUT,true) : XR_NULL_HANDLE;
     g_aTrig = MakeAction("trigger", "Trigger", XR_ACTION_TYPE_FLOAT_INPUT, true);
     g_aSqueeze = MakeAction("squeeze", "Grip", XR_ACTION_TYPE_FLOAT_INPUT, true);
     g_aStick = MakeAction("thumbstick", "Thumbstick", XR_ACTION_TYPE_VECTOR2F_INPUT, true);
@@ -619,52 +628,52 @@ static bool InputImpl() {
     g_aMenu = MakeAction("menu", "Menu", XR_ACTION_TYPE_BOOLEAN_INPUT, false);
     g_aHaptic = MakeAction("haptic", "Vibration", XR_ACTION_TYPE_VIBRATION_OUTPUT, true);
     if (!g_aGrip || !g_aAim || !g_aTrig || !g_aSqueeze || !g_aStick || !g_aStickClick || !g_aBtn1 || !g_aBtn2 || !g_aMenu || !g_aHaptic) return false;
-    std::vector<XrActionSuggestedBinding> b;
-    auto add = [&](XrAction a, const char* path) { XrPath p = P(path); if (p) b.push_back({ a, p }); };
-    const char* hs[2] = { "/user/hand/left", "/user/hand/right" };
-    char buf[128];
-    for (int h = 0; h < 2; ++h) {
-        snprintf(buf, sizeof buf, "%s/input/grip/pose", hs[h]); add(g_aGrip, buf);
-        snprintf(buf, sizeof buf, "%s/input/aim/pose", hs[h]); add(g_aAim, buf);
-        snprintf(buf, sizeof buf, "%s/input/trigger/value", hs[h]); add(g_aTrig, buf);
-        snprintf(buf, sizeof buf, "%s/input/squeeze/value", hs[h]); add(g_aSqueeze, buf);
-        snprintf(buf, sizeof buf, "%s/input/thumbstick", hs[h]); add(g_aStick, buf);
-        snprintf(buf, sizeof buf, "%s/input/thumbstick/click", hs[h]); add(g_aStickClick, buf);
-        snprintf(buf, sizeof buf, "%s/output/haptic", hs[h]); add(g_aHaptic, buf);
-    }
-    // Both profiles share grip, aim, sticks, analog inputs and haptics.
-    // Index has A/B on both hands. Its system button belongs to SteamVR;
-    // the existing two-lower-button pause chord remains available.
-    const size_t commonCount=b.size();
-    auto suggest=[&](const char* profile,bool index) {
-        b.resize(commonCount);
-        add(g_aBtn1,index ? "/user/hand/left/input/a/click" : "/user/hand/left/input/x/click");
-        add(g_aBtn2,index ? "/user/hand/left/input/b/click" : "/user/hand/left/input/y/click");
-        add(g_aBtn1,"/user/hand/right/input/a/click");
-        add(g_aBtn2,"/user/hand/right/input/b/click");
-        if (!index) add(g_aMenu,"/user/hand/left/input/menu/click");
-        const auto required=b.size();
-        if (g_aPalm) {
-            add(g_aPalm,"/user/hand/left/input/palm_ext/pose");
-            add(g_aPalm,"/user/hand/right/input/palm_ext/pose");
-        }
+    g_gripClick=MakeAction("grip_click","Digital grip",XR_ACTION_TYPE_BOOLEAN_INPUT,true);
+    g_pad=MakeAction("trackpad","Trackpad",XR_ACTION_TYPE_VECTOR2F_INPUT,true);
+    g_padClick=MakeAction("trackpad_click","Trackpad press",XR_ACTION_TYPE_BOOLEAN_INPUT,true);
+    const bool frame=g_profileExtensions.Has("XR_VALVE_frame_controller_interaction");
+    g_otherLower=frame?MakeAction("other_lower","Opposite lower button",XR_ACTION_TYPE_BOOLEAN_INPUT,true):XR_NULL_HANDLE;
+    g_otherUpper=frame?MakeAction("other_upper","Opposite upper button",XR_ACTION_TYPE_BOOLEAN_INPUT,true):XR_NULL_HANDLE;
+    using A=pad::Action;
+    const XrAction handles[]={g_aGrip,g_aAim,g_aTrig,g_aSqueeze,g_aStick,g_aStickClick,g_aBtn1,g_aBtn2,
+        g_aMenu,g_aHaptic,g_gripClick,g_pad,g_padClick,g_otherLower,g_otherUpper,g_aPalm};
+    static_assert(sizeof handles/sizeof *handles==size_t(A::Count));
+    g_palmBindings=false;
+    unsigned accepted=0;
+    for(const auto& profile:pad::profiles) {
+        if(!g_profileExtensions.Has(profile.extension))continue;
         XrInteractionProfileSuggestedBinding sb{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
-        sb.interactionProfile=P(profile);
-        sb.suggestedBindings=b.data();
-        sb.countSuggestedBindings=static_cast<uint32_t>(b.size());
+        sb.interactionProfile=P(profile.path);
+        if(!sb.interactionProfile)continue;
+        std::vector<XrActionSuggestedBinding> bindings;
+        bool complete=true;
+        unsigned palms=0;
+        pad::Bindings(profile,g_aPalm && (profile.gripSurface || g_hasPalmPose),
+            [&](A action,int side,const char* part) {
+                char path[XR_MAX_PATH_LENGTH];
+                snprintf(path,sizeof path,"/user/hand/%s/%s",side?"right":"left",part);
+                const XrPath input=P(path);
+                const auto handle=handles[size_t(action)];
+                if(!input || !handle) {
+                    if(action!=A::Palm)complete=false;
+                    return;
+                }
+                bindings.push_back({handle,input});
+                if(action==A::Palm)++palms;
+            });
+        if(!complete) {LOG("XR: incomplete action paths for %s",profile.path);continue;}
+        sb.suggestedBindings=bindings.data();
+        sb.countSuggestedBindings=static_cast<uint32_t>(bindings.size());
         auto result=p_xrSuggestInteractionProfileBindings(g_inst,&sb);
-        if (g_aPalm && XR_SUCCEEDED(result)) g_palmBindings=true;
-        if (g_aPalm && XR_FAILED(result)) {
-            sb.countSuggestedBindings=static_cast<uint32_t>(required);
+        if(palms && XR_SUCCEEDED(result))g_palmBindings=true;
+        if(palms && XR_FAILED(result)) {
+            sb.countSuggestedBindings-=palms;
             result=p_xrSuggestInteractionProfileBindings(g_inst,&sb);
         }
-        LOG("XR: suggested %s bindings: %d (%u paths)",profile,int(result),sb.countSuggestedBindings);
-        return XR_SUCCEEDED(result);
-    };
-    g_palmBindings=false;
-    const bool touch=suggest("/interaction_profiles/oculus/touch_controller",false);
-    const bool index=suggest("/interaction_profiles/valve/index_controller",true);
-    if (!touch && !index) return false;
+        LOG("XR: suggested %s bindings: %d (%u paths)",profile.path,int(result),sb.countSuggestedBindings);
+        if(XR_SUCCEEDED(result))++accepted;
+    }
+    if(!accepted)return false;
     for (int h = 0; h < 2; ++h) {
         XrActionSpaceCreateInfo ac{ XR_TYPE_ACTION_SPACE_CREATE_INFO };
         ac.subactionPath = g_hand[h]; ac.poseInActionSpace.orientation.w = 1.0f;
@@ -675,7 +684,7 @@ static bool InputImpl() {
     XrSessionActionSetsAttachInfo ai{ XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO };
     ai.countActionSets = 1; ai.actionSets = &g_set;
     if (!Check(p_xrAttachSessionActionSets(g_sess, &ai), "xrAttachSessionActionSets")) return false;
-    LOG("XR: controller input ready (Touch=%d Index=%d)",touch,index);
+    LOG("XR: controller input ready (%u profiles accepted)",accepted);
     return true;
 }
 
@@ -769,7 +778,7 @@ static void InvalidateInput(const char* reason, bool clearPoses = false,bool pub
     g_supportSqueeze.Update(0);
     const auto nowMs = GetTickCount64();
     for (int h = 0; h < 2; ++h) {
-        g_titleArmed[h]=0;g_titleTrigger[h]=0;
+        g_titleArmed[h]=0;g_titleTrigger[h]=0;g_padPress[h]={};
         g_buttonGate[h].Clear(); g_poseGate[h].Clear();
         g_hs[h] = HandState{};
         // Held visual poses retain their calibration through focus/tracking loss.
@@ -842,6 +851,8 @@ static void ClearControllerProfiles() {
     g_controllerDetection.ClearProfiles();
     for(auto& calibration:g_palmCalibration) calibration.Reset();
     g_controllerProfile[0]=g_controllerProfile[1]=XR_NULL_PATH;
+    g_layout[0]=g_layout[1]=nullptr;
+    g_indexHandle[0]=g_indexHandle[1]=-1;
     g_fitIdentity[0]=g_fitIdentity[1]=0;
     g_detectedModel[0]=g_detectedModel[1]=-1;
     g_profilesDirty=true; g_profileRetryAt=0;
@@ -870,10 +881,12 @@ static void RefreshControllerProfiles() {
             changed=true;
             for (auto& pose : g_poseCache[h]) pose.Clear();
             g_palmCalibration[h].Reset();
+            g_indexHandle[h]=-1;
             LOG("XR: controller alignment %s profile=%s family=%s (per-hand profile)",
                 h ? "right" : "left",name,
                 g_controllerDetection.QuestTouch(h,g_forceQuestTouch) ? "Quest/Touch" : "OpenXR");
         }
+        g_layout[h]=pad::FindProfile(name);
         g_controllerProfile[h]=path;
         g_fitIdentity[h]=FitIdentity(name);
         g_detectedModel[h]=IdentifyModel(name);
@@ -927,6 +940,11 @@ static void SyncInput(XrTime t,FrameViews& views) {
             else { s.grip = visual.pose; s.gripEvidence = evidence; s.gripValid = visual.visualValid; s.gripHeld = visual.held; }
             s.active |= active;
         }
+        if(g_layout[h] && g_layout[h]->layout==pad::Layout::Index && g_indexHandle[h]<0
+            && s.gripEvidence.Tracked() && s.aimEvidence.Tracked()) {
+            g_indexHandle[h]=pad::IndexGeometry(h,s.grip,s.aim);
+            LOG("XR: %s Index binding, Valve grip geometry=%d",h?"right":"left",g_indexHandle[h]);
+        }
         if(g_palmBindings && g_palmSpace[h] && !g_palmCalibration[h].Valid()
             && s.gripEvidence.Tracked() && s.aimEvidence.Tracked()) {
             XrActionStateGetInfo gi{XR_TYPE_ACTION_STATE_GET_INFO};gi.action=g_aPalm;gi.subactionPath=g_hand[h];
@@ -948,13 +966,43 @@ static void SyncInput(XrTime t,FrameViews& views) {
         // Buttons are independent of positional tracking and even pose-action activity.
         bool buttonsActive = false;
         bool triggerActive=false,gripActive=false;
-        s.trigger=GetF(g_aTrig,h,&triggerActive); s.squeeze=GetF(g_aSqueeze,h,&gripActive);
+        const auto* profile=g_layout[h];
+        s.pauseChord=profile && profile->NeedsChord();
+        s.trigger=GetF(g_aTrig,h,&triggerActive);
+        const bool digital=profile && profile->digitalGrip && g_gripClick;
+        if(digital)s.squeeze=GetB(g_gripClick,h,&gripActive)?1.f:0.f;
+        if(!gripActive)s.squeeze=GetF(g_aSqueeze,h,&gripActive);
+        if(!digital && !gripActive && g_gripClick)
+            s.squeeze=GetB(g_gripClick,h,&gripActive)?1.f:0.f;
         s.fitInputsActive=triggerActive && gripActive;
         buttonsActive=triggerActive || gripActive;
         s.stick = GetV(g_aStick,h,&buttonsActive);
         s.stickClick = GetB(g_aStickClick,h,&buttonsActive);
         bool lowerActive=false,upperActive=false;
         s.btn1 = GetB(g_aBtn1,h,&lowerActive); s.btn2 = GetB(g_aBtn2,h,&upperActive);
+        if(profile && (profile->layout==pad::Layout::Motion || profile->layout==pad::Layout::Wand)
+            && g_pad && g_padClick) {
+            bool padActive=false,pressActive=false;
+            const auto xy=GetV(g_pad,h,&padActive);
+            const bool click=GetB(g_padClick,h,&pressActive);
+            const auto key=g_padPress[h].Update(profile->layout,click && padActive,xy.x,xy.y);
+            s.btn1|=key==pad::PadPress::Lower;
+            lowerActive|=pressActive && padActive;
+            if(profile->layout==pad::Layout::Wand) {
+                if(key!=pad::PadPress::Lower)s.stick=xy;
+                s.stickClick|=key==pad::PadPress::Stick;
+            } else {
+                s.btn2|=key==pad::PadPress::Upper;
+                upperActive|=pressActive && padActive;
+            }
+            buttonsActive|=padActive || pressActive;
+        }
+        // Frame X/Y and D-pad Left/Right are shortcuts to the opposite
+        // physical layout. Merge before neutral gating and the handedness swap.
+        if(g_layout[1-h] && g_layout[1-h]->layout==pad::Layout::Frame && g_otherLower && g_otherUpper) {
+            s.btn1|=GetB(g_otherLower,1-h,&lowerActive);
+            s.btn2|=GetB(g_otherUpper,1-h,&upperActive);
+        }
         buttonsActive|=lowerActive || upperActive;
         if(!triggerActive || s.trigger<.25f)g_titleTrigger[h]=0;
         else if(s.trigger>.60f)g_titleTrigger[h]=1;
@@ -1056,7 +1104,8 @@ static void Teardown() {
 static bool InstanceImpl(ID3D10Device* dev10) {
     g_dev10 = dev10;
     if (!LoadLoader()) return false;
-    const char* exts[4] = { XR_KHR_D3D11_ENABLE_EXTENSION_NAME, nullptr, nullptr, nullptr };
+    const char* exts[4+pad::profileCount] = { XR_KHR_D3D11_ENABLE_EXTENSION_NAME };
+    g_profileExtensions={};
     bool debugUtils=false;
     p_xrSessionInsertDebugUtilsLabelEXT=nullptr;
     uint32_t nExt = 1;
@@ -1070,6 +1119,7 @@ static bool InstanceImpl(ID3D10Device* dev10) {
             static char all[4096]; size_t len = 0; all[0] = 0;
             for (auto& e : props) {
                 if (len + strlen(e.extensionName) + 2 < sizeof all) len += snprintf(all + len, sizeof all - len, "%s ", e.extensionName);
+                g_profileExtensions.Offer(e.extensionName);
                 if (!strcmp(e.extensionName, XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME)) g_hasRefreshExt = true;
                 if (!strcmp(e.extensionName,XR_EXT_PALM_POSE_EXTENSION_NAME)) g_hasPalmPose=g_wantPalmPose;
                 if (!strcmp(e.extensionName,XR_EXT_DEBUG_UTILS_EXTENSION_NAME)) debugUtils=true;
@@ -1079,6 +1129,7 @@ static bool InstanceImpl(ID3D10Device* dev10) {
         if (g_hasRefreshExt) exts[nExt++] = XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME;
         if(g_hasPalmPose) exts[nExt++]=XR_EXT_PALM_POSE_EXTENSION_NAME;
         if(debugUtils) exts[nExt++]=XR_EXT_DEBUG_UTILS_EXTENSION_NAME;
+        for(size_t i=0;i<g_profileExtensions.count;++i)exts[nExt++]=g_profileExtensions.names[i];
         LOG("alignment-16: runtime palm extension requested=%d enabled=%d",g_wantPalmPose,g_hasPalmPose);
         char ip[MAX_PATH]; GetModuleFileNameA(GetModuleHandleA("dinput8.dll"), ip, MAX_PATH);
         char* sl = strrchr(ip, '\\'); if (sl) strcpy(sl + 1, "fc2vr.ini");
@@ -1091,6 +1142,12 @@ static bool InstanceImpl(ID3D10Device* dev10) {
     ici.applicationInfo.apiVersion = XR_API_VERSION_1_0;
     ici.enabledExtensionCount = nExt; ici.enabledExtensionNames = exts;
     {   XrResult cr = p_xrCreateInstance(&ici, &g_inst);
+        if(XR_FAILED(cr) && g_profileExtensions.count) {
+            LOG("XR: instance rejected optional controller extensions (%d), retrying core profiles",int(cr));
+            nExt-=uint32_t(g_profileExtensions.count);
+            g_profileExtensions={};ici.enabledExtensionCount=nExt;g_inst=XR_NULL_HANDLE;
+            cr=p_xrCreateInstance(&ici,&g_inst);
+        }
         if(XR_FAILED(cr) && debugUtils) {
             LOG("XR: instance rejected optional capture labels (%d); retrying without them",(int)cr);
             debugUtils=false;ici.enabledExtensionCount=--nExt;g_inst=XR_NULL_HANDLE;
@@ -1325,8 +1382,9 @@ void PollEvents() {
         if (ev.type == XR_TYPE_EVENT_DATA_INTERACTION_PROFILE_CHANGED) {
             const auto* change=(const XrEventDataInteractionProfileChanged*)&ev;
             if (change->session==g_sess) {
-                g_profilesDirty=true; g_profileRetryAt=0;
-                InvalidateInput("controller profile event");
+                // A driver can change devices without changing the emulated profile.
+                ClearControllerProfiles();
+                InvalidateInput("controller profile event",true);
             }
         }
         if (ev.type == XR_TYPE_EVENT_DATA_EVENTS_LOST) {

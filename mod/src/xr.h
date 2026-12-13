@@ -135,6 +135,7 @@ struct HandState {
     bool active = false, gripValid = false, aimValid = false;
     bool questTouch = false; // headset + this hand's interaction profile, captured with its poses
     bool systemRecenter = false;
+    bool pauseChord = false; // Profile has no dedicated menu binding.
     bool palmOffsetValid=false,usingRuntimePalm=false,fittedPalm=false;
     fc2vr::tracking::Vec3 palmOffset{}; // runtime palm relative to raw grip, metres; calibration only
     fc2vr::authority::PoseEvidence gripEvidence{}, aimEvidence{};
@@ -176,7 +177,7 @@ bool FitRoomPresentationStalled();
 void FitRoomEyeReady(XrTime displayTime,int eye); // optional runtime calibration; configure before Init
 // These are render-thread interfaces. The outline always uses the raw grip.
 uint64_t ControllerFitIdentity(int side);
-bool IsIndexController(int side);
+bool UseIndexHandle(int side);
 int SuggestedControllerModel(int side);
 const char* ControllerModelLabel(int model);
 void SetControllerOutline(int side,int model);

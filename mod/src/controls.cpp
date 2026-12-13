@@ -2383,7 +2383,7 @@ static DWORD WINAPI Hook_GetState(DWORD idx, XINPUT_STATE* st) {
         if(g_freecamHandRearm) RearmReturningHands(h,stamp);
         const bool lowerFaceHeld=h[0].btn1 || h[1].btn1;
         bool steamPause=false;
-        if(xr::SteamVrRuntime()) {
+        if(xr::SteamVrRuntime() || h[0].pauseChord || h[1].pauseChord) {
             const unsigned buttons=(h[0].active && h[0].btn1?1u:0u)|(h[1].active && h[1].btn1?2u:0u);
             const auto chord=g_steamPause.Update(stamp.receivedMs,buttons,h[0].active && h[1].active);
             h[0].btn1=(chord.buttons&1)!=0;h[1].btn1=(chord.buttons&2)!=0;

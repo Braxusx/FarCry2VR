@@ -1,5 +1,27 @@
 # Controller compatibility replays
 
+## Offline checks
+
+Build `mod/tests/controller_bindings.cpp` and `mod/tests/model_sights.cpp` as separate C++17 executables with assertions enabled and include paths `mod/src` and `mod/third_party/openxr_include`. Run both. The binding test accepts `dump` to export the profile, extension, side, component path and action index for comparison with [Khronos xr.xml](https://github.com/KhronosGroup/OpenXR-Docs/blob/main/specification/registry/xr.xml) and [Valve's Frame paths](https://partner.steamgames.com/doc/steamhardware/steamframe/input?l=english).
+
+Run the path check from the repository root with a recent copy of the OpenXR registry and a UTF-8 dump.
+
+```powershell
+.\controller_bindings.exe dump | Set-Content -Encoding utf8 bindings.txt
+python tools/check_controller_bindings.py xr.xml bindings.txt
+```
+
+The projection test compares the virtual G3 model's two landmarks with the computed direction at 10 game metres, including mirrored poses and a second-hand turn. It checks the math for the supplied landmarks. It cannot verify where a particular player sees the sights in the headset.
+
+## Hardware checks for the controller test build
+
+1. Start with default bindings and a private test configuration. Record runtime, headset, controller driver version and both reported interaction profiles from the log. For an Index profile, also record the `Valve grip geometry` result on each side.
+2. Check title input, menu select/back, pause, movement, turning, trigger, grip, stick clicks and haptics. With native Frame, test all four face buttons, all D-pad directions, both bumpers, View and Menu. Repeat with left-handed play. Recover from an overlay and reconnect a controller with the buttons released.
+3. In a stationary scene compare the visible sights, dot and centre of repeated in-game impacts with one hand and with support. Check after redrawing, switching models, rolling the wrist and changing hands. Capture both eyes and note the model, distance, and whether a saved sight or hand adjustment was active. Native spread can move individual impacts.
+4. Repeat with existing personal settings. Verify that manual corrections still apply and remain saved across restarts.
+
+## Gameplay replays
+
 Use the Win32 game and an isolated simulator session with a private Documents folder. Keep saves, screenshots and logs outside the source tree. The gameplay runs use the DLL extracted from the candidate launcher. Keep a copy of the deployed INI, the SHA-256 of the deployed DLL in `proxy-sha256.txt`, and the simulator launch receipt or `pid.txt` beside the game log. Enable `DiagLog=1` and `ControllerDiagnostics=1` for the recording. Move any previous log into the evidence directory before starting.
 
 Run the same native scenarios with the Valve Index profile and the Quest 3 Touch profile. The Index simulator profile should include the per-hand handle-to-grip and handle-to-aim transforms. Record the actual OpenXR profile for both hands. A headset name by itself only identifies the headset.

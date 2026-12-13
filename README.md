@@ -4,13 +4,15 @@ A native stereo OpenXR mod for **Far Cry 2**, developed by **Braxus** and **[the
 
 **[Download Far Cry 2 VR 1.2.1 for Steam and GOG](https://github.com/Braxusx/FarCry2VR/releases/download/v1.2.1/FarCry2VR-Launcher_1.2.1.exe)** | [What’s new in 1.2.1](docs/RELEASE_NOTES_1.2.1.md)
 
-The game renders each eye itself through its own engine, with the headset's per-eye projection, so the image has correct depth and scale. It is not a 3D re-projection. Output goes through **OpenXR**. Development and testing used a Meta Quest 3 through Virtual Desktop (VDXR), but any OpenXR runtime should work.
+The game renders each eye itself through its own engine, with the headset's per-eye projection, so the image has correct depth and scale. It is not a 3D re-projection. Output goes through **OpenXR**. Development and testing used a Meta Quest 3 through Virtual Desktop (VDXR). Far Cry 2 is a 32-bit Windows game and needs a PC OpenXR runtime with 32-bit support.
 
 **Already installed?** Close Far Cry 2, open your usual launcher and click **Update to 1.2.1**. The button is available in launcher 1.1.3 and newer. For a first install or an older launcher, use the download above.
 
-**Valve Index controllers** are detected automatically when SteamVR reports the Index profile. The mod uses Valve's handle position for the default fit. A saved manual fit takes priority.
+**Controller test build (after 1.2.1).** The mod reads each hand's OpenXR profile independently. It uses Valve's Index handle offset only when the reported grip and aim poses match the Index geometry. Other controllers use the runtime's palm or grip position. Your saved hand fit takes priority. See [controller layouts](#controller-layouts) for Steam Frame and other controllers.
 
-**Fit your controllers in VR.** Open **Options > VR Settings > Hands and interaction > Calibrate controllers**. From the main menu, the fitting room loads your campaign character. From the pause menu on foot, the game resumes and frees your hands. Hold **grip + trigger** to pin a hand, move the holographic controller until it sits comfortably in the palm, then release either input to save. Repeat for the other hand. Release both hands, then hold **both grips alone for one second** to finish.
+For recognized stock models the visible sights, aiming dot and game aim share the same reference line. Existing per-model adjustments still apply. The game's spread and recoil are unchanged.
+
+**Optional fine-tuning.** Open **Options > VR Settings > Hands and interaction > Calibrate controllers**. From the main menu, the fitting room loads your campaign character. From the pause menu on foot, the game resumes and frees your hands. Hold **grip + trigger** to pin a hand, move the holographic controller until it sits comfortably in the palm, then release either input to save. Repeat for the other hand. Release both hands, then hold **both grips alone for one second** to finish.
 
 On a fresh install, choose your weapon hand and select **Continue with hands-on controls**. Smooth turning and in-game tutorial cards are already enabled. When upgrading, **Continue** keeps your saved controls. Choose **Customize button controls** for button reloads and snap turning, or **Customize hands-on controls** to adjust the immersive preset. You can return to **Options > VR Settings > Play style setup** later.
 
@@ -115,7 +117,7 @@ The starter car can still be locked after you repair the engine. The opening mis
 
 With **Empty grip interacts** enabled in VR Settings, face a door or usable object and squeeze either empty hand's grip within reach. The **Doors and objects** tutorial shows this once. With grip interaction off, press your **Use** button (**A** by default).
 
-1. Press **Menu on the left controller** to pause. On SteamVR, press **A and X together**. Your current objectives are on the first notebook page. Return here whenever you miss an update.
+1. Use **Menu** or the [pause shortcut for your controllers](#controller-layouts). Your current objectives are on the first notebook page. Return here whenever you miss an update.
 2. Press **B** to resume. When asked, press **Y** to take out the paper map. Tap **B** to cycle its scales until the game asks you to put it away, then press **Y** again. If you changed your on-foot bindings, use **Map**, **Reload**, then **Map**.
 3. Press **A** on **Continue** when the sprint tip appears. Once the car is repaired and the map lesson is finished, wait for the phone tip. Press **A** on **OK**, then press **Map** to answer when it rings. The car becomes available when the call ends.
 
@@ -168,7 +170,26 @@ These shortcuts use the physical right stick in either handedness mode and are a
 | `RadioVolume` | 0.6 | Starting volume, 0 to 1 |
 | `RadioHoldMs` | 1000 | How long to hold the stick for next / previous track, in milliseconds |
 
-## Controls (Quest controllers, on foot)
+## Controller layouts
+
+The test build suggests these controls to OpenXR at startup. The runtime selects a profile for each connected controller. Custom SteamVR bindings can override the suggestions. The table uses the same A, B, X and Y names as the game.
+
+| Reported layout | A and B | X and Y | Pause |
+|---|---|---|---|
+| Touch and similar layouts | Right A and B | Left X and Y | Left Menu |
+| Index | Right A and B | Left A and B | Both A buttons together |
+| Steam Frame | Right A and B or D-pad Left and Right | Right X and Y or D-pad Down and Up | View or Menu |
+| OpenXR Generic | Right primary and secondary | Left primary and secondary | Both primary buttons together |
+| Vive wands | Right centre pad click and Menu | Left centre pad click and Menu | Both centre clicks together |
+| Windows Mixed Reality and Odyssey | Click lower and upper right pad | Click lower and upper left pad | Either Menu |
+
+On **Steam Frame** the bumpers also act as clicks of the corresponding sticks. The Windows game runs on the PC. [SteamVR](https://partner.steamgames.com/doc/steamhardware/steamframe/input?l=english) can also supply Generic or Touch compatibility bindings when the native Frame profile is unavailable. In that case use the layout SteamVR supplies.
+
+On **Vive wands**, slide on the pads to move and turn. An outer click acts as a stick press. A click keeps its initial function until release. On SteamVR, pressing the two lower face buttons together (A and X in game terms) also pauses.
+
+The mod also offers bindings for Vive Cosmos and Focus 3, HP, PICO Neo3, PICO 4 and Ultra, Varjo XR-4, OPPO and YVR when the runtime advertises them. Varjo uses A and B on each hand. Third-party controllers such as [Shiftall GripVR](https://support.shiftall.net/manual/en/grip-vr/) need their SteamVR driver and use the layout that driver exposes. A matching profile requires tracked grip and aim poses plus the corresponding physical inputs.
+
+## Controls on foot
 
 Choose **Weapon hand** on the first VR controls screen or later in **VR Settings → Hands and interaction**. The table below describes right-handed play. Choosing **Left** moves the weapon, firing trigger and tools to your left hand. Your right hand supports the weapon, reloads and reaches for ammunition. Shoulder and hip holsters switch sides. Movement stays on the left stick, turning stays on the right stick, and named face buttons keep their bindings.
 
@@ -186,7 +207,7 @@ At **Press any key to continue**, squeeze either trigger or press A, B, X, or Y.
 | Y | Open the map and GPS or answer a ringing phone. With manual mortar reloads, Y also changes the shell in your left hand. The map is available again after you lift or stow the mortar. |
 | Left grip | Support a weapon or grab an object. |
 | Right grip | Draw from a holster. Grip in front of you with the map open to take out the monocular. |
-| Menu | Pause. On SteamVR, press A and X together. |
+| Menu | Pause. See [controller layouts](#controller-layouts) for shortcuts. |
 
 With **Grab to climb** enabled, touch a wall, tree, boulder or bridge, squeeze an empty hand and pull it down. Reach for another surface with your free hand to continue. Pull a low hold down to climb over a ledge.
 
