@@ -2,13 +2,13 @@
 
 A native stereo OpenXR mod for **Far Cry 2**, developed by **Braxus** and **[thefreemike](https://github.com/thefreemike31)**.
 
-**[Download Far Cry 2 VR 1.2.1 for Steam and GOG](https://github.com/Braxusx/FarCry2VR/releases/download/v1.2.1/FarCry2VR-Launcher_1.2.1.exe)** | [What’s new in 1.2.1](docs/RELEASE_NOTES_1.2.1.md)
+**[Download Far Cry 2 VR 1.2.2 for Steam and GOG](https://github.com/Braxusx/FarCry2VR/releases/download/v1.2.2/FarCry2VR-Launcher_1.2.2.exe)** | [What’s new in 1.2.2](docs/RELEASE_NOTES_1.2.2.md)
 
 The game renders each eye itself through its own engine, with the headset's per-eye projection, so the image has correct depth and scale. It is not a 3D re-projection. Output goes through **OpenXR**. Development and testing used a Meta Quest 3 through Virtual Desktop (VDXR). Far Cry 2 is a 32-bit Windows game and needs a PC OpenXR runtime with 32-bit support.
 
-**Already installed?** Close Far Cry 2, open your usual launcher and click **Update to 1.2.1**. The button is available in launcher 1.1.3 and newer. For a first install or an older launcher, use the download above.
+**Already installed?** Close Far Cry 2, open your usual launcher and click **Update to 1.2.2**. The button is available in launcher 1.1.3 and newer. For a first install or an older launcher, use the download above.
 
-**Controller test build (after 1.2.1).** The mod reads each hand's OpenXR profile independently. It uses Valve's Index handle offset only when the reported grip and aim poses match the Index geometry. Other controllers use the runtime's palm or grip position. Your saved hand fit takes priority. See [controller layouts](#controller-layouts) for Steam Frame and other controllers.
+**Controller compatibility.** The mod reads each hand's OpenXR profile independently. It uses Valve's Index handle offset only when the reported grip and aim poses match the Index geometry. Other controllers use the runtime's palm or grip position. Your saved hand fit takes priority. See [controller layouts](#controller-layouts) for Steam Frame and other controllers.
 
 For recognized stock models the visible sights, aiming dot and game aim share the same reference line. Existing per-model adjustments still apply. The game's spread and recoil are unchanged.
 
@@ -74,6 +74,14 @@ Far Cry 2 is a **32-bit** game, so it needs an OpenXR runtime that supports 32-b
 - The launcher's **Overview** page has a **VR runtime** section. It says whether the runtime set up for 32-bit games is usable, and lets you pick any installed runtime that supports 32-bit games for Far Cry 2 only.
 - For Meta Air Link or a Quest Link cable, connect the headset to the PC, then choose **Overview → VR runtime → Meta Quest Link (Air Link / USB)** if you want the game to use Meta directly. Press **A** at the title screen. You can point the controller anywhere for this first press.
 - Runtimes known to work: Virtual Desktop (VDXR), and SteamVR 2.17 or later set as the OpenXR runtime in SteamVR's settings. Pimax headsets can run through SteamVR.
+
+### Ubisoft Connect startup
+
+If Ubisoft Connect hands off to the original game executable, **Overview** shows the last recorded startup on supported installations. A reading around 2047 MiB means that process had about 2 GB of address space. This is separate from how much RAM your PC has.
+
+For a recognized Ubisoft Connect installation with the supported Steam engine layout, install or update the mod first. If the handoff is limited to 2 GB, open the 1.2.2 launcher and select **Enable 4 GB for Ubisoft Connect**. Confirm only if you want to back up and change the original `FarCry2.exe`. The launcher verifies the backup and both executables. Standard installation leaves the original alone.
+
+Use **Restore original EXE** before verifying game files or changing launchers. Uninstall also restores a verified backup. If the game or backup has changed, the launcher keeps both files for review. This option has been checked with a test executable. It does not guarantee that an OpenXR runtime will start.
 
 ## Set Far Cry 2 to DirectX 10 (required)
 
@@ -173,7 +181,7 @@ These shortcuts use the physical right stick in either handedness mode and are a
 
 ## Controller layouts
 
-The test build suggests these controls to OpenXR at startup. The runtime selects a profile for each connected controller. Custom SteamVR bindings can override the suggestions. The table uses the same A, B, X and Y names as the game.
+The mod suggests these controls to OpenXR at startup. The runtime selects a profile for each connected controller. Custom SteamVR bindings can override the suggestions. The table uses the same A, B, X and Y names as the game.
 
 | Reported layout | A and B | X and Y | Pause |
 |---|---|---|---|
@@ -183,6 +191,8 @@ The test build suggests these controls to OpenXR at startup. The runtime selects
 | OpenXR Generic | Right primary and secondary | Left primary and secondary | Both primary buttons together |
 | Vive wands | Right centre pad click and Menu | Left centre pad click and Menu | Both centre clicks together |
 | Windows Mixed Reality and Odyssey | Click lower and upper right pad | Click lower and upper left pad | Either Menu |
+
+**Steam Frame support is experimental.** The bindings have passed software checks. We still need confirmation from someone using physical Frame controllers. If you have a pair, please try the defaults, change one mapping, and tell us which inputs and aiming behaviour worked for you.
 
 With the native **Steam Frame** profile, D-pad Left and Right select the primary and sidearm slots. Right X selects the special slot and right Y selects the machete. In hold-to-grab mode keep the weapon grip squeezed. The left bumper toggles the flashlight and the right bumper cycles throwable type. **View** starts unassigned. The stick clicks keep their usual functions.
 

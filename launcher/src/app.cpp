@@ -303,7 +303,9 @@ static void CheckForUpdate() {
 static void StartOp(const char* op, bool deleteIni, std::string version = {}) {
     if (g_app.busy) return;
     g_app.busy = true;
-    g_app.busyText = version.empty() ? "Removing Far Cry 2 VR..." : version == kModVersion ?
+    g_app.busyText = !strcmp(op,"install-ubi4gb") ? "Preparing 4 GB access..." :
+        !strcmp(op,"restore-ubi4gb") ? "Restoring FarCry2.exe..." :
+        version.empty() ? "Removing Far Cry 2 VR..." : version == kModVersion ?
         "Installing Far Cry 2 VR " + version + "..." : "Preparing and installing Far Cry 2 VR " + version + "...";
     g_app.haveReport = false; g_app.notice.clear();
     Game g = g_app.game; std::string o = op;
@@ -503,6 +505,25 @@ static void PageOverviewDraw(HWND hwnd) {
                 theme::Wrapped(label.c_str(), theme::Faded());
             }
             if (ImGui::SmallButton("Check for updates")) CheckForUpdate();
+        }
+        if (SupportsUbisoft4GB(g_app.game)) {
+            if (!s.lastStartup.empty()) StatusLine(s.lastStartupLarge ? '+' : '!', s.lastStartup.c_str());
+            if (!s.error4GB.empty()) StatusLine('x', s.error4GB.c_str());
+            else if (s.ready4GB) StatusLine('+', "Both game executables have 4 GB access.");
+            else if (hasInstall && current == kModVersion) {
+                theme::Wrapped("If Ubisoft Connect starts FarCry2.exe with only 2 GB, you can enable 4 GB access for that file too.",theme::Faded());
+                if (theme::Button("Enable 4 GB for Ubisoft Connect",false,can) &&
+                    MessageBoxW(hwnd,L"Back up FarCry2.exe and enable 4 GB access?\n\n"
+                        L"This reinstalls the bundled VR mod and changes the original game executable. "
+                        L"Use Restore original EXE or uninstall with this launcher to undo it. "
+                        L"Restore before verifying game files or switching launchers.",
+                        L"Far Cry 2 VR - Ubisoft Connect",MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)==IDYES)
+                    StartOp("install-ubi4gb",false);
+            }
+            if (s.backup4GB && theme::Button("Restore original EXE",false,can && s.error4GB.empty()) &&
+                MessageBoxW(hwnd,L"Restore the verified backup of FarCry2.exe? The VR mod and your settings will stay installed.",
+                    L"Far Cry 2 VR - Ubisoft Connect",MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)==IDYES)
+                StartOp("restore-ubi4gb",false);
         }
         if (g_app.confirmUninstall && hasInstall) {
             ImGui::Dummy(ImVec2(1, 2));

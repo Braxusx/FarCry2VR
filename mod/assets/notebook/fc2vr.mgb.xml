@@ -6195,10 +6195,10 @@
           <USERDATA name="fcvr_note"><PROPERTIES /></USERDATA>
           <KEYFRAMES>
             <Keyframe name="note_idle" IDX="0" INTERPOLATION="None">
-              <TextState INTERPOLATIONFLAGS="0" STATECOLOR="FF100F0D" ROTATION="0" ORIGIN.x="0" ORIGIN.y="0" LEFT="83" RIGHT="475" TOP="639" BOTTOM="692" OFFSETY="0" ABSOFFSETY="0" SHADOWCOLOR="FF000000" HEIGHT="21" SHADOWOFFSETX="0" SHADOWOFFSETY="0" LEADING="24" TRACKING="0" />
+              <TextState INTERPOLATIONFLAGS="0" STATECOLOR="FF100F0D" ROTATION="0" ORIGIN.x="0" ORIGIN.y="0" LEFT="548" RIGHT="940" TOP="170" BOTTOM="583" OFFSETY="0" ABSOFFSETY="0" SHADOWCOLOR="FF000000" HEIGHT="24" SHADOWOFFSETX="0" SHADOWOFFSETY="0" LEADING="28" TRACKING="0" />
             </Keyframe>
           </KEYFRAMES>
-          <Text useStringTable="false" STRING="Select, release, press a button.&#10;Apply saves. B discards edits." ALIGNMENTX="LEFT" ALIGNMENTY="TOP" WRAPPING="true" CLIPPING="true" ELLIPSIS="false" AUTOSIZED="false" BOLD="false" ITALICS="false" UNDERLINED="false" BLENDINGMODE="Normal" ALPHABLENDFIRST="false">
+          <Text useStringTable="false" STRING="Select a row with A or the&#10;pointer trigger. Release it,&#10;then press a new button.&#10;&#10;Buttons in use swap places.&#10;&#10;While listening, squeeze the&#10;support grip to clear a row.&#10;Pull the pointer trigger&#10;to cancel.&#10;&#10;Apply saves your changes.&#10;B leaves without saving." ALIGNMENTX="LEFT" ALIGNMENTY="TOP" WRAPPING="true" CLIPPING="true" ELLIPSIS="false" AUTOSIZED="false" BOLD="false" ITALICS="false" UNDERLINED="false" BLENDINGMODE="Normal" ALPHABLENDFIRST="false">
             <FONTFAMILY present="true" id="#5B34AD62" PACKAGE="\fonts.mgb" />
           </Text>
         </Element>
@@ -12180,7 +12180,7 @@
               <TextState INTERPOLATIONFLAGS="0" STATECOLOR="FF100F0D" ROTATION="0" ORIGIN.x="0" ORIGIN.y="0" LEFT="83" RIGHT="475" TOP="220" BOTTOM="692" OFFSETY="0" ABSOFFSETY="0" SHADOWCOLOR="FF000000" HEIGHT="24" SHADOWOFFSETX="0" SHADOWOFFSETY="0" LEADING="28" TRACKING="0" />
             </Keyframe>
           </KEYFRAMES>
-          <Text useStringTable="false" STRING="Select a row, then release.&#10;Press one button. Used buttons&#10;swap. Support grip clears.&#10;Pointer trigger cancels.&#10;&#10;Hold the free support grip.&#10;Click the right stick to stow&#10;or draw. Hold the click for&#10;1 second to reset gun pose.&#10;&#10;With the map open,&#10;tap Reload to change scale.&#10;Squeeze the right grip.&#10;Raise the monocular to your eye." ALIGNMENTX="LEFT" ALIGNMENTY="TOP" WRAPPING="true" CLIPPING="true" ELLIPSIS="false" AUTOSIZED="false" BOLD="false" ITALICS="false" UNDERLINED="false" BLENDINGMODE="Normal" ALPHABLENDFIRST="false">
+          <Text useStringTable="false" STRING="Select a row, then release.&#10;Press one button. Used buttons&#10;swap. Support grip clears.&#10;Pointer trigger cancels.&#10;&#10;Hold the free support grip.&#10;Click the right stick to stow&#10;or draw. Hold the click for&#10;1 second to reset gun pose.&#10;&#10;With the map open,&#10;tap Reload to change scale.&#10;Squeeze the right grip.&#10;Lift it to your eye." ALIGNMENTX="LEFT" ALIGNMENTY="TOP" WRAPPING="true" CLIPPING="true" ELLIPSIS="false" AUTOSIZED="false" BOLD="false" ITALICS="false" UNDERLINED="false" BLENDINGMODE="Normal" ALPHABLENDFIRST="false">
             <FONTFAMILY present="true" id="#5B34AD62" PACKAGE="\fonts.mgb" />
           </Text>
         </Element>

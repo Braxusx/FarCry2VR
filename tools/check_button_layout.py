@@ -15,7 +15,10 @@ def check(path, actions):
     rect = note.find('.//TextState').attrib
     lines = page.find('.//Text').attrib['STRING'].splitlines()
     top, bottom = int(rect['TOP']), int(rect['BOTTOM'])
-    assert ys[-1] + 28 <= top, (path, ys[-1], top)
+    # The label column ends above the lower edge of the visible page.
+    # Position instructions on the facing page, outside the label column.
+    assert ys[-1] <= 606 and 548 <= int(rect['LEFT']) < int(rect['RIGHT']) <= 940
+    assert 150 <= top < bottom <= 606
     assert top + int(rect['HEIGHT']) + (len(lines)-1)*int(rect['LEADING']) <= bottom
     print(f'{path.name} fits {len(ys)} rows, final row at {ys[-1]}, note at {top}..{bottom}')
 

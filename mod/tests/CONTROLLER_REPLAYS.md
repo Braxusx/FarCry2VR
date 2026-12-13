@@ -16,7 +16,7 @@ The projection test compares the virtual G3 model's two landmarks with the compu
 
 The capture replay covers 15 actions, 16 inputs and Off. It exercises neutral rearming, both menu buttons, simultaneous presses, held inputs, connection gaps, timeout, clear, cancel and a staged swap. The layout check measures both authored canvases. Check actual text wrapping, focus, pointer hits and saving in the headset.
 
-## Hardware checks for the controller test build
+## Hardware checks for controller compatibility
 
 1. Start with default bindings and a private test configuration. Record runtime, headset, controller driver version and both reported interaction profiles from the log. For an Index profile, also record the `Valve grip geometry` result on each side.
 2. Check title input, menu select/back, pause, movement, turning, trigger, grip, stick clicks and haptics. With native Frame, test all four face buttons, all D-pad directions, both bumpers, View and Menu. Repeat with left-handed play. Recover from an overlay and reconnect a controller with the buttons released.

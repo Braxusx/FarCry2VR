@@ -22,7 +22,13 @@ inline constexpr wchar_t ProxyBackup[] = L"dinput8.dll.fc2vr-backup";
 inline constexpr wchar_t SharedRuntimeLedger[] = L"fc2vr_shared_files.txt";
 enum class DriverPatch { Stock, Installed, External, Recovery, Overridden, Unsupported };
 
+inline bool SupportsUbisoft4GB(const Game& g) {
+    return g.valid && g.store == StoreUbisoft && g.build == BuildSteam;
+}
+
 struct State {
+    bool backup4GB = false, ready4GB = false, lastStartupLarge = false;
+    std::string error4GB, lastStartup;
     DriverPatch driverPatch = DriverPatch::Unsupported;
     bool installed = false;       // verified Far Cry 2 VR proxy present
     bool foreignDinput = false;   // a dinput8.dll that isn't ours (another mod)
@@ -56,7 +62,7 @@ Game Inspect(const std::wstring& dir);   // accepts the game folder or its bin f
 State Check(const Game& g);
 bool GameRunning();
 
-Report Install(const Game& g);
+Report Install(const Game& g, bool prepareUbisoft = false);
 Report Uninstall(const Game& g, bool deleteIni);
 // runs the operation in an elevated copy of the launcher when the folder needs admin rights
 Report RunOperation(const Game& g, const char* op, bool deleteIni);

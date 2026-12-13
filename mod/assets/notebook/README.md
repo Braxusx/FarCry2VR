@@ -41,7 +41,7 @@ this does not imply endorsement by FCSE's author.
   runtime's visibility bit and breaks native widget initialization.
 - There are 20 addressable rows, but only **17 visibly usable** rows within the
   notebook frame. Button mapping uses 15 action buttons plus Apply and Discard.
-  The two-line note begins at 639, below the last row. Check both layouts with
+  Instructions sit on the facing page so they stay clear of the bottom edge. Check both layouts with
   `python tools/check_button_layout.py`. The longer explanations have a
   separate two-column Button guide, with text below the Back button.
 - Normal canvas: 1024 by 768, display offset 32,24. Widescreen: 1280 by 800,

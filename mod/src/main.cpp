@@ -7497,6 +7497,39 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved) {
             LOG("FC2VR loaded (" FC2VR_VERSION "; build " __DATE__ " " __TIME__ ", module=%s)", modulePath);
             LogVA("startup");
         }
+        // Record the address space of the process that loaded the VR mod.
+        // A store handoff can start a different executable from the one we requested.
+        {
+            char path[MAX_PATH]{}, status[MAX_PATH]{};
+            MEMORYSTATUSEX ms{ sizeof(ms) };
+            const auto base = reinterpret_cast<const BYTE*>(GetModuleHandleW(nullptr));
+            const auto dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+            const auto pe = reinterpret_cast<const IMAGE_NT_HEADERS32*>(base + dos->e_lfanew);
+            const bool large = (pe->FileHeader.Characteristics & IMAGE_FILE_LARGE_ADDRESS_AWARE) != 0;
+            const DWORD n = GetModuleFileNameA(nullptr, path, MAX_PATH);
+            if (n && n < MAX_PATH && GlobalMemoryStatusEx(&ms)) {
+                const char* slash = strrchr(path, '\\');
+                const char* name = slash ? slash+1 : path;
+                const unsigned total = unsigned(ms.ullTotalVirtual >> 20);
+                LogWrite("startup: exe=%s pid=%lu LAA=%d address=%u MiB", name, GetCurrentProcessId(), int(large), total);
+                // Only Ubisoft Connect installs request an Overview readout.
+                bool report=false;
+                const int length=snprintf(status, MAX_PATH, "%sfc2vr_install.txt", g_dir);
+                if (length>0 && length<MAX_PATH) {
+                    if (FILE* receipt=fopen(status,"r")) {
+                        char line[96];
+                        while(fgets(line,sizeof(line),receipt)) if(!strcmp(line,"ubisoft-startup=1\n")) {report=true;break;}
+                        fclose(receipt);
+                    }
+                }
+                if (report && snprintf(status, MAX_PATH, "%sfc2vr_4gb.txt", g_dir) < MAX_PATH) {
+                    if (FILE* f = fopen(status, "w")) {
+                        fprintf(f, "%s %d %u\n", name, int(large), total);
+                        fclose(f);
+                    }
+                }
+            }
+        }
         {   // Apply the game's processor limit before Dunia starts.
             int lim = (int)GetPrivateProfileIntA("VR", "CoreLimit", 16, ip);
             DWORD_PTR pm = 0, sm = 0;

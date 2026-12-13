@@ -341,9 +341,11 @@ static const char* LegacyVersion(const std::string& digest) {
     for (const auto& release : releases) if (digest == release.digest) return release.version;
     return nullptr;
 }
+static void ReadUbisoftState(const Game& g, State& s);
 State Check(const Game& g) {
     State s;
     if (!g.valid) return s;
+    ReadUbisoftState(g, s);
     s.driverPatch = InspectDriverPatch(g);
     std::string rec, bytes;
     ReadFileAll(Join(g.bin, kRecord), rec);
@@ -355,6 +357,7 @@ State Check(const Game& g) {
     const auto payload = Payload(IDR_DINPUT8);
     const bool matchesPayload = readable && payload.data && bytes.size() == payload.size
         && !memcmp(bytes.data(), payload.data, bytes.size());
+    s.ready4GB = s.ready4GB && matchesPayload;
     bool ours = matchesPayload;
     if (readable && !ours) {
         try {
@@ -410,18 +413,144 @@ bool SaveIniSettings(const Game& g, const std::vector<std::pair<std::string,std:
     error="Couldn't save fc2vr.ini: "+ErrText(reason);
     return false;
 }
-// FarCry2VR.exe: FarCry2.exe with the large-address-aware flag (4 GB of address space for the 32-bit game)
+// Prepare both names identically, including the PE checksum. Already large-aware
+// originals stay byte-for-byte intact, even when they have no checksum.
+static bool PrepareLargeAddress(std::string& exe) {
+    if (exe.size() < 0x200 || exe.compare(0, 2, "MZ")) return false;
+    uint32_t pe;
+    memcpy(&pe, &exe[0x3c], sizeof(pe));
+    if (pe < 64 || pe > exe.size() - sizeof(IMAGE_NT_HEADERS32)) return false;
+    IMAGE_NT_HEADERS32 nt;
+    memcpy(&nt, &exe[pe], sizeof(nt));
+    if (nt.Signature != IMAGE_NT_SIGNATURE || nt.FileHeader.Machine != IMAGE_FILE_MACHINE_I386 ||
+        nt.FileHeader.SizeOfOptionalHeader < sizeof(IMAGE_OPTIONAL_HEADER32) ||
+        nt.OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR32_MAGIC ||
+        !(nt.FileHeader.Characteristics & IMAGE_FILE_EXECUTABLE_IMAGE) ||
+        (nt.FileHeader.Characteristics & IMAGE_FILE_DLL)) return false;
+    if (nt.FileHeader.Characteristics & IMAGE_FILE_LARGE_ADDRESS_AWARE) return true;
+    nt.FileHeader.Characteristics |= IMAGE_FILE_LARGE_ADDRESS_AWARE;
+    nt.OptionalHeader.CheckSum = 0;
+    memcpy(&exe[pe], &nt, sizeof(nt));
+    uint32_t sum = 0;
+    for (size_t i = 0; i < exe.size(); i += 2) {
+        sum += uint8_t(exe[i]);
+        if (i+1 < exe.size()) sum += uint32_t(uint8_t(exe[i+1])) << 8;
+        sum = (sum & 0xffff) + (sum >> 16);
+    }
+    nt.OptionalHeader.CheckSum = (sum & 0xffff) + (sum >> 16) + uint32_t(exe.size());
+    memcpy(&exe[pe], &nt, sizeof(nt));
+    return true;
+}
+static bool Matches(const std::wstring& path, const std::string& expected) {
+    std::string actual;
+    return ReadFileAll(path, actual) && actual == expected;
+}
 static DWORD MakeVrExe(const Game& g) {
-    std::string exe; if (!ReadFileAll(Join(g.bin, L"FarCry2.exe"), exe) || exe.size() < 0x200) return ERROR_FILE_NOT_FOUND;
-    uint32_t pe = *(uint32_t*)&exe[0x3C]; if (pe > exe.size() - 0x60 || memcmp(&exe[pe], "PE\0\0", 4)) return ERROR_BAD_FORMAT;
-    *(uint16_t*)&exe[pe + 22] |= 0x0020;
-    uint32_t co = pe + 24 + 64; *(uint32_t*)&exe[co] = 0;
-    uint64_t sum = 0; size_t n = exe.size() & ~(size_t)1;
-    for (size_t i = 0; i < n; i += 2) { sum += *(uint16_t*)&exe[i]; sum = (sum & 0xFFFF) + (sum >> 16); }
-    if (exe.size() & 1) { sum += (uint8_t)exe.back(); sum = (sum & 0xFFFF) + (sum >> 16); }
-    sum = (sum & 0xFFFF) + (sum >> 16); sum += exe.size();
-    *(uint32_t*)&exe[co] = (uint32_t)sum;
-    return WriteAtomic(Join(g.bin, L"FarCry2VR.exe"), exe.data(), exe.size());
+    std::string exe;
+    if (!ReadFileAll(Join(g.bin, L"FarCry2.exe"), exe)) return ERROR_READ_FAULT;
+    if (!PrepareLargeAddress(exe)) return ERROR_BAD_FORMAT;
+    const auto path = Join(g.bin, L"FarCry2VR.exe");
+    const auto error = WriteAtomic(path, exe.data(), exe.size());
+    if (error) return error;
+    return Matches(path, exe) ? ERROR_SUCCESS : ERROR_CRC;
+}
+
+// A backup's filename records its original SHA-256. Never replace a different
+// game update or remove an unrelated backup, even after an interrupted install.
+struct UbisoftExe {
+    std::wstring path, backup;
+    std::string live, original, prepared;
+    bool ready() const { return !prepared.empty() && live == prepared; }
+
+    std::string InspectFiles(const Game& g) {
+        path = Join(g.bin, L"FarCry2.exe");
+        const auto prefix = path + L".fc2vr-4gb-";
+        WIN32_FIND_DATAW fd{};
+        HANDLE h = FindFirstFileW((prefix + L"*.bak").c_str(), &fd);
+        if (h != INVALID_HANDLE_VALUE) {
+            backup = Join(g.bin, fd.cFileName);
+            const bool ambiguous = FindNextFileW(h, &fd) || GetLastError() != ERROR_NO_MORE_FILES;
+            FindClose(h);
+            if (ambiguous) return "Multiple 4 GB backups found. No file was selected.";
+        } else if (GetLastError() != ERROR_FILE_NOT_FOUND) return "Unable to check for a 4 GB backup.";
+        if (!ReadFileAll(path, live)) return "Couldn't read FarCry2.exe.";
+        if (backup.empty()) original = live;
+        else if (!ReadFileAll(backup, original) || original.empty()) return "Can't read the original FarCry2.exe backup.";
+        try {
+            if (!backup.empty() && backup != prefix + Widen(assets::Sha256(original.data(), original.size())) + L".bak")
+                return "The FarCry2.exe backup failed verification. Both files were kept.";
+        } catch (const std::exception&) { return "Could not verify the FarCry2.exe backup."; }
+        prepared = original;
+        if (!PrepareLargeAddress(prepared)) return "FarCry2.exe isn't a supported 32-bit game executable.";
+        if (!backup.empty() && original == prepared) return "Unexpected 4 GB backup. Both files were kept.";
+        if (live != original && live != prepared) return "FarCry2.exe has changed since the backup. Both files were kept.";
+        return {};
+    }
+    // Stage on the same volume, verify all bytes, then replace just the selected filename.
+    std::string Replace(const std::wstring& source, const std::string& expected) {
+        const auto stage = path + L".fc2vr-stage-" + std::to_wstring(GetCurrentProcessId());
+        if (!CopyFileW(source.c_str(), stage.c_str(), TRUE)) return "Couldn't stage FarCry2.exe. " + ErrText(GetLastError());
+        if (!Matches(stage, expected) || !Matches(path, live) || !Matches(backup, original) || GameRunning()) {
+            DeleteFileW(stage.c_str());
+            return "The game files changed or are in use. The backup was kept.";
+        }
+        if (!MoveFileExW(stage.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            const auto error = GetLastError();
+            DeleteFileW(stage.c_str());
+            return "Couldn't replace FarCry2.exe. " + ErrText(error);
+        }
+        if (!Matches(path, expected)) return "FarCry2.exe failed verification. The backup was kept.";
+        return {};
+    }
+    std::string Apply(const Game& g) {
+        const auto vr = Join(g.bin, L"FarCry2VR.exe");
+        if (!Matches(vr, prepared) || !Matches(path, live)) return "The two game files don't match. Please reinstall.";
+        if (ready()) return {};
+        if (backup.empty()) {
+            try { backup = path + L".fc2vr-4gb-" + Widen(assets::Sha256(original.data(), original.size())) + L".bak"; }
+            catch (const std::exception&) { return "Could not verify the original game file."; }
+            if (!CopyFileW(path.c_str(), backup.c_str(), TRUE) || !Matches(backup, original))
+                return "Couldn't create a verified backup. FarCry2.exe was left alone.";
+        }
+        return Replace(vr, prepared);
+    }
+    std::string Restore() {
+        if (backup.empty()) return {};
+        if (live != original) {
+            const auto error = Replace(backup, original);
+            if (!error.empty()) return error;
+        }
+        if (!Matches(path, original) || !Matches(backup, original) || !DeleteFileW(backup.c_str()))
+            return "Could not finish verifying and retiring the backup. Check the game folder.";
+        return {};
+    }
+};
+static void ReadUbisoftState(const Game& g, State& s) {
+    if (!SupportsUbisoft4GB(g)) return;
+    UbisoftExe files;
+    s.error4GB = files.InspectFiles(g);
+    s.backup4GB = !files.backup.empty();
+    s.ready4GB = s.error4GB.empty() && files.ready() && Matches(Join(g.bin,L"FarCry2VR.exe"),files.prepared);
+    char name[32]{}, line[80]{};
+    unsigned flag = 0, total = 0;
+    const auto result = Join(g.bin, L"fc2vr_4gb.txt");
+    if (FILE* f = _wfopen(result.c_str(), L"r")) {
+        const bool read = fgets(line, sizeof(line), f) != nullptr;
+        fclose(f);
+        if (read && sscanf(line,"%31s %u %u",name,&flag,&total) == 3 &&
+            (!_stricmp(name,"FarCry2.exe") || !_stricmp(name,"FarCry2VR.exe")) && flag <= 1 && total > 0 && total <= 4096) {
+            char when[48]{};
+            WIN32_FILE_ATTRIBUTE_DATA attr{};
+            FILETIME local{};
+            SYSTEMTIME time{};
+            if (GetFileAttributesExW(result.c_str(), GetFileExInfoStandard, &attr) &&
+                FileTimeToLocalFileTime(&attr.ftLastWriteTime, &local) && FileTimeToSystemTime(&local, &time))
+                snprintf(when, sizeof(when), " at %02u:%02u:%02u", time.wHour, time.wMinute, time.wSecond);
+            s.lastStartup = std::string("Last recorded startup") + when + " - " + name + " had " + std::to_string(total)
+                + " MiB of address space (4 GB flag " + (flag ? "on)." : "off).");
+            s.lastStartupLarge = total >= 4000 && flag;
+        }
+    }
 }
 // adds keys the user's ini doesn't have yet (new options) without touching their values
 static int MergeIniDefaults(const Game& g, const Blob& b) {
@@ -458,13 +587,19 @@ public:
     }
     ~InstallLock() { if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle); }
 };
-Report Install(const Game& g) {
+Report Install(const Game& g, bool prepareUbisoft) {
     Report r;
     Log("install %s (%s build) version %s", Narrow(g.root).c_str(), g.build == BuildSteam ? "Steam" : g.build == BuildGog ? "GOG" : "unknown", kModVersion);
     if (!g.valid) { Add(r, 'x', "Far Cry 2 wasn't found in that folder (bin\\FarCry2.exe and bin\\Dunia.dll)."); return r; }
     if (GameRunning()) { Add(r, 'x', "Far Cry 2 is running. Close the game first."); return r; }
     InstallLock lock;
     if (!lock.Acquire(g, r)) return r;
+    UbisoftExe files;
+    if (prepareUbisoft) {
+        if (!SupportsUbisoft4GB(g)) { Add(r, 'x', "This option needs the Ubisoft Connect edition with the supported engine layout."); return r; }
+        const auto error = files.InspectFiles(g);
+        if (!error.empty()) { Add(r, 'x', error); return r; }
+    }
     if (g.build == BuildUnknown) Add(r, '!', "This copy uses a different engine header. The mod will check the available features when the game starts.");
     for (const auto& f : kFiles) if (!Payload(f.id).data) { Add(r, 'x', "The launcher is incomplete (missing " + Narrow(f.rel) + ")."); return r; }
     State s = Check(g);
@@ -499,17 +634,34 @@ Report Install(const Game& g) {
     }
     DWORD e = MakeVrExe(g);
     const bool originalLaunch = e != ERROR_SUCCESS;
-    if (originalLaunch) Add(r, '!', "The VR executable copy could not be prepared. Play will use your original FarCry2.exe. " + ErrText(e));
+    if (originalLaunch && prepareUbisoft) Add(r, 'x', "Couldn't verify FarCry2VR.exe. " + ErrText(e));
+    else if (originalLaunch) Add(r, '!', "The VR executable copy could not be prepared. Play will use your original FarCry2.exe. " + ErrText(e));
     else Add(r, '+', "FarCry2VR.exe created (the game with 4 GB memory access)");
     std::string rec = std::string("version=") + kModVersion + "\r\nbuild=" + (g.build == BuildSteam ? "steam" : g.build == BuildGog ? "gog" : "unknown") + "\r\n";
+    if (SupportsUbisoft4GB(g)) rec += "ubisoft-startup=1\r\n";
     rec += "proxy-sha256=" + proxyHash + "\r\n";
     for (const auto& f : kFiles) rec += "file=" + Narrow(f.rel) + "\r\n";
     rec += originalLaunch ? "launch-exe=original\r\n" : "file=FarCry2VR.exe\r\n";
     for (const auto& name : r.skippedAssets) rec += "optional-skipped=" + name + "\r\n";
     e=WriteAtomic(Join(g.bin, kRecord), rec.data(), rec.size());
     if (e) { Add(r, 'x', "Couldn't write the installation record: " + ErrText(e)); r.accessDenied=e==ERROR_ACCESS_DENIED; return r; }
+    if (prepareUbisoft) {
+        if (originalLaunch) return r;
+        const auto error = files.Apply(g);
+        if (!error.empty()) { Add(r, 'x', error); return r; }
+        Add(r, '+', "Verified the 4 GB flag on both FarCry2.exe and FarCry2VR.exe.");
+    }
     Add(r, '+', std::string("Far Cry 2 VR ") + kModVersion + " is installed");
     return r;
+}
+// Caller holds the installation lock, including during uninstall.
+static bool RestoreUbisoftExe(const Game& g, Report& r) {
+    UbisoftExe files;
+    auto error = files.InspectFiles(g);
+    if (error.empty()) error = files.Restore();
+    if (!error.empty()) { Add(r, 'x', error); return false; }
+    Add(r, '+', files.backup.empty() ? "No 4 GB backup needs restoring." : "Restored and verified your original FarCry2.exe.");
+    return true;
 }
 Report Uninstall(const Game& g, bool deleteIni) {
     Report r;
@@ -520,6 +672,7 @@ Report Uninstall(const Game& g, bool deleteIni) {
     if (!lock.Acquire(g, r)) return r;
     const State s = Check(g);
     if (s.unreadableDinput) { Add(r, 'x', "Couldn't read dinput8.dll. Close applications using it and retry."); return r; }
+    if (SupportsUbisoft4GB(g) && (s.backup4GB || !s.error4GB.empty()) && !RestoreUbisoftExe(g, r)) return r;
     if (!ChangeDriverPatch(g,DriverOperation::ModUninstall,r)) return r;
     if (!s.installed && !s.backupPresent && !Exists(Join(g.bin, kRecord)) && !Exists(Join(g.bin, L"fc2vr_assets.txt")) && !Exists(Join(g.bin, SharedRuntimeLedger))) {
         Add(r, '+', "No Far Cry 2 VR installation was found to remove.");
@@ -534,6 +687,7 @@ Report Uninstall(const Game& g, bool deleteIni) {
     };
     if (s.foreignDinput) Add(r, '!', "dinput8.dll belongs to another mod and was left in place");
     for (const auto& f : kFiles) if (f.id != IDR_DINPUT8 && f.id != IDR_OPENXR && !del(f.rel)) return r;
+    if (SupportsUbisoft4GB(g) && !s.lastStartup.empty() && !del(L"fc2vr_4gb.txt")) return r;
     if (!s.useOriginalExe && !del(L"FarCry2VR.exe")) return r;
     for (const wchar_t* f : { L"fc2vr_dlss\\dlss_host.log", L"fc2vr_dlss\\dlss_host.prev.log", L"fc2vr.log", L"fc2vr_prev.log" }) if (!del(f)) return r;
     { WIN32_FIND_DATAW fd; HANDLE h = FindFirstFileW(Join(g.bin, L"fc2vr_hang_*.txt").c_str(), &fd);
@@ -570,6 +724,15 @@ static bool ReadResult(const std::wstring& path, Report& r) {
 }
 static Report Dispatch(const Game& game,const std::string& operation,bool deleteIni) {
     if(operation=="install") return Install(game);
+    if(operation=="install-ubi4gb") return Install(game, true);
+    if(operation=="restore-ubi4gb") {
+        Report r;
+        InstallLock lock;
+        if (!SupportsUbisoft4GB(game)) Add(r, 'x', "Select your Ubisoft Connect installation.");
+        else if (GameRunning()) Add(r, 'x', "Close Far Cry 2 first.");
+        else if (lock.Acquire(game, r)) RestoreUbisoftExe(game, r);
+        return r;
+    }
     if(operation=="uninstall") return Uninstall(game,deleteIni);
     Report result;
     if(operation!="driver-on" && operation!="driver-off") { Add(result,'x',"Unknown launcher operation."); return result; }
@@ -650,6 +813,20 @@ bool Launch(const Game& g, const LaunchOptions& o, std::string& err) {
     std::wstring exe = Join(g.bin, L"FarCry2VR.exe");
     std::string receipt;
     ReadFileAll(Join(g.bin, kRecord), receipt);
+    if (SupportsUbisoft4GB(g)) {
+        UbisoftExe files;
+        err = files.InspectFiles(g);
+        if (!err.empty()) return false;
+        // Only select the original name automatically after an explicit opt-in.
+        if (!files.backup.empty()) {
+            if (!files.ready() || !Matches(exe, files.prepared)) {
+                err = "The Ubisoft 4 GB files no longer match. Reinstall or restore the original EXE first.";
+                return false;
+            }
+            exe = files.path;
+            Log("Ubisoft Connect: verified 4 GB access on both launch names");
+        }
+    }
     if (o.originalExe || RecordValue(receipt, "launch-exe") == "original" || !Exists(exe)) exe = Join(g.bin, L"FarCry2.exe");
     std::wstring cmd = L"\"" + exe + L"\"";
     if (o.skipIntro) cmd += L" -GameProfile_SkipIntroMovies 1";
@@ -744,7 +921,7 @@ std::wstring CollectLogs(const Game& g, std::string& err) {
     int n = 0;
     auto addFile = [&](const std::wstring& path, const std::string& name) { std::string d; if (ReadFileAll(path, d)) { z.Add(name, d.data(), d.size()); ++n; } };
     if (g.valid) {
-        for (const wchar_t* f : { L"fc2vr.log", L"fc2vr_prev.log", L"fc2vr.ini", L"fc2vr_install.txt" }) addFile(Join(g.bin, f), Narrow(f));
+        for (const wchar_t* f : { L"fc2vr.log", L"fc2vr_prev.log", L"fc2vr_4gb.txt", L"fc2vr.ini", L"fc2vr_install.txt" }) addFile(Join(g.bin, f), Narrow(f));
         addFile(Join(g.bin, L"fc2vr_dlss\\dlss_host.log"), "dlss_host.log"); addFile(Join(g.bin, L"fc2vr_dlss\\dlss_host.prev.log"), "dlss_host.prev.log");
         WIN32_FIND_DATAW fd; HANDLE h = FindFirstFileW(Join(g.bin, L"fc2vr_hang_*.txt").c_str(), &fd);
         if (h != INVALID_HANDLE_VALUE) { do addFile(Join(g.bin, fd.cFileName), Narrow(fd.cFileName)); while (FindNextFileW(h, &fd)); FindClose(h); }
