@@ -19,6 +19,7 @@
 #include "common/keyed_texture.h"
 #include "common/controller_alignment.h"
 #include "common/controller_bindings.h"
+#include "common/gameplay_input.h"
 #include "common/controller_anchor.h"
 #include "common/hand_stabilizer.h"
 #include "../assets/controllers/outlines.h"
@@ -536,7 +537,7 @@ static pad::ProfileExtensions g_profileExtensions;
 static const pad::Profile* g_layout[2]{};
 static pad::PadPress g_padPress[2];
 static int g_indexHandle[2]={-1,-1};
-static XrAction g_gripClick{},g_pad{},g_padClick{},g_otherLower{},g_otherUpper{};
+static XrAction g_gripClick{},g_pad{},g_padClick{},g_otherLower{},g_otherUpper{},g_bumper{},g_viewButton{};
 static XrActionSet g_set = XR_NULL_HANDLE;
 static XrAction g_aGrip = XR_NULL_HANDLE, g_aAim = XR_NULL_HANDLE, g_aTrig = XR_NULL_HANDLE, g_aSqueeze = XR_NULL_HANDLE,
                 g_aStick = XR_NULL_HANDLE, g_aStickClick = XR_NULL_HANDLE, g_aBtn1 = XR_NULL_HANDLE, g_aBtn2 = XR_NULL_HANDLE,
@@ -632,11 +633,13 @@ static bool InputImpl() {
     g_pad=MakeAction("trackpad","Trackpad",XR_ACTION_TYPE_VECTOR2F_INPUT,true);
     g_padClick=MakeAction("trackpad_click","Trackpad press",XR_ACTION_TYPE_BOOLEAN_INPUT,true);
     const bool frame=g_profileExtensions.Has("XR_VALVE_frame_controller_interaction");
-    g_otherLower=frame?MakeAction("other_lower","Opposite lower button",XR_ACTION_TYPE_BOOLEAN_INPUT,true):XR_NULL_HANDLE;
-    g_otherUpper=frame?MakeAction("other_upper","Opposite upper button",XR_ACTION_TYPE_BOOLEAN_INPUT,true):XR_NULL_HANDLE;
+    g_otherLower=frame?MakeAction("other_lower","D-pad left or right X",XR_ACTION_TYPE_BOOLEAN_INPUT,true):XR_NULL_HANDLE;
+    g_otherUpper=frame?MakeAction("other_upper","D-pad right or right Y",XR_ACTION_TYPE_BOOLEAN_INPUT,true):XR_NULL_HANDLE;
+    g_bumper=frame?MakeAction("frame_bumper","Bumper",XR_ACTION_TYPE_BOOLEAN_INPUT,true):XR_NULL_HANDLE;
+    g_viewButton=frame?MakeAction("frame_view","View",XR_ACTION_TYPE_BOOLEAN_INPUT,true):XR_NULL_HANDLE;
     using A=pad::Action;
     const XrAction handles[]={g_aGrip,g_aAim,g_aTrig,g_aSqueeze,g_aStick,g_aStickClick,g_aBtn1,g_aBtn2,
-        g_aMenu,g_aHaptic,g_gripClick,g_pad,g_padClick,g_otherLower,g_otherUpper,g_aPalm};
+        g_aMenu,g_aHaptic,g_gripClick,g_pad,g_padClick,g_otherLower,g_otherUpper,g_aPalm,g_bumper,g_viewButton};
     static_assert(sizeof handles/sizeof *handles==size_t(A::Count));
     g_palmBindings=false;
     unsigned accepted=0;
@@ -716,10 +719,11 @@ static std::vector<XrTime> g_referenceChanges;
 static void ClearButtons(HandState& s) {
     s.trigger = s.squeeze = 0; s.stick = {0,0};
     s.stickClick = s.btn1 = s.btn2 = s.menu = false;
+    s.extraButtons=0;
 }
 static bool Neutral(const HandState& s,bool continuingGrip) {
     return s.trigger <= 0.15f && (continuingGrip||s.squeeze <= 0.2f) && fabsf(s.stick.x) <= 0.2f && fabsf(s.stick.y) <= 0.2f
-        && !s.stickClick && !s.btn1 && !s.btn2 && !s.menu;
+        && !s.stickClick && !s.btn1 && !s.btn2 && !s.menu && !s.extraButtons;
 }
 static bool FinitePosition(const XrPosef& p) {
     return fc2vr::authority::FinitePosition(p);
@@ -753,6 +757,9 @@ static void PublishInput(bool synced, const XrPosef& head, bool headValid, XrTim
         g_stamp.handGeneration[role] = g_handGeneration[h];
         auto& sample=g_snap[role];
         sample=fc2vr::handedness::ForRole(g_hs,role,LeftHanded());
+        sample.extraButtons=g_hs[role].extraButtons;
+        sample.frameLayout=g_hs[role].frameLayout;
+        sample.indexLayout=g_hs[role].indexLayout;
         g_visualRole[role]=sample;
         if (g_captureFit) ClearButtons(sample);
     }
@@ -997,11 +1004,14 @@ static void SyncInput(XrTime t,FrameViews& views) {
             }
             buttonsActive|=padActive || pressActive;
         }
-        // Frame X/Y and D-pad Left/Right are shortcuts to the opposite
-        // physical layout. Merge before neutral gating and the handedness swap.
-        if(g_layout[1-h] && g_layout[1-h]->layout==pad::Layout::Frame && g_otherLower && g_otherUpper) {
-            s.btn1|=GetB(g_otherLower,1-h,&lowerActive);
-            s.btn2|=GetB(g_otherUpper,1-h,&upperActive);
+        s.frameLayout=profile && profile->layout==pad::Layout::Frame;
+        s.indexLayout=profile && profile->layout==pad::Layout::Index;
+        if(s.frameLayout && g_otherLower && g_otherUpper && g_bumper && g_viewButton) {
+            const bool lower=GetB(g_otherLower,h,&buttonsActive);
+            const bool upper=GetB(g_otherUpper,h,&buttonsActive);
+            const bool bumper=GetB(g_bumper,h,&buttonsActive);
+            const bool view=h==0 && GetB(g_viewButton,h,&buttonsActive);
+            s.extraButtons=fc2vr::gameplay_bindings::FrameInputs(h,lower,upper,bumper,view);
         }
         buttonsActive|=lowerActive || upperActive;
         if(!triggerActive || s.trigger<.25f)g_titleTrigger[h]=0;

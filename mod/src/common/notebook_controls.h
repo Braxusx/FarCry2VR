@@ -10,10 +10,9 @@ constexpr notebook::Mask kMask = Bit(Id::Turning) | Bit(Id::SmoothSpeed) | Bit(I
     | Bit(Id::FullTurn) | Bit(Id::StickPitch) | Bit(Id::ScopeNeedsGrip) | Bit(Id::ThrowArc)
     | Bit(Id::WeaponGrip) | Bit(Id::HolsterLayout) | Bit(Id::HolsterReach) | Bit(Id::HolsterHipDepth) | Bit(Id::HolsterHaptics)
     | Bit(Id::MacheteTrigger) | Bit(Id::PhysicalGrenades) | Bit(Id::Flashlight) | Bit(Id::Rumble)
-    | Bit(Id::BindReload) | Bit(Id::BindUse) | Bit(Id::BindWeaponCycle) | Bit(Id::BindMap)
     | Bit(Id::MotionSteering) | Bit(Id::SteeringLock) | Bit(Id::ArmSwingSprint)
     | Bit(Id::HandbrakeA) | Bit(Id::TurretMotion) | Bit(Id::TurretInvert)
-    | Bit(Id::BindGrenade) | Bit(Id::BindJump) | Bit(Id::BindCrouch) | Bit(Id::BindHeal);
+    | []() constexpr { notebook::Mask mask{}; for(auto id:notebook::kBindingIds) mask=mask|Bit(id); return mask; }();
 
 // A changed mapping can acquire authority only after a real neutral sample.
 // Invalid/absent input and elapsed time never count as a physical release.
@@ -32,7 +31,14 @@ struct ReleaseGate {
 // mapped input only; it never edits raw XR poses or native physical holds.
 struct HandRearm {
     ReleaseGate trigger, squeeze, stick, stickClick, button1, button2, menu;
+    uint32_t blockedExtras=0;
+    uint32_t FilterExtras(uint32_t held,bool active) {
+        if(!active) return 0;
+        blockedExtras&=held;
+        return held & ~blockedExtras;
+    }
     void Changed() {
+        blockedExtras=~uint32_t(0);
         trigger.Changed(); squeeze.Changed(); stick.Changed(); stickClick.Changed();
         button1.Changed(); button2.Changed(); menu.Changed();
     }

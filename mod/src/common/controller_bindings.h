@@ -55,7 +55,7 @@ struct ProfileExtensions {
 };
 
 enum class Action { Grip, Aim, Trigger, Squeeze, Stick, StickClick, Lower, Upper, Menu, Haptic,
-                    GripClick, Pad, PadClick, OppositeLower, OppositeUpper, Palm, Count };
+                    GripClick, Pad, PadClick, ExtraLower, ExtraUpper, Palm, Bumper, View, Count };
 template<class Add> void Bindings(const Profile& p,bool palm,Add add) {
     using A=Action;
     for(int h=0;h<2;++h) {
@@ -79,10 +79,10 @@ template<class Add> void Bindings(const Profile& p,bool palm,Add add) {
         case Layout::Frame:
             add(A::Lower,h,h?"input/a/click":"input/dpad_down/click");
             add(A::Upper,h,h?"input/b/click":"input/dpad_up/click");
-            add(A::OppositeLower,h,h?"input/x/click":"input/dpad_left/click");
-            add(A::OppositeUpper,h,h?"input/y/click":"input/dpad_right/click");
-            add(A::Menu,h,h?"input/menu/click":"input/view/click");
-            add(A::StickClick,h,"input/bumper/click");
+            add(A::ExtraLower,h,h?"input/x/click":"input/dpad_left/click");
+            add(A::ExtraUpper,h,h?"input/y/click":"input/dpad_right/click");
+            add(h?A::Menu:A::View,h,h?"input/menu/click":"input/view/click");
+            add(A::Bumper,h,"input/bumper/click");
             break;
         case Layout::Generic:
             add(A::Lower,h,"input/primary/click");

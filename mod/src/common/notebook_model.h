@@ -21,6 +21,7 @@ enum class Id {
     HudScale, MenuDistance, MenuWidth, TutorialCards, HideStatusHud, AmmoPanel, GrenadePanel, MapHealth, MapClock, Clock24, HidePrompts, HideHurt,
     CullMode, ShadowExpanded, ShadowReach, ShareShadows, NoColorFilter, NoRimLight, DesktopMirror, CleanHud, RemoveRescueFilter,
     OutpostCooldown, MalariaAttacks, UnlimitedPills, ProtectBuggy, ProtectGlider, ProtectATV, WeaponHand, RadioControls, RadioDisplay,
+    BindSprint, BindPrimary, BindSecondary, BindSpecial, BindMelee, BindFlashlight, BindThrowable,
     Count
 };
 constexpr size_t kSettingCount=size_t(Id::Count);
@@ -60,7 +61,10 @@ constexpr int ArcThrowHands(bool arcEnabled,bool rightEnabled) {return arcEnable
 inline constexpr const wchar_t* kChargingLabels[]={L"Grip",L"Trigger"};
 inline constexpr const wchar_t* kPumpLabels[]={L"Automatic",L"Manual"};
 inline constexpr const wchar_t* kBodyYawLabels[]={L"Off",L"Relaxed",L"Direct"};
-inline constexpr const wchar_t* kBindingLabels[]={L"Off",L"Left X",L"Left Y",L"Right A",L"Right B",L"Support trigger",L"Right stick up",L"Right stick down",L"Right stick click"};
+inline constexpr const wchar_t* kBindingLabels[]={L"Off",L"Left X",L"Left Y",L"Right A",L"Right B",L"Support trigger",L"Right stick up",L"Right stick down",L"Right stick click",
+    L"Left stick click",L"D-pad left",L"D-pad right",L"Right X",L"Right Y",L"Left bumper",L"Right bumper",L"View"};
+inline constexpr int kLastButton=int(fc2vr::gameplay_bindings::Input::Count)-1;
+static_assert(std::size(kBindingLabels)==size_t(kLastButton+1));
 inline constexpr const wchar_t* kCullLabels[]={L"Wide: lower detail",L"Wide: full detail",L"Game camera",L"Wide projection (experimental)"};
 inline constexpr const wchar_t* kWeaponHands[]={L"Right",L"Left"};
 inline constexpr Definition kDefinitions[]={
@@ -83,14 +87,14 @@ inline constexpr Definition kDefinitions[]={
     {Id::Rumble,Page::Controls,"ControllerRumble",L"Controller rumble (%)",Kind::Slider,0,100,100,100},
     {Id::QuestAlignment,Page::Controls,"QuestControllerAlignment",L"Quest hand alignment",Kind::Choice,0,2,1,1,kQuestAlignmentLabels},
     {Id::HandSmoothing,Page::Controls,"HandSmoothingStrength",L"Hand smoothing (%)",Kind::Slider,100,200,100,1},
-    {Id::BindReload,Page::Bindings,"BindReload",L"Reload / hold to unjam",Kind::Choice,0,8,4,1,kBindingLabels},
-    {Id::BindUse,Page::Bindings,"BindUse",L"Use / action",Kind::Choice,0,8,3,1,kBindingLabels},
-    {Id::BindWeaponCycle,Page::Bindings,"BindWeaponCycle",L"Cycle / swap weapon",Kind::Choice,0,8,8,1,kBindingLabels},
-    {Id::BindMap,Page::Bindings,"BindMap",L"Map",Kind::Choice,0,8,2,1,kBindingLabels},
-    {Id::BindGrenade,Page::Bindings,"BindGrenade",L"Grenade",Kind::Choice,0,8,5,1,kBindingLabels},
-    {Id::BindJump,Page::Bindings,"BindJump",L"Jump",Kind::Choice,0,8,6,1,kBindingLabels},
-    {Id::BindCrouch,Page::Bindings,"BindCrouch",L"Crouch",Kind::Choice,0,8,7,1,kBindingLabels},
-    {Id::BindHeal,Page::Bindings,"BindHeal",L"Heal / throwable type",Kind::Choice,0,8,1,1,kBindingLabels},
+    {Id::BindReload,Page::Bindings,"BindReload",L"Reload / unjam",Kind::Choice,0,kLastButton,4,1,kBindingLabels},
+    {Id::BindUse,Page::Bindings,"BindUse",L"Use",Kind::Choice,0,kLastButton,3,1,kBindingLabels},
+    {Id::BindWeaponCycle,Page::Bindings,"BindWeaponCycle",L"Cycle / swap",Kind::Choice,0,kLastButton,8,1,kBindingLabels},
+    {Id::BindMap,Page::Bindings,"BindMap",L"Map",Kind::Choice,0,kLastButton,2,1,kBindingLabels},
+    {Id::BindGrenade,Page::Bindings,"BindGrenade",L"Grenade",Kind::Choice,0,kLastButton,5,1,kBindingLabels},
+    {Id::BindJump,Page::Bindings,"BindJump",L"Jump",Kind::Choice,0,kLastButton,6,1,kBindingLabels},
+    {Id::BindCrouch,Page::Bindings,"BindCrouch",L"Crouch",Kind::Choice,0,kLastButton,7,1,kBindingLabels},
+    {Id::BindHeal,Page::Bindings,"BindHeal",L"Heal",Kind::Choice,0,kLastButton,1,1,kBindingLabels},
     {Id::WeaponGrip,Page::Weapons,"WeaponGripMode",L"Weapon grip",Kind::Choice,0,1,1,1,kGripLabels},
     {Id::HolsterLayout,Page::Weapons,"HolsterLayout",L"Holster layout",Kind::Choice,0,1,1,1,kHolsterLabels},
     {Id::HolsterReach,Page::Weapons,"HolsterReachScale",L"Holster reach size (%)",Kind::Slider,75,150,100,100},
@@ -151,7 +155,14 @@ inline constexpr Definition kDefinitions[]={
     {Id::ProtectATV,Page::Gameplay,"IndestructibleATV",L"Indestructible ATV",Kind::Toggle,0,1,0,1},
     {Id::WeaponHand,Page::Controls,"LeftHanded",L"Weapon hand",Kind::Choice,0,1,0,1,kWeaponHands},
     {Id::RadioControls,Page::Vehicles,"RadioControls",L"Vehicle radio",Kind::Toggle,0,1,1,1},
-    {Id::RadioDisplay,Page::Vehicles,"RadioDisplay",L"Radio dashboard",Kind::Toggle,0,1,1,1}
+    {Id::RadioDisplay,Page::Vehicles,"RadioDisplay",L"Radio dashboard",Kind::Toggle,0,1,1,1},
+    {Id::BindSprint,Page::Bindings,"BindSprint",L"Sprint",Kind::Choice,0,kLastButton,9,1,kBindingLabels},
+    {Id::BindPrimary,Page::Bindings,"BindPrimary",L"Primary slot",Kind::Choice,0,kLastButton,10,1,kBindingLabels},
+    {Id::BindSecondary,Page::Bindings,"BindSecondary",L"Sidearm slot",Kind::Choice,0,kLastButton,11,1,kBindingLabels},
+    {Id::BindSpecial,Page::Bindings,"BindSpecial",L"Special slot",Kind::Choice,0,kLastButton,12,1,kBindingLabels},
+    {Id::BindMelee,Page::Bindings,"BindMelee",L"Machete",Kind::Choice,0,kLastButton,13,1,kBindingLabels},
+    {Id::BindFlashlight,Page::Bindings,"BindFlashlight",L"Flashlight",Kind::Choice,0,kLastButton,14,1,kBindingLabels},
+    {Id::BindThrowable,Page::Bindings,"BindThrowable",L"Throwable type",Kind::Choice,0,kLastButton,15,1,kBindingLabels}
 };
 static_assert(sizeof(kDefinitions)/sizeof(kDefinitions[0])==kSettingCount,"Every setting needs metadata");
 struct Values {
@@ -160,7 +171,8 @@ struct Values {
     int operator[](Id id) const { return values[size_t(id)]; }
 };
 inline constexpr Id kBindingIds[]={Id::BindReload,Id::BindUse,Id::BindWeaponCycle,Id::BindMap,
-    Id::BindGrenade,Id::BindJump,Id::BindCrouch,Id::BindHeal};
+    Id::BindGrenade,Id::BindJump,Id::BindCrouch,Id::BindHeal,
+    Id::BindSprint, Id::BindPrimary, Id::BindSecondary, Id::BindSpecial, Id::BindMelee, Id::BindFlashlight, Id::BindThrowable};
 static_assert(sizeof(kBindingIds)/sizeof(kBindingIds[0])==fc2vr::gameplay_bindings::kActionCount,
               "Every gameplay action needs a notebook binding");
 inline fc2vr::gameplay_bindings::Bindings ReadBindings(const Values& values) {

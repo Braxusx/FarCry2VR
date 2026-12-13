@@ -2,16 +2,19 @@
 
 ## Offline checks
 
-Build `mod/tests/controller_bindings.cpp` and `mod/tests/model_sights.cpp` as separate C++17 executables with assertions enabled and include paths `mod/src` and `mod/third_party/openxr_include`. Run both. The binding test accepts `dump` to export the profile, extension, side, component path and action index for comparison with [Khronos xr.xml](https://github.com/KhronosGroup/OpenXR-Docs/blob/main/specification/registry/xr.xml) and [Valve's Frame paths](https://partner.steamgames.com/doc/steamhardware/steamframe/input?l=english).
+Build `mod/tests/binding_capture.cpp`, `mod/tests/controller_bindings.cpp` and `mod/tests/model_sights.cpp` as separate C++17 executables with assertions enabled and include paths `mod/src` and `mod/third_party/openxr_include`. Run all three. The binding test accepts `dump` to export the profile, extension, side, component path and action index for comparison with [Khronos xr.xml](https://github.com/KhronosGroup/OpenXR-Docs/blob/main/specification/registry/xr.xml) and [Valve's Frame paths](https://partner.steamgames.com/doc/steamhardware/steamframe/input?l=english).
 
 Run the path check from the repository root with a recent copy of the OpenXR registry and a UTF-8 dump.
 
 ```powershell
 .\controller_bindings.exe dump | Set-Content -Encoding utf8 bindings.txt
 python tools/check_controller_bindings.py xr.xml bindings.txt
+python tools/check_button_layout.py
 ```
 
 The projection test compares the virtual G3 model's two landmarks with the computed direction at 10 game metres, including mirrored poses and a second-hand turn. It checks the math for the supplied landmarks. It cannot verify where a particular player sees the sights in the headset.
+
+The capture replay covers 15 actions, 16 inputs and Off. It exercises neutral rearming, both menu buttons, simultaneous presses, held inputs, connection gaps, timeout, clear, cancel and a staged swap. The layout check measures both authored canvases. Check actual text wrapping, focus, pointer hits and saving in the headset.
 
 ## Hardware checks for the controller test build
 
@@ -66,3 +69,9 @@ Run the controller matrix with one command. The manifest has two top-level keys,
 The small Windows regression `controller_compatibility.cpp` exercises both directions of the rear handle pivot, support translation and rotation, manual crouch ownership, positional tracking loss, and buffered and immediate mouse input. Build it with a Win32 C++17 compiler and link `dxguid`.
 
 Test the launcher's clean install and an upgrade from the current public launcher for both retail editions. Keep a saved controller fit and a weapon hold in the upgrade fixture and verify their values after reinstall. Record simulator, installer, and physical-headset results separately.
+
+### Button mapping in the headset
+
+- Pick Use with the pointer trigger. Keep holding it, then release and press B. Check that the page stays open and the Use and Reload labels trade places. Discard, repeat using A to select, then Apply and reopen after a restart.
+- Rebind Sprint to a stick click and to a face button. Check movement, the displaced action and menu navigation. Cancel with the pointer trigger, clear with the support grip and leave a row listening for ten seconds. No input should leak through to the next page.
+- With the native Frame profile, check D-pad Left and Right and right X and Y individually. Try the four slot shortcuts in Sticky and hold-to-grab modes. Verify that the bumpers toggle the light and cycle throwable type without also clicking the sticks. Assign View to a row. Check that Menu still pauses. Repeat after changing the weapon hand.

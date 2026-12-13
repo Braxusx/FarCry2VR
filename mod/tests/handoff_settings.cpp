@@ -47,7 +47,10 @@ int main(int argc,char** argv) {
         const auto page=static_cast<Page>(i);
         size_t count=0;
         for (const auto& def : kDefinitions) if (def.page==page) ++count;
-        assert(count<=14 && std::strlen(PageName(page))<=15 && *PageTitle(page));
+        // Bindings uses buttons with a separate note, other pages reserve a hint row.
+        if(page==Page::Bindings) assert(count==std::size(kBindingIds) && count+2<=17);
+        else assert(count<=14);
+        assert(std::strlen(PageName(page))<=15 && *PageTitle(page));
     }
     bool seen[size_t(Page::Count)]{};
     for (auto page : kMenuPages) {
@@ -119,6 +122,27 @@ int main(int argc,char** argv) {
     }
     const std::string strength="HandSmoothingStrength=200\r\n";
     const auto row=bytes.find(strength); assert(row!=std::string::npos); bytes.erase(row,strength.size());
-    assert(bytes==old && DeleteFileA(path));
+    assert(bytes==old);
+    // Open an old INI, apply an occupied-button swap plus View, then read
+    // through the same persisted choice conversion used at startup.
+    namespace gb=fc2vr::gameplay_bindings;
+    auto edited=gb::Defaults();
+    assert(gb::Rebind(edited,gb::Action::Sprint,gb::Input::LeftBumper));
+    assert(gb::Rebind(edited,gb::Action::Use,gb::Input::View));
+    assert(gb::Rebind(edited,gb::Action::Map,gb::Input::Off));
+    auto requested=defaults;WriteBindings(requested,edited);
+    const auto dirty=Changed(defaults,requested,PageMask(Page::Bindings));
+    fc2vr::notebook_settings::Edits edits;
+    for(auto id:kBindingIds) if(dirty&Bit(id))
+        edits.emplace_back(Def(id).key,IniValue(id,requested[id]));
+    DWORD error=0;
+    assert(edits.size()==4 && notebook_persistence::Save(path,edits,error));
+    auto restored=ReadConfiguredValues([&](const char* key,float fallback){
+        char text[64]{};
+        return GetPrivateProfileStringA("VR",key,"",text,sizeof text,path) ? std::stof(text) : fallback;
+    });
+    assert(ReadBindings(restored).values==edited.values);
+    assert(GetPrivateProfileIntA("Holds","Custom",0,path)==1);
+    assert(DeleteFileA(path));
     std::puts("Scope and reload defaults, reload presets, explicit preferences and notebook persistence passed.");
 }

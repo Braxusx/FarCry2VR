@@ -40,9 +40,10 @@ this does not imply endorsement by FCSE's author.
   the runtime hides unused cells. Authoring `HIDDEN=true` cannot be undone by the
   runtime's visibility bit and breaks native widget initialization.
 - There are 20 addressable rows, but only **17 visibly usable** rows within the
-  notebook frame. Each page uses fewer than this.
-- Button mapping uses eleven short rows, and its longer explanations have a
-  separate two-column Button guide. The guide keeps its text below the Back button.
+  notebook frame. Button mapping uses 15 action buttons plus Apply and Discard.
+  The two-line note begins at 639, below the last row. Check both layouts with
+  `python tools/check_button_layout.py`. The longer explanations have a
+  separate two-column Button guide, with text below the Back button.
 - Normal canvas: 1024 by 768, display offset 32,24. Widescreen: 1280 by 800,
   display offset 160,40. The loader selects the same aspect as the game's UI.
 - Fonts, navigation, sliders, value widgets, and chrome are supplied by the game

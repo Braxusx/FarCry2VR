@@ -178,12 +178,14 @@ The test build suggests these controls to OpenXR at startup. The runtime selects
 |---|---|---|---|
 | Touch and similar layouts | Right A and B | Left X and Y | Left Menu |
 | Index | Right A and B | Left A and B | Both A buttons together |
-| Steam Frame | Right A and B or D-pad Left and Right | Right X and Y or D-pad Down and Up | View or Menu |
+| Steam Frame | Right A and B | D-pad Down and Up | Right Menu |
 | OpenXR Generic | Right primary and secondary | Left primary and secondary | Both primary buttons together |
 | Vive wands | Right centre pad click and Menu | Left centre pad click and Menu | Both centre clicks together |
 | Windows Mixed Reality and Odyssey | Click lower and upper right pad | Click lower and upper left pad | Either Menu |
 
-On **Steam Frame** the bumpers also act as clicks of the corresponding sticks. The Windows game runs on the PC. [SteamVR](https://partner.steamgames.com/doc/steamhardware/steamframe/input?l=english) can also supply Generic or Touch compatibility bindings when the native Frame profile is unavailable. In that case use the layout SteamVR supplies.
+With the native **Steam Frame** profile, D-pad Left and Right select the primary and sidearm slots. Right X selects the special slot and right Y selects the machete. In hold-to-grab mode keep the weapon grip squeezed. The left bumper toggles the flashlight and the right bumper cycles throwable type. **View** starts unassigned. The stick clicks keep their usual functions.
+
+[SteamVR](https://partner.steamgames.com/doc/steamhardware/steamframe/input) can also supply Generic or Touch compatibility bindings. If the runtime only exposes those controls, the mod cannot detect the extra Frame buttons separately.
 
 On **Vive wands**, slide on the pads to move and turn. An outer click acts as a stick press. A click keeps its initial function until release. On SteamVR, pressing the two lower face buttons together (A and X in game terms) also pauses.
 
@@ -250,7 +252,17 @@ In **VR Settings > Vehicles**, **Vehicle speed boost** raises the gearing and sp
 | Home | Smooth turning speed |
 | F9 | Stereo on/off |
 
-The notebook's **Button mapping** and **Button guide** pages show the available bindings. The **Movement** and **Vehicles** pages include arm-swing sprint, steering range and the handbrake layout. Each installation keeps its settings in `bin/fc2vr.ini`.
+### Remap a button
+
+1. Open **VR Settings > Button mapping** in the notebook. Point at an action and squeeze the pointer trigger, or highlight the row and press A.
+2. Release the control and centre the sticks. When **Press a button** appears, press the new button once. B works here too. An occupied button swaps the two assignments. If the selected action was Off, the old owner becomes Off.
+3. Choose **Apply changes** to save in `bin/fc2vr.ini`. **Discard changes** restores the saved bindings. B leaves the page without saving.
+
+While listening, squeeze the support grip to clear a row, or pull the pointer trigger again to cancel. Listening times out after ten seconds. The support trigger, both stick clicks and right-stick up/down are assignable. The pointer trigger, grips and pause stay reserved. Menu navigation, vehicle controls and physical gestures keep their own functions.
+
+The same 15 actions are available on all layouts. A label starting with **Frame** on other controllers means that input needs the native Frame profile. On controllers with fewer buttons, check both rows after a swap so your most-used actions stay within reach.
+
+The **Movement** and **Vehicles** pages include arm-swing sprint, steering range and the handbrake layout.
 
 The supplied grips, sights and manual-reload poses are ready to play. The **Aiming dot** switch is under **Sights and scopes**.
 

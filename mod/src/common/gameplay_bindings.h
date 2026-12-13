@@ -5,10 +5,12 @@
 
 namespace fc2vr::gameplay_bindings {
 // Persisted integer values: append new inputs/actions instead of renumbering.
-// Menu navigation, fire, grips, sprint, recenter and calibration stay reserved.
+// Menu navigation, fire, grips, recenter and calibration stay reserved.
 enum class Input { Off, LeftX, LeftY, RightA, RightB, LeftTrigger,
-                   RightStickUp, RightStickDown, RightStickClick, Count };
-enum class Action { Reload, Use, WeaponCycle, Map, Grenade, Jump, Crouch, Heal, Count };
+                   RightStickUp, RightStickDown, RightStickClick, LeftStickClick,
+                   DpadLeft, DpadRight, RightX, RightY, LeftBumper, RightBumper, View, Count };
+enum class Action { Reload, Use, WeaponCycle, Map, Grenade, Jump, Crouch, Heal,
+                    Sprint, Primary, Secondary, Special, Melee, Flashlight, Throwable, Count };
 
 // Give the other upper face button a short time to join a press. Replay a
 // quick single tap for one poll so ordinary map/reload bindings keep working.
@@ -43,6 +45,7 @@ struct RecenterChord {
         return {0,false};
     }
 };
+static_assert(unsigned(Input::Count)<=32);
 constexpr std::size_t kActionCount = std::size_t(Action::Count);
 struct Bindings {
     std::array<Input, kActionCount> values{};
@@ -51,7 +54,9 @@ struct Bindings {
 };
 inline constexpr Bindings Defaults() {
     return {{{Input::RightB, Input::RightA, Input::RightStickClick, Input::LeftY,
-              Input::LeftTrigger, Input::RightStickUp, Input::RightStickDown, Input::LeftX}}};
+              Input::LeftTrigger, Input::RightStickUp, Input::RightStickDown, Input::LeftX, Input::LeftStickClick,
+              Input::DpadLeft, Input::DpadRight, Input::RightX, Input::RightY,
+              Input::LeftBumper, Input::RightBumper}}};
 }
 inline constexpr bool ValidInput(Input input) {
     return int(input) >= 0 && int(input) < int(Input::Count);

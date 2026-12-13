@@ -21,6 +21,7 @@ struct Settings {
     bool manualPistol=false, steering=false, handbrakeA=false, turret=true, repair=false, armSprint=false;
     bool physicalJam=false,gripUse=false, chargingTrigger=false, monocular=true,mapStatus=true,machete=true;
     bool iedHandAim=true,steamVr=false,driver=false,radioDashboard=true;
+    bool frameLeft=false, frameRight=false, indexLeft=false;
     Lesson reload=Lesson::None;
 };
 
@@ -30,14 +31,22 @@ inline constexpr uint32_t Section=Crc("Tutorial");
 inline const wchar_t* Button(const Settings& s,gameplay_bindings::Action action) {
     using gameplay_bindings::Input;
     switch(s.bindings[action]) {
-        case Input::LeftX: return L"X";
-        case Input::LeftY: return L"Y";
+        case Input::LeftX: return s.frameLeft?L"D-pad down":s.indexLeft?L"left A":L"X";
+        case Input::LeftY: return s.frameLeft?L"D-pad up":s.indexLeft?L"left B":L"Y";
         case Input::RightA: return L"A";
         case Input::RightB: return L"B";
         case Input::LeftTrigger: return L"the left trigger";
         case Input::RightStickUp: return L"right-stick up";
         case Input::RightStickDown: return L"right-stick down";
         case Input::RightStickClick: return L"the right stick click";
+        case Input::LeftStickClick: return L"the left stick click";
+        case Input::DpadLeft: return L"D-pad left";
+        case Input::DpadRight: return L"D-pad right";
+        case Input::RightX: return L"right X";
+        case Input::RightY: return L"right Y";
+        case Input::LeftBumper: return L"the left bumper";
+        case Input::RightBumper: return L"the right bumper";
+        case Input::View: return L"View";
         default: return nullptr;
     }
 }
@@ -133,7 +142,8 @@ inline std::wstring NativeText(uint32_t key,const Settings& s) {
         case Crc("TU08_MESSAGE"): case Crc("TU08_MESSAGE_PS3"):
         case Crc("TU11_MESSAGE"): case Crc("TU11_MESSAGE_PS3"): {
             const bool firstCar=key==Crc("TU11_MESSAGE") || key==Crc("TU11_MESSAGE_PS3");
-            return std::wstring(s.steamVr?L"Press A and X together":L"Press Menu on your left controller")
+            return std::wstring(s.frameRight?L"Press Menu on your right controller":
+                    s.steamVr?(s.indexLeft?L"Press both A buttons together":L"Press A and X together"):L"Press Menu on your left controller")
                 +L" for your objectives on the first notebook page. Press B to resume."
                 +(firstCar?L" Finish the map lesson before driving.":L"");
         }
@@ -179,8 +189,7 @@ inline std::wstring NativeText(uint32_t key,const Settings& s) {
             return bind(A::Map,L" to open the map and use the diamond tracker.",L"Map");
         case Crc("TU31_MESSAGE"): return bind(A::Heal,L" to take your malaria medicine.",L"Heal");
         case Crc("TU33_MESSAGE"): case Crc("TU33_MESSAGE_WIN32"):
-            return s.armSprint?L"Push the left stick forward and swing your arms to sprint. Click the left stick for button sprint."
-                :L"Push the left stick forward and click it to sprint.";
+            return WithButton(s,A::Sprint,s.armSprint?L"Push forward and swing your arms, or press ":L"Push forward and press ",L" to sprint.",L"Sprint");
         case Crc("TU34_MESSAGE"):
             return s.separate?L"Right grip at your left hip draws the machete. Your right shoulder holds the primary weapon."
                 :holster(L"");

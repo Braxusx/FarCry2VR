@@ -7,7 +7,7 @@ from xml.etree import ElementTree
 
 # Action indices follow fc2vr::controllers::Action. Keep independent of the
 # model-specific bindings under test. The dump includes optional palm poses.
-ACTION_TYPES = "ppffvbbbbhbvbbbp"
+ACTION_TYPES = "ppffvbbbbhbvbbbpbb"
 XR_TYPE = {
     "p": "XR_ACTION_TYPE_POSE_INPUT",
     "f": "XR_ACTION_TYPE_FLOAT_INPUT",

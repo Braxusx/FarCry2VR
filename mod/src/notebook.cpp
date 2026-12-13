@@ -14,6 +14,8 @@
 #include <string>
 
 #include "notebook.h"
+#include "xr.h"
+#include "common/binding_capture.h"
 #include "gameaddr.h"
 #include "common/mission_prompt.h"
 #include "common/notebook_capture.h"
@@ -135,16 +137,20 @@ using VisibleFn = void (__thiscall*)(void*, int);
 using LookupFn = char (__thiscall*)(void*, const NarrowString*, void**);
 
 constexpr size_t kPageCount = static_cast<size_t>(Page::Count);
-constexpr size_t kMaxControls = 14; // Plus Apply, Discard and hint: 17 visible rows.
+namespace binding=fc2vr::gameplay_bindings;
+constexpr size_t kMaxControls = 14; // Native setting widgets plus Apply, Discard and a hint.
+// The mapping page has action buttons and a separate help panel.
+static_assert(binding::kActionCount+2<=17);
 constexpr unsigned kChoiceValues[] = {0,1,2,3,4,5,6,7,8};
 
 struct PageState;
-enum class Action { Open, Apply, Discard, HandFit, FitActor, Alignment, SaveAlignment, ReloadAlignment, LiveAlignment, OpenSetup, KeepSetup, Immersive, Classic, NextSetup, FinishSetup, Back };
+enum class Action { Open, Capture, Apply, Discard, HandFit, FitActor, Alignment, SaveAlignment, ReloadAlignment, LiveAlignment, OpenSetup, KeepSetup, Immersive, Classic, NextSetup, FinishSetup, Back };
 struct Handler {
     void** table = nullptr;
     PageState* owner = nullptr;
     PageState* target = nullptr;
     Action action = Action::Open;
+    binding::Action bindingAction=binding::Action::Count;
 };
 struct Control { Id id{}; void* native = nullptr; };
 struct PageState {
@@ -158,6 +164,10 @@ struct PageState {
     Values staged{};
     notebook::Mask visibleMask = 0;
     Handler children[kPageCount - 1]{};
+    Handler bindingHandlers[binding::kActionCount]{};
+    int bindingRows[binding::kActionCount]{};
+    binding::Capture capture{};
+    bool frameLeft=false,frameRight=false,indexLayout=false;
     Handler actorButton{}, apply{}, discard{}, alignment{}, saveAlignment{}, reloadAlignment{}, liveAlignment{};
     bool showingAlignment=false, rebuild=false;
     Values returnEdits{};
@@ -346,8 +356,70 @@ template <class T> bool GetValue(void* control, T& out) {
     out = *value;
     return true;
 }
+// Same list item text update used for the calibration actor. Keep the current
+// focus, native handlers and scroll position intact when two labels swap.
+bool SetRowLabel(PageState& state,int index,const wchar_t* label) {
+    auto* list=At<void*>(state.object,0x0c);
+    if(!list || index<0)return false;
+    auto** rows=At<void**>(list,0x94);
+    if(!rows || index>=At<void**>(list,0x98)-rows || !rows[index])return false;
+    auto* row=rows[index];
+    Native<void(__thiscall*)(void*,const wchar_t*,size_t)>(0x0007ccc0)(row,label,wcslen(label));
+    At<short>(row,0x1c)=At<short>(row,0x1e)=At<short>(row,0x20)=-1;
+    return true;
+}
+void BindingLabel(const PageState& state,size_t i,wchar_t (&label)[72]) {
+    using I=binding::Input;
+    const auto id=kBindingIds[i];
+    const auto input=I(state.staged[id]);
+    const bool listening=state.capture.target==binding::Action(i) &&
+        (state.capture.phase==binding::Capture::Release || state.capture.phase==binding::Capture::Listen);
+    const auto text=listening ? L"..." : binding::Label(input,state.frameLeft,state.frameRight,state.indexLayout);
+    std::swprintf(label,std::size(label),L"%ls  -  %ls",Def(id).label,text);
+}
+void RefreshBindingLabels(PageState& state) {
+    for(size_t i=0;i<binding::kActionCount;++i) if(state.visibleMask&Bit(kBindingIds[i])) {
+        wchar_t label[72]{};
+        BindingLabel(state,i,label);
+        SetRowLabel(state,state.bindingRows[i],label);
+    }
+}
+void UpdateCapture(PageState& state) {
+    using C=binding::Capture;
+    auto& capture=state.capture;
+    const auto now=GetTickCount64();
+    xr::HandState hands[2]{};XrPosef head{};bool valid=false;xr::InputStamp stamp{};
+    const bool fresh=xr::InputSnapshot(hands,head,valid,&stamp);
+    const bool leftChanged=hands[0].active && (state.frameLeft!=hands[0].frameLayout || state.indexLayout!=hands[0].indexLayout);
+    const bool rightChanged=hands[1].active && state.frameRight!=hands[1].frameLayout;
+    if(fresh && (leftChanged || rightChanged)) {
+        if(leftChanged) {
+            state.frameLeft=hands[0].frameLayout;
+            state.indexLayout=hands[0].indexLayout;
+        }
+        if(rightChanged) state.frameRight=hands[1].frameLayout;
+        RefreshBindingLabels(state);
+    }
+    if(!capture.Active())return;
+    const auto sample=fresh?capture.Read(hands[0],hands[1],stamp):C::Sample{};
+    auto previous=ReadBindings(state.staged),map=previous;
+    const auto event=capture.Update(sample,now,map);
+    binding::CaptureLease(now,capture.Active());
+    if(event==C::Armed) SetTitle(state,L"Press a button");
+    if(event==C::Conflict) SetTitle(state,L"One button at a time");
+    if(event==C::Cancelled || event==C::TimedOut) {RefreshBindingLabels(state);SetTitle(state,L"Mapping canceled");}
+    if(event==C::Bound || event==C::Cleared) {
+        const auto action=capture.target;
+        const bool swapped=map[action]!=previous[action] && binding::Assigned(previous,map[action]);
+        WriteBindings(state.staged,map);
+        RefreshBindingLabels(state);
+        SetTitle(state,event==C::Cleared?L"Cleared - Apply to save":
+            swapped?L"Swapped - Apply to save":L"Assigned - Apply to save");
+    }
+}
 void SeedControls(PageState& state, const Values& values) {
     state.staged = values;
+    if(state.kind==Page::Bindings) {RefreshBindingLabels(state);return;}
     for (size_t i = 0; i < state.count; ++i) {
         const Control& control = state.controls[i];
         const Definition& def = Def(control.id);
@@ -358,6 +430,10 @@ void SeedControls(PageState& state, const Values& values) {
     }
 }
 bool ReadControls(PageState& state, Values& values) {
+    if(state.kind==Page::Bindings) {
+        Merge(values,state.staged,state.visibleMask);
+        return Valid(values,state.visibleMask) && binding::Valid(ReadBindings(values));
+    }
     for (size_t i = 0; i < state.count; ++i) {
         const Control& control = state.controls[i];
         // Availability normally stays fixed while the menu is open. If the
@@ -375,28 +451,9 @@ bool ReadControls(PageState& state, Values& values) {
     }
     return Valid(values, state.visibleMask);
 }
-bool ReconcileBindingControls(PageState& state) {
-    if (state.kind != Page::Bindings) return true;
-    Values shown = state.staged;
-    if (!ReadControls(state, shown)) return false;
-    const auto requested = ReadBindings(shown);
-    fc2vr::gameplay_bindings::Bindings resolved;
-    if (!fc2vr::gameplay_bindings::Resolve(ReadBindings(state.staged), requested, resolved)) {
-        SetTitle(state, L"Button conflict - adjust or discard changes");
-        return false;
-    }
-    WriteBindings(shown, resolved);
-    if (resolved.values != requested.values) {
-        state.syncing = true;
-        SeedControls(state, shown);
-        state.syncing = false;
-        SetTitle(state, L"Buttons swapped - Apply to save");
-    } else state.staged = shown;
-    return true;
-}
 void ApplyControls(PageState& state) {
     if (!state.rowsValid || state.building || state.syncing || state.pendingPage) return;
-    if (!ReconcileBindingControls(state)) return;
+    if (state.capture.Active()) return;
     state.syncing = true;
     // Only changes against this visit's displayed snapshot are user edits.
     // Merge those into a fresh read, preserving external hotkey changes to an
@@ -573,6 +630,23 @@ void BuildRows(PageState& state) {
             handler = {g_handlerTable, &state, &g_pages[i], Action::Open};
             Native<AddButtonFn>(0x00ca2920)(state.object, PageTitle(g_pages[i].kind), 1, &handler);
         }
+    } else if(state.kind==Page::Bindings) {
+        state.capture={};binding::CaptureLease(0,false);
+        state.staged=state.accepted=g_callbacks.read();
+        built=binding::Valid(ReadBindings(state.staged));
+        for(size_t i=0;built && i<binding::kActionCount;++i) {
+            if(!g_callbacks.available(kBindingIds[i])) {built=false;break;}
+            wchar_t label[72]{};
+            BindingLabel(state,i,label);
+            auto& handler=state.bindingHandlers[i];
+            state.bindingRows[i]=ActionButton(state,handler,Action::Capture,label);
+            handler.bindingAction=binding::Action(i);
+            state.visibleMask|=Bit(kBindingIds[i]);
+        }
+        if(built) {
+            ActionButton(state,state.apply,Action::Apply,L"Apply changes");
+            ActionButton(state,state.discard,Action::Discard,L"Discard changes");
+        }
     } else if(state.kind==Page::BindingHelp) {
         ActionButton(state,state.discard,Action::Back,L"Back to VR Settings");
     } else {
@@ -638,7 +712,7 @@ void __thiscall Display(void* page) {
     Native<PageFn>(0x00871ec0)(page);
     if (state && state->ready)
         LOG("notebook: native %s displayed, controls=%u valid=%d", PageName(state->kind),
-            static_cast<unsigned>(state->count), state->rowsValid);
+            static_cast<unsigned>(state->kind==Page::Bindings ? binding::kActionCount : state->count), state->rowsValid);
 }
 void __thiscall Back(void* page) {
     PageState* state = State(page);
@@ -646,6 +720,11 @@ void __thiscall Back(void* page) {
     if(state->kind==Page::Root && g_setup.step!=setup::Step::Closed) {
         BackFromSetup(*state);
         return;
+    }
+    if(state->capture.Active()) {
+        if(state->capture.phase==binding::Capture::Drain)return;
+        state->capture={};binding::CaptureLease(0,false);
+        RefreshBindingLabels(*state);SetTitle(*state,L"Mapping canceled");return;
     }
     if(state->showingAlignment) {state->showingAlignment=false;state->rebuild=true;state->rowsValid=false;return;}
     void* parent = At<void*>(page, 0xec);
@@ -680,8 +759,8 @@ void __thiscall Update(void* page, float deltaTime) {
         return;
     }
     if(state && state->rebuild) {state->rebuild=false;BuildRows(*state);Native<PageFn>(0x00871ec0)(page);return;}
-    if (state && state->ready && state->rowsValid && !state->building &&
-        !state->syncing && !state->pendingPage) ReconcileBindingControls(*state);
+    if (state && state->kind==Page::Bindings && state->ready && state->rowsValid && !state->building &&
+        !state->syncing && !state->pendingPage) UpdateCapture(*state);
     // A row or Back event only queues a pointer. Change the active page after
     // native callback traversal has unwound, not while a row can still be used.
     if (!state || !state->pendingPage) return;
@@ -709,7 +788,7 @@ void __thiscall OnChanged(void* page, void*) {
                 std::swprintf(title,96,L"Gun H %+.1f  V %+.1f    Dot H %+.1f  V %+.1f",v[0]*.1,v[1]*.1,v[2]*.1,v[3]*.1);
                 SetTitle(*state,title);
             }
-        } else SetTitle(*state,state->kind==Page::Controls?g_fitNotice:nullptr);
+        } else if(!state->capture.Active()) SetTitle(*state,state->kind==Page::Controls?g_fitNotice:nullptr);
     }
     At<uint8_t>(page, 0x1b8) = 0;
 }
@@ -774,23 +853,22 @@ bool EnsurePages(void* options) {
 unsigned __thiscall ActivateHandler(Handler* handler, unsigned) {
     PageState& state = *handler->owner;
     if (!state.ready || !state.rowsValid || state.pendingPage || state.rebuild || state.building) return 0;
-    if(handler->action==Action::OpenSetup || (state.kind==Page::Root && g_setup.step!=setup::Step::Closed)) {
+    if(state.capture.Active())return 0;
+    if(handler->action==Action::Capture) {
+        const auto now=GetTickCount64();
+        state.capture.Start(handler->bindingAction,now);
+        binding::CaptureLease(now,true);
+        SetTitle(state,L"Release buttons");
+        RefreshBindingLabels(state);
+    } else if(handler->action==Action::OpenSetup || (state.kind==Page::Root && g_setup.step!=setup::Step::Closed)) {
         SelectSetupAction(state,handler->action);
     } else if(handler->action==Action::Back) {
         Back(state.object);
     } else if(handler->action==Action::FitActor) {
-        auto* list=At<void*>(state.object,0x0c);
-        if(!list || state.actorRow<0) return 0;
-        auto** rows=At<void**>(list,0x94);
-        if(!rows || state.actorRow>=At<void**>(list,0x98)-rows || !rows[state.actorRow])return 0;
         fitActorChosen=true;
         fitActor=(fitActor+1)%(sizeof(fitActors)/sizeof(*fitActors));
         wchar_t label[64];FitActorLabel(label);
-        // ListBox items own their engine wstring at offset zero. Invalidate
-        // its measured extents in place, as Magma does when replacing cell text.
-        auto* row=rows[state.actorRow];
-        Native<void(__thiscall*)(void*,const wchar_t*,size_t)>(0x0007ccc0)(row,label,wcslen(label));
-        At<short>(row,0x1c)=At<short>(row,0x1e)=At<short>(row,0x20)=-1;
+        SetRowLabel(state,state.actorRow,label);
         LOG("controller calibration: room character %s",fitActors[fitActor]);
     } else if(handler->action==Action::HandFit) {
         auto* menu=At<void*>(state.object,0x140);
@@ -951,7 +1029,7 @@ NativeFooter ReadOptionsFooter() {
 
 void __fastcall PageTick(void* page,void*) {
     g_originalPageTick(page);
-    DispatchPointer(page);
+    if(!binding::Capturing(GetTickCount64())) DispatchPointer(page);
     AcquireSRWLockExclusive(&g_optionsFooterLock);
     auto& input=g_optionsFooter;
     const unsigned action=input.page==reinterpret_cast<uint32_t>(page) ? input.pending : 0;
@@ -1176,7 +1254,7 @@ static bool IsSplash(uint32_t page) {
 }
 bool SplashOwnsInput() {return IsSplash(CurrentPointerPage());}
 uint32_t PointerPage() {
-    if(!g_pointerReady)return 0;
+    if(!g_pointerReady || binding::Capturing(GetTickCount64()))return 0;
     uint32_t page=CurrentPointerPage();
     return IsSplash(page)?0:page;
 }

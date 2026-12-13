@@ -9,6 +9,12 @@ static vr_help::Settings ReadTutorialSettings() {
     vr_help::Settings settings;
     settings.bindings=notebook::ReadBindings(values);
     settings.steamVr=xr::SteamVrRuntime();
+    xr::HandState hands[2]{};XrPosef head{};bool valid=false;
+    if(xr::InputSnapshot(hands,head,valid)) {
+        settings.frameLeft=hands[0].frameLayout;
+        settings.frameRight=hands[1].frameLayout;
+        settings.indexLeft=hands[0].indexLayout;
+    }
     settings.driver=controls::VehicleMode()==1;
     settings.radioDashboard=values[Id::RadioDisplay]!=0;
     settings.hold=values[Id::WeaponGrip]!=0;

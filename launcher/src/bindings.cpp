@@ -132,7 +132,7 @@ void Bindings(float uiScale, const char* turnText, bool motionSteering, bool han
     for (auto& c : right) yr += DrawCallout(dl, c.a, rx, yr, textW, true, c.n, c.t, cs, false) + gap;
     float bottom = yl > yr ? yl : yr; float ctl = lc.y + 230 * cs; if (ctl > bottom) bottom = ctl;
     ImGui::Dummy(ImVec2(avail, bottom - o.y + 8 * uiScale));
-    theme::Wrapped("These are the default on-foot bindings. Change them in the notebook's VR Settings > Button mapping page. Menus keep A confirm / B back; vehicle controls are separate.",theme::Faded());
+    theme::Wrapped("Change on-foot controls in VR Settings > Button mapping. Select a row, release, then press a button. Used buttons swap. Choose Apply changes to save. Menus and vehicles keep their own controls.",theme::Faded());
     theme::Wrapped("With your free support grip held: tap right-stick click to put the weapon away / back, or hold for 1 second to re-take its hold. This shortcut is inactive while supporting the gun or grabbing something.",theme::Faded());
 
     // cards

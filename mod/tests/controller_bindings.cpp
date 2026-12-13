@@ -42,10 +42,10 @@ int main(int argc,char**) {
                 if(p.layout==Layout::Frame) {
                     assert(b.at(h?"input/a/click":"input/dpad_down/click")==A::Lower);
                     assert(b.at(h?"input/b/click":"input/dpad_up/click")==A::Upper);
-                    assert(b.at(h?"input/x/click":"input/dpad_left/click")==A::OppositeLower);
-                    assert(b.at(h?"input/y/click":"input/dpad_right/click")==A::OppositeUpper);
-                    assert(b.at("input/bumper/click")==A::StickClick);
-                    assert(b.at(h?"input/menu/click":"input/view/click")==A::Menu);
+                    assert(b.at(h?"input/x/click":"input/dpad_left/click")==A::ExtraLower);
+                    assert(b.at(h?"input/y/click":"input/dpad_right/click")==A::ExtraUpper);
+                    assert(b.at("input/bumper/click")==A::Bumper);
+                    assert(b.at(h?"input/menu/click":"input/view/click")== (h?A::Menu:A::View));
                 } else if(p.layout==Layout::Generic) {
                     assert(p.NeedsChord() && b.at("input/primary/click")==A::Lower && b.at("input/secondary/click")==A::Upper);
                 } else if(p.layout==Layout::Wand || p.layout==Layout::Motion) {

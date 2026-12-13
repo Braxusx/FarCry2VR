@@ -30,6 +30,7 @@
 #include "common/vehicle_grip_use.h"
 #include "common/notebook_controls.h"
 #include "common/gameplay_input.h"
+#include "common/binding_capture.h"
 #include "common/manual_pistol.h"
 #include "common/weapon_holsters.h"
 #include "common/shoulder_frame.h"
@@ -1242,7 +1243,7 @@ static bool FreecamHandNeutral(const xr::HandState& hand) {
         && std::isfinite(hand.trigger) && hand.trigger<.15f
         && std::isfinite(hand.stick.x) && std::fabs(hand.stick.x)<.2f
         && std::isfinite(hand.stick.y) && std::fabs(hand.stick.y)<.2f
-        && !hand.stickClick && !hand.btn1 && !hand.btn2 && !hand.menu;
+        && !hand.stickClick && !hand.btn1 && !hand.btn2 && !hand.menu && !hand.extraButtons;
 }
 static void RearmReturningHands(xr::HandState (&hands)[2],const xr::InputStamp& stamp) {
     // Losing one controller ends the flight. The other hand can play again
@@ -1509,7 +1510,11 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
     // physical inputs released since the new native page took ownership.
     g_dealer.Update(dealerPage,missionPrompt,stamp.handGeneration,g_notebookRearm);
     xr::HandState hm[2] = {h[0], h[1]};
-    for(int side=0;side<2;++side) g_notebookRearm[side].Filter(hm[side]);
+    for(int side=0;side<2;++side) {
+        auto& gate=g_notebookRearm[side];
+        gate.Filter(hm[side]);
+        hm[side].extraButtons=gate.FilterExtras(hm[side].extraButtons,hm[side].active);
+    }
     if (g_menuMode) { for (auto& x : hm) { x.stick.x = x.stick.y = 0; x.stickClick = false; } }   // the sticks drive the mod's menu
     const bool physicalThrowMode=g_c.physicalGrenades&&g_c.holsterLayout;
     UpdatePhysicalThrow(h,!repairing && headValid && gameplayBindings && g_normalMap && !g_mapOpen && !g_phoneOut && !g_menuMode,stamp,now);
@@ -1597,7 +1602,8 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
     if(!chargingContext || (g_chargingRoute.Owner() && g_chargingRoute.Owner()!=arms::CurrentWeapon()))
         g_chargingRoute.Retire();
     g_chargingTriggerOwner.store(g_chargingRoute.Owner());
-    g_bindingDown=gameplayBindings?bindings::Physical(L,R,g_bindingDown):0;
+    const auto previousButtons=g_bindingDown;
+    g_bindingDown=gameplayBindings?bindings::Buttons(L,R,g_bindingDown):0;
     if(chargingTrigger)g_bindingDown&=~bindings::Bit(bindings::Input::LeftTrigger);
     // Decide the advanced chord only on a fresh click. A support hand may
     // never steal weapon cycle, and releasing the modifier cannot turn a chord
@@ -1621,6 +1627,12 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
     const auto mapped=[&](bindings::Action action) {
         return gameplayBindings && bindings::Down(g_bindingDown,g_c.bindings[action]);
     };
+    const auto pressed=g_bindingDown & ~previousButtons;
+    const auto justPressed=[&](bindings::Action action) {return bindings::Down(pressed,g_c.bindings[action]);};
+    const bool shortcutContext=gameplayBindings && g_normalMap && !g_mapOpen && !MapControls()
+        && !g_phoneOut && !repairing && !reserveIed && !g_mortarMap && PhysicalThrowHand()<0
+        && now>=g_physicalUntil.load() && !g_physicalClaim.load() && !arms::ClimbingActive();
+    if(shortcutContext && justPressed(bindings::Action::Flashlight)) g_flash=!g_flash;
     const bool swapContext=gameplayBindings && (g_normalMap || WalkingBriefing()) && !repairing
         && !g_mapOpen && !MapControls() && !g_phoneOut && !g_mortarMap && !reserveIed
         && PhysicalThrowHand()<0;
@@ -1817,7 +1829,8 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
     {   const float sx = L.stick.x, sy = L.stick.y;
         g_lastHeadMove=g_c.moveDir==1 && LocomotionControls() && !g_menuMap && !g_loadingMap && !g_vehMode && !g_mounted;
         g.sThumbLX = Axis(sx); g.sThumbLY = Axis(sy); g_moveMag = sqrtf(sx * sx + sy * sy); }
-    if (L.stickClick) b |= XINPUT_GAMEPAD_LEFT_THUMB;      // sprint
+    const bool buttonSprint=gameplayBindings?mapped(bindings::Action::Sprint):L.stickClick;
+    if(buttonSprint) b|=XINPUT_GAMEPAD_LEFT_THUMB;
     auto swap=ReadWeaponSwap();
     if(!swapContext || swap.generation!=stamp.generation || swap.hand!=stamp.handGeneration[1]
         || !xr::InputCurrent(stamp,1)) swap={};
@@ -2002,7 +2015,7 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
         if(throwBusy)g_healButton.Reset();
         const auto heal=g_healButton.Update(now,!throwBusy && mapped(bindings::Action::Heal),uint64_t(g_c.holdMs));
         if(heal.tap) PulseBtn(XINPUT_GAMEPAD_LEFT_SHOULDER,now);
-        if(heal.hold) PulseBtn(XINPUT_GAMEPAD_RIGHT_THUMB,now);
+        if(heal.hold || (shortcutContext && justPressed(bindings::Action::Throwable))) PulseBtn(XINPUT_GAMEPAD_RIGHT_THUMB,now);
     } else {
         // Vehicle and native item contexts keep their established controls.
         if(R.btn1 && !g_buddyMap) b|=XINPUT_GAMEPAD_A;
@@ -2206,7 +2219,13 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
         cycle=!R.btn2 && g_bDown && !g_bHoldFired && !inMenu && !g_menuMode;
         g_bDown=R.btn2;
     }
-    if(cycle && PhysicalThrowHand()<0 && holsterContext
+    // Hotkeys use the same native selection and hold-to-grab authority as
+    // holster draws. Do not queue a second selection during a handoff.
+    const int direct=shortcutContext && holsterContext && g_pendingSlot<0 && !utilityWasChord
+        && !swapButton && !g_leftClaimed && !g_mono && !arms::MotionGestureBusy()
+        ?bindings::DirectSlot(g_c.bindings,pressed):-1;
+    if(direct>=0) SelectWeapon(direct,now);
+    else if(cycle && PhysicalThrowHand()<0 && holsterContext
         && (!g_c.holsterLayout || (gameplayBindings && !g_c.weaponGrip && !g_handsAway && !g_rightFree && arms::EquippedWeapon().owner))
         && (!g_c.weaponGrip || (holdContext && g_weaponHold.armed && g_weaponHold.down))) {
         if(g_mono) { g_mono=false;LOG("controls: monocular away (weapon change)"); }
@@ -2274,7 +2293,7 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
     const bool sprint=g_armSprint.Update(swing);
     if(L.stick.y>.4f) TraceSprintDecision(now,g_armSprint.Diagnostics(),sprintBusy);
     auto& releaseUntil=g_history.sprintReleaseUntil;
-    if(sprint || h[0].stickClick || !MotionSprintContext()) releaseUntil=0;
+    if(sprint || buttonSprint || !MotionSprintContext()) releaseUntil=0;
     else if(g_swingSprintOn) releaseUntil=now+150;
     PublishSprintRequest(stamp,sprint,releaseUntil);
     if(sprint && g_c.moveDir==1) g_motionAxes=3;
@@ -2312,6 +2331,15 @@ static DWORD WINAPI Hook_GetState(DWORD idx, XINPUT_STATE* st) {
     if (!st) return ERROR_BAD_ARGUMENTS;
     if (idx != 0) return (g_active || freecam::BlocksGameplay()) ? ERROR_DEVICE_NOT_CONNECTED : o_GetState ? o_GetState(idx,st) : ERROR_DEVICE_NOT_CONNECTED;
     ConsumeNotebookControls();
+    // The native notebook reads raw XR samples while listening. Suppress
+    // cached packets as well as newly sampled A, B, sticks and pause chords.
+    if(bindings::Capturing(GetTickCount64())) {
+        g_steamPause.Reset();
+        if(g_haveEmitted) ++g_packet;
+        g_haveEmitted=false;g_last={};
+        st->dwPacketNumber=g_packet;st->Gamepad={};
+        return ERROR_SUCCESS;
+    }
     xr::HandState h[2]; XrPosef head; bool headValid = false;
     xr::InputStamp stamp;
     const bool inputPublished = g_c.enable && xr::InputSnapshot(h, head, headValid, &stamp);
@@ -2383,7 +2411,7 @@ static DWORD WINAPI Hook_GetState(DWORD idx, XINPUT_STATE* st) {
         if(g_freecamHandRearm) RearmReturningHands(h,stamp);
         const bool lowerFaceHeld=h[0].btn1 || h[1].btn1;
         bool steamPause=false;
-        if(xr::SteamVrRuntime() || h[0].pauseChord || h[1].pauseChord) {
+        if((xr::SteamVrRuntime() && !h[1].frameLayout) || h[0].pauseChord || h[1].pauseChord) {
             const unsigned buttons=(h[0].active && h[0].btn1?1u:0u)|(h[1].active && h[1].btn1?2u:0u);
             const auto chord=g_steamPause.Update(stamp.receivedMs,buttons,h[0].active && h[1].active);
             h[0].btn1=(chord.buttons&1)!=0;h[1].btn1=(chord.buttons&2)!=0;

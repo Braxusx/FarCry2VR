@@ -22,6 +22,7 @@ template<class Hand> uint32_t Physical(const Hand& left,const Hand& right,uint32
     auto set=[&](Input input,bool pressed) { if(pressed) mask|=Bit(input); };
     set(Input::LeftX,left.active && left.btn1);set(Input::LeftY,left.active && left.btn2);
     set(Input::RightA,right.active && right.btn1);set(Input::RightB,right.active && right.btn2);
+    set(Input::LeftStickClick,left.active && left.stickClick);
     set(Input::RightStickClick,right.active && right.stickClick);
     set(Input::LeftTrigger,left.active && std::isfinite(left.trigger)
         && left.trigger>(Down(previous,Input::LeftTrigger)?.35f:.6f));
@@ -30,6 +31,25 @@ template<class Hand> uint32_t Physical(const Hand& left,const Hand& right,uint32
     set(Input::RightStickUp,vertical && right.stick.y>(Down(previous,Input::RightStickUp)?.45f:.7f));
     set(Input::RightStickDown,vertical && right.stick.y<(Down(previous,Input::RightStickDown)?-.45f:-.7f));
     return mask;
+}
+// Frame-only buttons remain on the physical controller in either hand layout.
+inline uint32_t FrameInputs(int side,bool lower,bool upper,bool bumper,bool view) {
+    return (lower?Bit(side?Input::RightX:Input::DpadLeft):0u)
+        | (upper?Bit(side?Input::RightY:Input::DpadRight):0u)
+        | (bumper?Bit(side?Input::RightBumper:Input::LeftBumper):0u)
+        | (!side && view?Bit(Input::View):0u);
+}
+template<class Hand> uint32_t Buttons(const Hand& left,const Hand& right,uint32_t previous) {
+    return Physical(left,right,previous) | (left.active?left.extraButtons:0u) | (right.active?right.extraButtons:0u);
+}
+inline int DirectSlot(const Bindings& map,uint32_t pressed) {
+    int pick=-1;
+    for(int slot=0;slot<4;++slot) {
+        if(!Down(pressed,map[Action(int(Action::Primary)+slot)])) continue;
+        if(pick!=-1)return -1; // Simultaneous slot requests are ambiguous.
+        pick=slot;
+    }
+    return pick;
 }
 // SteamVR reserves the controller's system menu button. Briefly reserve A
 // or X for the other hand while retaining ordinary presses and short taps.
