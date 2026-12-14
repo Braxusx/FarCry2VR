@@ -422,3 +422,113 @@ def volumetric_compiler_vr(text):
     SafeRelease(pCode);""")(text)
 
 edit("source/graphics/volumetricdevice.ixx", volumetric_compiler_vr)
+
+
+def cloud_sampling(text):
+    text = replace("#include <cstddef>", "#include <cstddef>\n#include <cstdint>")(text)
+    text = replace(
+        "// One source for both renderers.",
+        """// Scene pixels per cloud sample along each axis.
+export constexpr uint32_t VolCloudBlockSize = 2;
+
+// One source for both renderers.""")(text)
+    text = replace(
+        "float4 g_Frame REG(16);      // frame, ray offset in the 4x4 block, history weight (0 without one)",
+        "float4 g_Frame REG(16);      // cloud frame, scene pixels per cloud sample, unused, history weight")(text)
+    text = replace(
+        """// One ray per 4x4 block through this frame's pixel of it, blended into last frame's history seen
+// through the block centre. Blocks with nothing past the layer's entry hold a below 0.""",
+        """// Trace through the centre of each low-resolution cell. A partial cell at the
+// scene boundary samples the centre of the pixels it actually covers.""")(text)
+    text = replace(
+        """    float2 block = q * 4.0;
+    float3 centre = RayDir(block + 2.0);
+    float farthest = 0.0;
+    [unroll] for (int i = 0; i < 4; i++)
+        farthest = max(farthest, SceneDepth((block + float2(i % 2, i / 2) * 2.0 + 1.0) / g_Size.xy));
+
+    float2 v = ViewSlope((block + 2.0) / g_Size.xy);
+    if (!(farthest * sqrt(1.0 + dot(v, v)) >= LayerHit(centre).x))
+        return float4(0.0, 0.0, 0.0, -1.0);
+
+    float3 dir = RayDir(block + g_Frame.yz + 0.5);
+    float2 t = LayerHit(dir);
+    float jitter = frac(Noise(q) + g_Frame.x * 0.618034);
+    float4 cur = t.x < t.y ? March(dir, t, jitter) : float4(0.0, 0.0, 0.0, 1.0);""",
+        """    float2 block = q * g_Frame.y;
+    float2 extent = min(g_Frame.y, g_Size.xy - block);
+    float2 centrePixel = block + 0.5 * extent;
+    float3 centre = RayDir(centrePixel);
+    float2 t = LayerHit(centre);
+    if (t.x >= t.y)
+        return float4(0.0, 0.0, 0.0, -1.0);
+
+    float farthest = 0.0;
+    [unroll] for (int i = 0; i < 4; i++)
+    {
+        float2 corner = float2(i % 2, i / 2);
+        float2 samplePixel = block + 0.5 + corner * (extent - 1.0);
+        farthest = max(farthest, SceneDepth(samplePixel / g_Size.xy));
+    }
+
+    float2 v = ViewSlope(centrePixel / g_Size.xy);
+    if (!(farthest * sqrt(1.0 + dot(v, v)) >= t.x))
+        return float4(0.0, 0.0, 0.0, -1.0);
+
+    float jitter = frac(Noise(q) + g_Frame.x * 0.618034);
+    float4 cur = March(centre, t, jitter);""")(text)
+    text = replace(
+        """    float2 q = uv * g_Size.zw - 0.5;
+    float2 base = floor(q);
+    float2 f = q - base;
+    float4 sum = 0.0;
+    float weight = 0.0;
+    [unroll] for (int i = 0; i < 4; i++)
+    {
+        float2 o = float2(i % 2, i / 2);
+        float4 c = Fetch(g_Input, (base + o + 0.5) / g_Size.zw);
+        float2 bw = lerp(1.0 - f, f, o);
+        float w = c.a >= 0.0 ? bw.x * bw.y + 1e-4 : 0.0;
+        sum += c * w;
+        weight += w;
+    }
+    return weight > 0.0 ? sum / weight : float4(0.0, 0.0, 0.0, 1.0);""",
+        """    float2 pixel = uv * g_Size.xy;
+    float2 base = floor(pixel / g_Frame.y - 0.5);
+    float2 a = clamp(base, 0.0, g_Size.zw - 1.0);
+    float2 b = clamp(base + 1.0, 0.0, g_Size.zw - 1.0);
+    float2 beginA = a * g_Frame.y;
+    float2 beginB = b * g_Frame.y;
+    float2 centreA = beginA + 0.5 * min(g_Frame.y, g_Size.xy - beginA);
+    float2 centreB = beginB + 0.5 * min(g_Frame.y, g_Size.xy - beginB);
+    float2 f = saturate((pixel - centreA) / max(centreB - centreA, 1e-4));
+    float4 sum = 0.0;
+    [unroll] for (int i = 0; i < 4; i++)
+    {
+        float2 o = float2(i % 2, i / 2);
+        float4 c = Fetch(g_Input, (lerp(a, b, o) + 0.5) / g_Size.zw);
+        float2 bw = lerp(1.0 - f, f, o);
+        // An empty cell contributes transparent sky. Redistributing its weight
+        // stretches a neighbouring cloud across the edge of that cell.
+        sum += (c.a >= 0.0 && Finite(c) ? c : float4(0.0, 0.0, 0.0, 1.0)) * bw.x * bw.y;
+    }
+    return sum;""")(text)
+    return text
+
+edit("source/graphics/volumetricshaders.ixx", cloud_sampling)
+edit("source/graphics/volumetricdevice.ixx", replace(
+    "        return { (scene.w + 3) / 4, (scene.h + 3) / 4 };",
+    "        return { (scene.w + VolCloudBlockSize - 1) / VolCloudBlockSize,\n"
+    "                 (scene.h + VolCloudBlockSize - 1) / VolCloudBlockSize };"))
+edit("source/graphics/volumetricclouds.ixx", replace(
+    """    const uint32_t nRay = Bayer[History.nFrame & 15];
+
+    c[kRegSize][2] = float((scene.w + 3) / 4);
+    c[kRegSize][3] = float((scene.h + 3) / 4);
+
+    const float frame[4] = { float(History.nFrame & 255), float(nRay & 3), float(nRay >> 2),
+                             bHistory ? fHistoryBlend : 0.0f };""",
+    """    c[kRegSize][2] = float((scene.w + VolCloudBlockSize - 1) / VolCloudBlockSize);
+    c[kRegSize][3] = float((scene.h + VolCloudBlockSize - 1) / VolCloudBlockSize);
+
+    const float frame[4] = { 0.0f, float(VolCloudBlockSize), 0.0f, 0.0f };"""))
