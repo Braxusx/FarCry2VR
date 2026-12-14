@@ -1234,14 +1234,15 @@ static bool Load(bool allowNpc) {
     }
     rewrite=shader;
     const void* optionsSite=notebook::OptionsBuildSite();
-    if (!init(g_cfg.shadowMapSize,allowNpc,&cbcap::HookCreatePS,optionsSite)) {
+    const auto cascadeSize = g_cfg.enable ? g_cfg.shadowMapSize : 0;
+    if (!init(cascadeSize,allowNpc,&cbcap::HookCreatePS,optionsSite)) {
         rewrite=nullptr;
         LOG("Jackal Fix VR: plugin rejected or initialization unavailable");
         return false;
     }
     if (optionsSite) notebook::SetOptionsExtension(append);
     const bool active=npc()!=FALSE;
-    LOG("Jackal Fix VR: plugin initialized; shadow size=%d; NPC support hook=%d",g_cfg.shadowMapSize,int(active));
+    LOG("Jackal Fix VR: plugin initialized; VR shadow size override=%d; NPC support hook=%d",cascadeSize,int(active));
     return active;
 }
 static bool __cdecl StartGame(HINSTANCE instance,const char* args);
@@ -3395,6 +3396,10 @@ namespace jackalfix_vr {
 static bool __cdecl StartGame(HINSTANCE instance,const char* args) {
     static std::once_flag once;
     std::call_once(once,[] {
+        if (!g_cfg.enable) {
+            Load(false);
+            return;
+        }
         char path[MAX_PATH];
         snprintf(path,sizeof path,"%sfc2vr.ini",g_dir);
         char choiceText[16]{};
@@ -7411,7 +7416,11 @@ static void Install() {
     g_base = (uintptr_t)dunia;
     LOG("Dunia.dll base %08x", (unsigned)g_base);
     if (gameaddr::Detect() == gameaddr::GOG) LOG("GOG build: engine addresses translated from the Steam map");
-    if (!g_cfg.enable) { LOG("disabled by config"); return; }
+    if (!g_cfg.enable) {
+        const bool ready = jackalfix_vr::requested && gameaddr::Verified() && jackalfix_vr::HookStartup(dunia);
+        LOG("VR disabled by config; Jackal Fix flat loader %s", ready ? "ready" : "unavailable");
+        return;
+    }
     // The ordinary input factory is selected unless the player opts in and
     // this particular engine can restore its AI profile after the capture.
     freecam::Config capture;
@@ -7753,7 +7762,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved) {
         // Windows display scaling makes this DPI-unaware game see a small virtual desktop. Its 1920x1080 window
         // then cannot fit, the size check fails every frame and fires the window-resized event each frame, which
         // (among other things) rebuilds all tree render data (~6 ms/frame). Declaring DPI awareness fixes the cause.
-        if (g_cfg.dpiAware) {
+        if (g_cfg.enable && g_cfg.dpiAware) {
             typedef BOOL (WINAPI *SetCtx_t)(HANDLE);
             HMODULE u32 = LoadLibraryA("user32.dll");
             SetCtx_t setCtx = u32 ? (SetCtx_t)GetProcAddress(u32, "SetProcessDpiAwarenessContext") : nullptr;
