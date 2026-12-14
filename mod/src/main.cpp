@@ -1175,7 +1175,8 @@ namespace cbcap { void HookCreatePS(void**); }
 
 namespace jackalfix_vr {
 using RunGame = bool (__cdecl*)(HINSTANCE,const char*);
-using Init = BOOL (__cdecl*)(unsigned,BOOL,void (__cdecl*)(void**));
+using Init = BOOL (__cdecl*)(unsigned,BOOL,void (__cdecl*)(void**),const void*);
+using AppendOptions = void (__cdecl*)(void*);
 using NpcFix = BOOL (__cdecl*)();
 using Rewrite = size_t (__cdecl*)(const void*,size_t,void*,size_t);
 static RunGame originalRunGame;
@@ -1223,19 +1224,22 @@ static bool Load(bool allowNpc) {
         LOG("Jackal Fix VR: plugin load failed (%lu)",GetLastError());
         return false;
     }
-    auto init=reinterpret_cast<Init>(reinterpret_cast<uintptr_t>(GetProcAddress(plugin,"FC2JackalFixVR_Initialize")));
+    auto init=reinterpret_cast<Init>(reinterpret_cast<uintptr_t>(GetProcAddress(plugin,"FC2JackalFixVR_InitializeWithOptions")));
+    auto append=reinterpret_cast<AppendOptions>(reinterpret_cast<uintptr_t>(GetProcAddress(plugin,"FC2JackalFixVR_AppendOptions")));
     auto npc=reinterpret_cast<NpcFix>(reinterpret_cast<uintptr_t>(GetProcAddress(plugin,"FC2JackalFixVR_NpcFix")));
     auto shader=reinterpret_cast<Rewrite>(reinterpret_cast<uintptr_t>(GetProcAddress(plugin,"FC2JackalFixVR_ShadowReceiver")));
-    if (!init || !npc || !shader) {
+    if (!init || !append || !npc || !shader) {
         LOG("Jackal Fix VR: initialization exports missing");
         return false;
     }
     rewrite=shader;
-    if (!init(g_cfg.shadowMapSize,allowNpc,&cbcap::HookCreatePS)) {
+    const void* optionsSite=notebook::OptionsBuildSite();
+    if (!init(g_cfg.shadowMapSize,allowNpc,&cbcap::HookCreatePS,optionsSite)) {
         rewrite=nullptr;
         LOG("Jackal Fix VR: plugin rejected or initialization unavailable");
         return false;
     }
+    if (optionsSite) notebook::SetOptionsExtension(append);
     const bool active=npc()!=FALSE;
     LOG("Jackal Fix VR: plugin initialized; shadow size=%d; NPC support hook=%d",g_cfg.shadowMapSize,int(active));
     return active;

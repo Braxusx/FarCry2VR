@@ -88,10 +88,9 @@ def entry(text):
     text = text.replace("import glider;", "import glider;\nimport defencereversal;\nimport cinematichud;")
     return text[:text.index('extern "C"')] + """
 import shadowresolution;
-import fpsfixes;
-import shadowfilter;
 
-extern "C" __declspec(dllexport) BOOL __cdecl FC2JackalFixVR_Initialize(unsigned cascade, BOOL useNpcFix, void (__cdecl* shaderHook)(void**))
+extern "C" __declspec(dllexport) BOOL __cdecl FC2JackalFixVR_InitializeWithOptions(
+    unsigned cascade, BOOL useNpcFix, void (__cdecl* shaderHook)(void**), const void* optionsSite)
 {
     if (!GetModuleHandleW(L"Dunia.dll"))
         return FALSE;
@@ -99,6 +98,7 @@ extern "C" __declspec(dllexport) BOOL __cdecl FC2JackalFixVR_Initialize(unsigned
     std::call_once(init, [=]() {
         SetVRCascadeSize(cascade);
         SetVRShaderCreationHook(shaderHook);
+        SetVROptionsHost(optionsSite);
         SetVRNpcFix(useNpcFix != FALSE);
         Init();
         InitDunia();
@@ -176,6 +176,98 @@ def menu(text):
         'Boolean    (L"Pause On Focus Loss"', 'JACKALFIX_SECTION(L"Display"', 'JACKALFIX_SECTION(L"Field of View"',
         'JACKALFIX_SECTION(L"Content Unlocks"', 'JACKALFIX_SECTION(L"Controller"', 'JACKALFIX_SECTION(L"Debug"'])
 edit("source/ui/jackalfixmenu.ixx", menu)
+
+def share_options(text):
+    text = replace("import settings;","import settings;\nimport logging;")(text)
+    text = replace(
+        "static SafetyHookInline BuildEntriesHook{};",
+        """static const void* OptionsHostSite;
+export void SetVROptionsHost(const void* site) { OptionsHostSite = site; }
+
+static SafetyHookInline BuildEntriesHook{};""")(text)
+    text = replace(
+        """static void __fastcall BuildEntries(void* pPage, void* pEdx)
+{
+    // After the original, so our row lands below Controls.
+    BuildEntriesHook.fastcall(pPage, pEdx);
+
+    // The row goes in either way; a missing page adds it greyed rather than skipping it.""",
+        """static void AppendJackalFixEntry(void* pPage)
+{
+    // The row goes in either way; a missing page adds it greyed rather than skipping it.""")(text)
+    text = replace(
+        '    AddEntry(pPage, nullptr, L"Jackal Fix Options", pDelegate != nullptr, pDelegate);\n}',
+        """    AddEntry(pPage, nullptr, L"Jackal Fix Options", pDelegate != nullptr, pDelegate);
+    static bool logged = false;
+    if (!logged || !pDelegate)
+        LogInfo("Jackal Fix menu: Options row added; page bound={}", pDelegate != nullptr);
+    logged = true;
+}
+
+extern "C" __declspec(dllexport) void __cdecl FC2JackalFixVR_AppendOptions(void* pPage)
+{
+    if (OptionsHostSite && pPage && PageCreatorHook)
+        AppendJackalFixEntry(pPage);
+}
+
+static void __fastcall BuildEntries(void* pPage, void* pEdx)
+{
+    BuildEntriesHook.fastcall(pPage, pEdx);
+    if (PageCreatorHook)
+        AppendJackalFixEntry(pPage);
+}""")(text)
+    text = replace(
+        """            auto buildPattern = dunia_pattern("83 EC 40 53 55 56 57 33 DB 53 6A 7C 8B F1 E8 ? ? ? ? 8B F8 83 C4 08 3B FB 74 23");
+            if (buildPattern.empty())
+                return;""",
+        """            if (OptionsHostSite)
+            {
+                // The VR hook validated and replaced the first seven bytes. Match the
+                // remaining stock instructions at that specific entry, since the tail recurs.
+                auto tails = dunia_pattern("33 DB 53 6A 7C 8B F1 E8 ? ? ? ? 8B F8 83 C4 08 3B FB 74 23");
+                for (size_t i = 0; i < tails.size(); ++i)
+                    if (auto pEntry = tails.get(i).get<uint8_t>(-7); pEntry == OptionsHostSite)
+                    {
+                        pBuildEntries = pEntry;
+                        break;
+                    }
+            }
+            else
+                pBuildEntries = static_cast<uint8_t*>(dunia_find(
+                    "83 EC 40 53 55 56 57 33 DB 53 6A 7C 8B F1 E8 ? ? ? ? 8B F8 83 C4 08 3B FB 74 23"));
+
+            if (!pBuildEntries)
+            {
+                LogInfo("Jackal Fix menu: Options builder signature did not match");
+                return;
+            }""")(text)
+    text = replace("            pBuildEntries    = buildPattern.get_first<uint8_t>();\n", "")(text)
+    text = replace("            BuildEntriesHook = safetyhook::create_inline(pBuildEntries, BuildEntries);\n\n", "")(text)
+    text = replace(
+        """            if (!ResolveCreator())
+                return;
+
+            PageCreatorHook = safetyhook::create_inline(pPageCreator, CreateGamePage);""",
+        """            if (!ResolveCreator())
+            {
+                LogInfo("Jackal Fix menu: game Options page creator did not resolve");
+                return;
+            }
+
+            PageCreatorHook = safetyhook::create_inline(pPageCreator, CreateGamePage);
+            if (PageCreatorHook && !OptionsHostSite)
+                BuildEntriesHook = safetyhook::create_inline(pBuildEntries, BuildEntries);
+            LogInfo("Jackal Fix menu: page hook={}; reader hook={}; Options path={}",
+                static_cast<bool>(PageCreatorHook), static_cast<bool>(ReaderReadHook),
+                OptionsHostSite ? "shared with VR Settings" : BuildEntriesHook ? "standalone" : "unavailable");""")(text)
+    for expr, label in (("rowPattern.empty()", "value row"),
+                        ("multiPattern.empty()", "choice row"),
+                        ("PageCreators.empty()", "page constructors")):
+        text = replace(f"            if ({expr})\n                return;",
+                       f'            if ({expr})\n            {{\n                LogInfo("Jackal Fix menu: {label} signature did not match");\n                return;\n            }}')(text)
+    return text
+
+edit("source/ui/jackalfixmenu.ixx", share_options)
 for settings_file in ("source/core/settings.ixx", "source/ui/jackalfixmenu.ixx"):
     edit(settings_file, lambda t: t.replace('CIniReader iniReader("");',
         'CIniReader iniReader(GetThisModulePath() / L"FC2JackalFix.ini");'))

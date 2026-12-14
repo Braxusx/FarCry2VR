@@ -960,8 +960,11 @@ void* g_optionsHandlerTable[8] = {
     reinterpret_cast<void*>(&OptionsNoOp), reinterpret_cast<void*>(&OptionsNoOp),
     reinterpret_cast<void*>(&OptionsNoOp), reinterpret_cast<void*>(&OptionsNoOp),
 };
+void (__cdecl* g_optionsExtension)(void*);
+
 void __fastcall OptionsSetup(void* options, void*) {
     g_originalOptions(options);
+    if (g_optionsExtension) g_optionsExtension(options);
     if (g_captureReady) {
         const auto owner = reinterpret_cast<uintptr_t>(At<void*>(options, 0x140));
         AcquireSRWLockExclusive(&g_captureLock);
@@ -1061,6 +1064,14 @@ void __fastcall MenuDestroy(void* menu, void*) {
 }
 
 } // namespace
+
+const void* OptionsBuildSite() {
+    return g_installed ? reinterpret_cast<const void*>(g_base + gameaddr::LocalRva(kOptionsRva)) : nullptr;
+}
+
+void SetOptionsExtension(void (__cdecl* append)(void*)) {
+    g_optionsExtension = append;
+}
 
 bool Install(uintptr_t duniaBase, PatchFn patch, Callbacks callbacks) {
     if (g_installed) return true;

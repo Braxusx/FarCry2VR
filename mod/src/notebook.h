@@ -32,6 +32,10 @@ using PatchFn = bool (*)(uintptr_t, const uint8_t*, size_t, void*, void**);
 // Adds a real Options row and native Magma controls, not an OpenXR overlay.
 bool Install(uintptr_t duniaBase, PatchFn patch, Callbacks callbacks);
 
+// Jackal Fix appends its native row through the Options detour already owned here.
+const void* OptionsBuildSite();
+void SetOptionsExtension(void (__cdecl* append)(void*));
+
 // The title notebook shares an action map with loading screens. Its active
 // native page must be attached to the menu input owner.
 bool MenuOwnsInput();
