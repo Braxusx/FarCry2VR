@@ -618,3 +618,162 @@ static void LogVolumetricStage(unsigned stage, const char* detail)
         }""")(text)
 
 edit("source/graphics/volumetrics.ixx", trace_volumetric_toggles)
+
+
+def refine_cloud_integration(text):
+    text = replace(
+        "static const int kSteps = 40;",
+        """static const int kMinCloudSteps = 40;
+static const int kMaxCloudSteps = 112;
+static const float kCloudStepMetres = 72.0;""")(text)
+    text = replace(
+        "    float ds = (t.y - t.x) / kSteps;",
+        """    float span = t.y - t.x;
+    int nSteps = clamp(int(ceil(span / kCloudStepMetres)), kMinCloudSteps, kMaxCloudSteps);
+    float ds = span / nSteps;""")(text)
+    return replace(
+        """    [loop] for (int i = 0; i < kSteps && trans > 0.03; i++)
+    {
+        float3 c = start + dir * (t.x + (i + jitter) * ds);""",
+        """    [loop] for (int i = 0; i < nSteps && trans > 0.03; i++)
+    {
+        // Stagger successive strata so long rays do not all sample the same
+        // parallel sheets of density. The starting phase is world-relative.
+        float phase = 0.10 + 0.80 * frac(jitter + float(i) * 0.61803398875);
+        float3 c = start + dir * (t.x + (float(i) + phase) * ds);""")(text)
+
+edit("source/graphics/volumetricshaders.ixx", refine_cloud_integration)
+
+def cloud_stage_capture(text):
+    text = replace("#include <array>", "#include <array>\n#include <fstream>")(text)
+    text = replace("import logging;", "import logging;\nimport common;")(text)
+    start = text.index("    bool bSetupFailed = false;", text.index("static DXGI_FORMAT DepthViewFormat"))
+    text = text[:start] + """    bool bCaptureKeyDown = false;
+    uint64_t nCloudCapture = 0;
+
+    // Keep native texels for diagnosing stripes. Cropping the middle half in both
+    // axes gives matching scene and cloud crops without writing full eye buffers.
+    bool WriteCloudCapture(ID3D10Texture2D* source, const wchar_t* stage)
+    {
+        if (!source)
+            return false;
+        D3D10_TEXTURE2D_DESC desc{};
+        source->GetDesc(&desc);
+        uint32_t bytesPerPixel = 0;
+        switch (desc.Format)
+        {
+        case DXGI_FORMAT_R8G8B8A8_UNORM:
+        case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+        case DXGI_FORMAT_B8G8R8A8_UNORM:
+        case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+        case DXGI_FORMAT_R10G10B10A2_UNORM:
+        case DXGI_FORMAT_R11G11B10_FLOAT:
+            bytesPerPixel = 4;
+            break;
+        case DXGI_FORMAT_R16G16B16A16_FLOAT:
+        case DXGI_FORMAT_R16G16B16A16_UNORM:
+            bytesPerPixel = 8;
+            break;
+        case DXGI_FORMAT_R32G32B32A32_FLOAT:
+            bytesPerPixel = 16;
+            break;
+        default:
+            return false;
+        }
+        if (desc.SampleDesc.Count != 1 || desc.Width < 4 || desc.Height < 4)
+            return false;
+        const UINT x = desc.Width / 4, y = desc.Height / 4;
+        desc.Width /= 2;
+        desc.Height /= 2;
+        const D3D10_BOX region{x, y, 0, x + desc.Width, y + desc.Height, 1};
+        desc.ArraySize = 1;
+        desc.MipLevels = 1;
+        desc.Usage = D3D10_USAGE_STAGING;
+        desc.BindFlags = 0;
+        desc.CPUAccessFlags = D3D10_CPU_ACCESS_READ;
+        desc.MiscFlags = 0;
+
+        ID3D10Texture2D* staging = nullptr;
+        if (FAILED(pDevice->CreateTexture2D(&desc, nullptr, &staging)))
+            return false;
+        pDevice->CopySubresourceRegion(staging, 0, 0, 0, 0, source, 0, &region);
+        D3D10_MAPPED_TEXTURE2D map{};
+        bool written = false;
+        if (SUCCEEDED(staging->Map(0, D3D10_MAP_READ, 0, &map)))
+        {
+            const uint32_t rowBytes = desc.Width * bytesPerPixel;
+            uint32_t header[37]{};
+            header[0] = 0x20534444; // DDS
+            header[1] = 124;
+            header[2] = 0x100F; // caps, height, width, pitch, format
+            header[3] = desc.Height;
+            header[4] = desc.Width;
+            header[5] = rowBytes;
+            header[19] = 32;
+            header[20] = 4; // FourCC
+            header[21] = 0x30315844; // DX10 extension
+            header[27] = 0x1000; // texture
+            header[32] = desc.Format;
+            header[33] = D3D10_RESOURCE_DIMENSION_TEXTURE2D;
+            header[35] = 1;
+            const auto path = GetThisModulePath() /
+                (L"cloud_" + std::to_wstring(nCloudCapture) + L"_" + stage + L".dds");
+            std::ofstream file(path, std::ios::binary);
+            file.write(reinterpret_cast<const char*>(header), sizeof header);
+            const auto* data = static_cast<const char*>(map.pData);
+            for (UINT row = 0; row < desc.Height; ++row)
+                file.write(data + size_t(row) * map.RowPitch, rowBytes);
+            file.close();
+            written = !file.fail();
+            staging->Unmap(0);
+        }
+        staging->Release();
+        return written;
+    }
+
+    bool CaptureScene(const wchar_t* stage)
+    {
+        ID3D10Resource* resource = nullptr;
+        ID3D10Texture2D* texture = nullptr;
+        pScene->GetResource(&resource);
+        if (resource)
+            resource->QueryInterface(__uuidof(ID3D10Texture2D), reinterpret_cast<void**>(&texture));
+        const bool written = WriteCloudCapture(texture, stage);
+        SafeRelease(texture);
+        SafeRelease(resource);
+        return written;
+    }
+
+""" + text[start:]
+    return replace(
+        """        pDevice->PSSetShader(pShaders[static_cast<size_t>(draw.eShader)]);
+        pDevice->Draw(3, 0);
+    }""",
+        """        pDevice->PSSetShader(pShaders[static_cast<size_t>(draw.eShader)]);
+        if (draw.eShader == VolShader::CloudMarch)
+        {
+            const bool down = (GetAsyncKeyState(VK_CONTROL) & 0x8000) &&
+                              (GetAsyncKeyState(VK_F6) & 0x8000);
+            if (down && !bCaptureKeyDown)
+            {
+                DWORD process = 0;
+                GetWindowThreadProcessId(GetForegroundWindow(), &process);
+                if (process == GetCurrentProcessId())
+                {
+                    nCloudCapture = GetTickCount64();
+                    LogInfo("Cloud capture {}: scene before={}", nCloudCapture, CaptureScene(L"before"));
+                }
+            }
+            bCaptureKeyDown = down;
+        }
+        pDevice->Draw(3, 0);
+        if (nCloudCapture && draw.eShader == VolShader::CloudComposite)
+        {
+            const bool rays = WriteCloudCapture(Targets[static_cast<size_t>(draw.eInput)].pTex, L"rays");
+            const bool scene = CaptureScene(L"after");
+            LogInfo("Cloud capture {}: ray buffer={} scene after={}", nCloudCapture, rays, scene);
+            nCloudCapture = 0;
+        }
+    }""")(text)
+
+edit("source/graphics/volumetricdevice.ixx", cloud_stage_capture)
