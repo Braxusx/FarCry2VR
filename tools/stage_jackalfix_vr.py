@@ -777,3 +777,70 @@ def cloud_stage_capture(text):
     }""")(text)
 
 edit("source/graphics/volumetricdevice.ixx", cloud_stage_capture)
+
+
+def refine_cloud_lighting(text):
+    text = replace(
+        "float4 g_Frame REG(16);      // cloud frame, scene pixels per cloud sample, unused, history weight",
+        "float4 g_Frame REG(16);      // cloud frame, pixels per sample, lighting capture mode, history weight")(text)
+    text = replace(
+        """// Optical depth toward the light over 30, 60, 120 and 240 m steps, cheap density.
+float LightDepth(float3 c, float3 toLight, float thick, float cov)""",
+        """// The original sparse endpoint quadrature is retained for same-frame comparison.
+float ReferenceLightDepth(float3 c, float3 toLight, float thick, float cov)""")(text)
+    text = replace(
+        "// Horizon haze: low clouds take the fog colour",
+        """// Integrate the same shadow length with evenly spaced midpoint samples.
+float LightDepth(float3 c, float3 toLight, float thick)
+{
+    const int nLightSamples = 8;
+    const float ds = 450.0 / nLightSamples;
+    float depth = 0.0;
+    [unroll] for (int i = 0; i < nLightSamples; ++i)
+    {
+        float3 samplePoint = c + toLight * ((float(i) + 0.5) * ds);
+        float h = samplePoint.z / thick;
+        if (h > 0.0 && h < 1.0)
+            depth += Shape(samplePoint, h, Coverage(samplePoint.xy));
+    }
+    return depth * ds * kSigma;
+}
+
+// Horizon haze: low clouds take the fog colour""")(text)
+    return replace(
+        """        if (lit)
+        {
+            float depth = LightDepth(c, toLight, thick, cov);""",
+        """        if (lit && g_Frame.z != 1.0)
+        {
+            float depth = g_Frame.z == 2.0 ? ReferenceLightDepth(c, toLight, thick, cov)
+                                          : LightDepth(c, toLight, thick);""")(text)
+
+edit("source/graphics/volumetricshaders.ixx", refine_cloud_lighting)
+
+def capture_cloud_lighting(text):
+    text = replace(
+        "        if (draw.eShader == VolShader::CloudMarch)\n        {\n            const bool down",
+        "        if (draw.eShader == VolShader::CloudMarch && constants.c[kRegFrame][2] == 0.0f)\n"
+        "        {\n            const bool down")(text)
+    return replace(
+        """            const bool rays = WriteCloudCapture(Targets[static_cast<size_t>(draw.eInput)].pTex, L"rays");
+            const bool scene = CaptureScene(L"after");
+            LogInfo("Cloud capture {}: ray buffer={} scene after={}", nCloudCapture, rays, scene);""",
+        """            auto* buffer = Targets[static_cast<size_t>(draw.eInput)].pTex;
+            const bool rays = WriteCloudCapture(buffer, L"rays");
+            const bool scene = CaptureScene(L"after");
+            // The displayed composite has already consumed the original ray buffer.
+            // Replay only into that buffer, changing illumination without changing opacity.
+            VolConstants replay = constants;
+            const VolDraw march{VolShader::CloudMarch, VolTexture::None, draw.eInput, VolBlend::Replace};
+            replay.c[kRegFrame][2] = 1.0f;
+            Draw(march, replay);
+            const bool ambient = WriteCloudCapture(buffer, L"ambient");
+            replay.c[kRegFrame][2] = 2.0f;
+            Draw(march, replay);
+            const bool reference = WriteCloudCapture(buffer, L"reference");
+            LogInfo("Cloud capture {}: ray buffer={} scene after={} ambient={} reference={}",
+                    nCloudCapture, rays, scene, ambient, reference);""")(text)
+
+edit("source/graphics/volumetricdevice.ixx", capture_cloud_lighting)
