@@ -532,3 +532,89 @@ edit("source/graphics/volumetricclouds.ixx", replace(
     c[kRegSize][3] = float((scene.h + VolCloudBlockSize - 1) / VolCloudBlockSize);
 
     const float frame[4] = { 0.0f, float(VolCloudBlockSize), 0.0f, 0.0f };"""))
+
+
+edit("source/graphics/volumetricshaders.ixx", replace(
+    "    float jitter = frac(Noise(q) + g_Frame.x * 0.618034);\n    float4 cur = March(centre, t, jitter);",
+    """    // A pixel-index phase can make fine stripes visible under strong backlighting.
+    // A smoothly varying phase in the cloud's world coordinates matches across views.
+    float2 entry = g_Eye.xy + centre.xy * t.x + g_CloudShift.xy;
+    float jitter = lerp(0.3, 0.7, Noise3(float3(entry / kWeatherTile, 0.5)).r);
+    float4 cur = March(centre, t, jitter);"""))
+
+def trace_volumetric_toggles(text):
+    text = replace(
+        """// Each blocked stage is reported once per session, even if one eye retries it.
+void LogVolumetricStage(unsigned stage, const char* detail)
+{
+    static unsigned seen = 0;
+    const unsigned bit = 1u << stage;
+    if (!(seen & bit))
+    {
+        seen |= bit;
+        LogInfo("Volumetrics: {}", detail);
+    }
+}""",
+        """static unsigned nLoggedStages = 0;
+
+static void LogVolumetricStage(unsigned stage, const char* detail)
+{
+    const unsigned bit = 1u << stage;
+    if (!(nLoggedStages & bit))
+    {
+        nLoggedStages |= bit;
+        LogInfo("Volumetrics: {}", detail);
+    }
+}""")(text)
+    text = replace(
+        """    if (!bFog && !bClouds)
+        return;
+
+    if (!dunia_world_loaded())
+        return;""",
+        """    if (!dunia_world_loaded())
+        return;
+
+    static int nLastMode = -1;
+    const int nMode = int(bFog) | (int(bClouds) << 1);
+    if (nMode != nLastMode)
+    {
+        nLastMode = nMode;
+        nLoggedStages = 0;
+        LogInfo("Volumetrics: settings fog={} clouds={}; cloud grid={}x{}; world-space ray phase",
+                bFog, bClouds, VolCloudBlockSize, VolCloudBlockSize);
+    }
+    if (!bFog && !bClouds)
+        return;""")(text)
+    text = replace(
+        """static void RunFog(VolumetricDevice& device, VolConstants constants)
+{
+    const auto scene = device.SceneSize();
+    if (!device.EnsureTarget(VolTexture::FogA, scene) || !device.EnsureTarget(VolTexture::FogB, scene))
+        return;""",
+        """static bool RunFog(VolumetricDevice& device, VolConstants constants)
+{
+    const auto scene = device.SceneSize();
+    if (!device.EnsureTarget(VolTexture::FogA, scene) || !device.EnsureTarget(VolTexture::FogB, scene))
+        return false;""")(text)
+    text = replace(
+        "    device.Draw({ VolShader::FogComposite, VolTexture::FogA, VolTexture::None, VolBlend::Over }, constants);\n}",
+        "    device.Draw({ VolShader::FogComposite, VolTexture::FogA, VolTexture::None, VolBlend::Over }, constants);\n    return true;\n}")(text)
+    return replace(
+        """        if (bFog)
+        {
+            RunFog(*pDevice, constants);
+            Water = { true, nSceneTarget, nDepthTexture, constants };
+        }""",
+        """        if (bFog)
+        {
+            if (RunFog(*pDevice, constants))
+            {
+                Water = { true, nSceneTarget, nDepthTexture, constants };
+                LogVolumetricStage(8, "fog march and composite submitted");
+            }
+            else
+                LogVolumetricStage(9, "fog targets unavailable");
+        }""")(text)
+
+edit("source/graphics/volumetrics.ixx", trace_volumetric_toggles)
