@@ -844,3 +844,69 @@ def capture_cloud_lighting(text):
                     nCloudCapture, rays, scene, ambient, reference);""")(text)
 
 edit("source/graphics/volumetricdevice.ixx", capture_cloud_lighting)
+
+
+def refine_cloud_density(text):
+    text = replace(
+        "// In scatter in rgb, transmittance in a, along the unit ray dir over [t.x, t.y].",
+        """// Sample extinction before applying any lighting. Keep the original density
+// function so the capture isolates how the ray integrates it.
+float CloudDensity(float3 samplePosition, float thick, float detail)
+{
+    float h = samplePosition.z / thick;
+    float coverage = Coverage(samplePosition.xy);
+    float shape = coverage > 0.0 ? Shape(samplePosition, h, coverage) : 0.0;
+    return shape > 0.0 ? Erode(shape, samplePosition, h, detail) : 0.0;
+}
+
+// In scatter in rgb, transmittance in a, along the unit ray dir over [t.x, t.y].""")(text)
+    text = replace(
+        """    int nSteps = clamp(int(ceil(span / kCloudStepMetres)), kMinCloudSteps, kMaxCloudSteps);
+    float ds = span / nSteps;""",
+        """    const bool singleDensitySample = g_Frame.z == 3.0;
+    int nSteps = clamp(int(ceil(span / kCloudStepMetres)), kMinCloudSteps, kMaxCloudSteps);
+    float ds = span / nSteps;""")(text)
+    text = replace(
+        """        // Stagger successive strata so long rays do not all sample the same
+        // parallel sheets of density. The starting phase is world-relative.
+        float phase = 0.10 + 0.80 * frac(jitter + float(i) * 0.61803398875);
+        float3 c = start + dir * (t.x + (float(i) + phase) * ds);
+        float hf = c.z / thick;
+        float cov = Coverage(c.xy);
+        float d = cov > 0.0 ? Shape(c, hf, cov) : 0.0;
+        if (d <= 0.0)
+            continue;
+        d = Erode(d, c, hf, detail);
+        if (d <= 0.0)
+            continue;
+        float sigma = d * kSigma;""",
+        """        float phase = frac(jitter + float(i) * 0.61803398875);
+        float phaseA = singleDensitySample ? 0.10 + 0.80 * phase : 0.05 + 0.40 * phase;
+        float3 a = start + dir * (t.x + (float(i) + phaseA) * ds);
+        float d = CloudDensity(a, thick, detail);
+        float3 c = a;
+        if (!singleDensitySample)
+        {
+            float3 b = a + dir * (0.50 * ds);
+            float dB = CloudDensity(b, thick, detail);
+            // Integrate both extinction samples and evaluate lighting once,
+            // at the density-weighted position within this interval.
+            c = lerp(a, b, dB / max(d + dB, 1e-6));
+            d = 0.50 * (d + dB);
+        }
+        if (d <= 0.0)
+            continue;
+        float hf = c.z / thick;
+        float sigma = d * kSigma;""")(text)
+    return replace("ReferenceLightDepth(c, toLight, thick, cov)",
+                   "ReferenceLightDepth(c, toLight, thick, Coverage(c.xy))")(text)
+
+edit("source/graphics/volumetricshaders.ixx", refine_cloud_density)
+edit("source/graphics/volumetricdevice.ixx", replace(
+    """            LogInfo("Cloud capture {}: ray buffer={} scene after={} ambient={} reference={}",
+                    nCloudCapture, rays, scene, ambient, reference);""",
+    """            replay.c[kRegFrame][2] = 3.0f;
+            Draw(march, replay);
+            const bool oldDensity = WriteCloudCapture(buffer, L"density_reference");
+            LogInfo("Cloud capture {}: ray buffer={} scene after={} ambient={} reference={} prior density={}",
+                    nCloudCapture, rays, scene, ambient, reference, oldDensity);"""))
