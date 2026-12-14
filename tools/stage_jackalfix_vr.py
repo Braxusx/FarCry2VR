@@ -910,3 +910,66 @@ edit("source/graphics/volumetricdevice.ixx", replace(
             const bool oldDensity = WriteCloudCapture(buffer, L"density_reference");
             LogInfo("Cloud capture {}: ray buffer={} scene after={} ambient={} reference={} prior density={}",
                     nCloudCapture, rays, scene, ambient, reference, oldDensity);"""))
+
+
+def selective_cloud_density(text):
+    text = replace("float Shape(float3 c, float hf, float cov)\n{",
+                   "float ShapeWithMargin(float3 c, float hf, float cov, out float margin)\n{")(text)
+    text = replace(
+        "    return saturate(Remap(shape, 1.0 - cov, 1.0, 0.0, 1.0)) * cov;\n}",
+        """    margin = shape - (1.0 - cov);
+    return saturate(Remap(shape, 1.0 - cov, 1.0, 0.0, 1.0)) * cov;
+}
+
+float Shape(float3 c, float hf, float cov)
+{
+    float margin;
+    return ShapeWithMargin(c, hf, cov, margin);
+}""")(text)
+    text = replace(
+        "float CloudDensity(float3 samplePosition, float thick, float detail)",
+        "float CloudDensity(float3 samplePosition, float thick, float detail, out float margin)")(text)
+    text = replace(
+        "    float shape = coverage > 0.0 ? Shape(samplePosition, h, coverage) : 0.0;",
+        """    margin = -1.0;
+    if (coverage <= 0.0)
+        return 0.0;
+    float shape = ShapeWithMargin(samplePosition, h, coverage, margin);""")(text)
+    text = replace(
+        "    float trans = 1.0;\n    [loop] for (int i = 0; i < nSteps",
+        """    float trans = 1.0;
+    float previousMargin = -1.0;
+    const bool fullDensityReference = g_Frame.z == 4.0;
+    [loop] for (int i = 0; i < nSteps""")(text)
+    return replace(
+        """        float d = CloudDensity(a, thick, detail);
+        float3 c = a;
+        if (!singleDensitySample)
+        {
+            float3 b = a + dir * (0.50 * ds);
+            float dB = CloudDensity(b, thick, detail);""",
+        """        float margin;
+        float d = CloudDensity(a, thick, detail, margin);
+        float3 c = a;
+        // Check the current and preceding sample's distance from the cloud
+        // threshold. Once little light gets through, a second tap matters less.
+        bool refine = fullDensityReference ||
+                      (!singleDensitySample && trans > 0.12 && max(margin, previousMargin) > -0.06);
+        previousMargin = margin;
+        if (refine)
+        {
+            float3 b = a + dir * (0.50 * ds);
+            float unusedMargin;
+            float dB = CloudDensity(b, thick, detail, unusedMargin);""")(text)
+
+edit("source/graphics/volumetricshaders.ixx", selective_cloud_density)
+edit("source/graphics/volumetricdevice.ixx", replace(
+    """            LogInfo("Cloud capture {}: ray buffer={} scene after={} ambient={} reference={} prior density={}",
+                    nCloudCapture, rays, scene, ambient, reference, oldDensity);""",
+    """            replay.c[kRegFrame][2] = 4.0f;
+            Draw(march, replay);
+            const bool fullDensity = WriteCloudCapture(buffer, L"density_full");
+            LogInfo("Cloud capture {}: ray buffer={} scene after={} ambient={} reference={} prior density={} full density={}",
+                    nCloudCapture, rays, scene, ambient, reference, oldDensity, fullDensity);"""))
+edit("source/graphics/volumetrics.ixx", replace(
+    "cloud grid={}x{}; world-space ray phase", "cloud grid={}x{}; selective density sampling"))
