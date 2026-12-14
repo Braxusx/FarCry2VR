@@ -481,13 +481,29 @@ static void PageOverviewDraw(HWND hwnd) {
         if (s.foreignDinput) StatusLine('!', s.backupPresent
             ? "An older dinput8.dll backup already exists. Install saves the current DLL as a separate .fc2vr-modified copy. Uninstall restores the older backup."
             : "Another mod's dinput8.dll is in the bin folder. Installing keeps it as a backup and puts it back on uninstall.");
+        const auto standalone=g_app.game.bin+L"\\plugins\\FC2JackalFix.asi";
+        if (GetFileAttributesW(standalone.c_str())!=INVALID_FILE_ATTRIBUTES) {
+            StatusLine('!',"Standalone Jackal Fix is present. Use the VR edition only.");
+            if (theme::Button("Move standalone Jackal Fix to _disabled",false,!g_app.busy && !g_app.running)
+                && MessageBoxW(hwnd,L"Move the standalone FC2JackalFix.asi into plugins\\_disabled?",
+                    L"Standalone Jackal Fix",MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)==IDYES) {
+                const auto disabled=g_app.game.bin+L"\\plugins\\_disabled";
+                CreateDirectoryW(disabled.c_str(),nullptr);
+                if (!MoveFileExW(standalone.c_str(),(disabled+L"\\FC2JackalFix.asi").c_str(),MOVEFILE_WRITE_THROUGH))
+                    StatusLine('x',"Could not move the plugin. Check for an existing disabled copy or a running game.");
+            }
+        }
         if (s.needsElevation) StatusLine('!', "The game folder needs administrator rights to change; Windows will ask once.");
         if (g_app.running) StatusLine('!', "Far Cry 2 is running. Close it to install or remove the mod.");
         ImGui::Dummy(ImVec2(1, 4));
         bool can = !g_app.busy && !g_app.running && !s.unreadableDinput;
         const std::string current = s.installedVersion.empty() ? kModVersion : s.installedVersion;
         if (theme::Button(hasInstall ? "Reinstall" : "Install VR mod", !hasInstall && available.empty(), can)) {
-            g_app.confirmUninstall = false; StartOp("install", false, current);
+            if (!s.foreignDinput || MessageBoxW(hwnd,L"Replace and back up the current dinput8.dll?",
+                L"Far Cry 2 VR install",MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)==IDYES) {
+                g_app.confirmUninstall=false;
+                StartOp("install",false,current);
+            }
         }
         if (available.empty()) {
             ImGui::SameLine();
@@ -675,6 +691,7 @@ static void PageHelpDraw() {
     ImGui::SameLine();
     if (theme::Button("Open launcher log")) { std::wstring p = PrefsDir() + L"\\launcher.log"; ShellExecuteW(nullptr, L"open", p.c_str(), nullptr, nullptr, SW_SHOWNORMAL); }
     theme::Section("Credits");
+    theme::Wrapped("Jackal Fix (MIT) by Joshhhuaaa and TGP482. Credits include Boggalog, scubrah, FoxAhead, ThirteenAG and miru. The plugin uses safetyhook and Zydis.",theme::Faded());
     ImGui::PushFont(theme::g_fonts.head); ImGui::TextUnformatted("Far Cry VR Mod by " FC2VR_AUTHORS); ImGui::PopFont();
     ImGui::Text("Version %s", kModVersion);
     ImGui::Dummy(ImVec2(1, 6));

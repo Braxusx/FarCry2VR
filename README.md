@@ -327,3 +327,10 @@ The DLSS helper program comes with an additional permission to link it with NVID
 This is an unofficial fan project, not affiliated with or endorsed by Ubisoft. Far Cry® is a trademark of Ubisoft Entertainment. No game files are included.
 
 This product uses NVIDIA DLSS technology. NVIDIA and DLSS are trademarks of NVIDIA Corporation.
+
+## Experimental Jackal Fix build
+
+The local jackalfix-vr branch integrates FC2 Jackal Fix V2 by Joshhhuaaa and
+TGP482, with contributions from Boggalog, scubrah, FoxAhead, ThirteenAG and
+miru. See [release and build notes](docs/JACKAL-FIX-VR.md) and
+[third-party licenses](THIRD_PARTY_NOTICES.md).

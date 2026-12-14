@@ -1,0 +1,198 @@
+"""Stage the pinned Jackal Fix sources and apply the small VR build overlay."""
+from pathlib import Path
+import re
+import shutil
+import sys
+
+repo = Path(__file__).resolve().parents[1]
+vendor = repo / "third_party" / "FC2-JackalFix"
+stage = Path(sys.argv[1]).resolve()
+if stage == vendor.resolve() or stage.exists():
+    raise SystemExit(f"Choose a new build directory: {stage}")
+shutil.copytree(vendor, stage, ignore=shutil.ignore_patterns(".git"))
+source = stage / "source"
+
+omit = """display/borderless display/internalres display/fov display/maxfps
+ui/settingspanel ui/hudfixes ui/menucursor gameplay/hudfadeout gameplay/hitindicator
+input/controllerprompts input/custombinds input/gamepads input/inputdevice input/inputtoggles
+input/keylabels input/looksensitivity input/mousespeed input/vibration
+system/affinity system/focuspause system/largeaddressaware core/updatecheck core/framecapture
+graphics/consolegamma graphics/smaa graphics/shadowresolution content/jackaltapes content/bonuscontent""".split()
+
+def edit(relative, fn):
+    path = stage / relative
+    before = path.read_text(encoding="utf-8-sig")
+    after = fn(before)
+    if before == after:
+        raise ValueError(f"No change in {relative}")
+    path.write_text(after, encoding="utf-8")
+
+def replace(old, new):
+    def transform(text):
+        if text.count(old) != 1:
+            raise ValueError(f"Expected a single match: {old[:120]}")
+        return text.replace(old, new, 1)
+    return transform
+
+def strip_lines(text, snippets):
+    for item in snippets:
+        if item not in text:
+            raise ValueError(item)
+    return "".join(line for line in text.splitlines(keepends=True)
+                   if not any(item in line for item in snippets))
+
+for relative in omit:
+    (source / (relative + ".ixx")).unlink()
+for module, body in {
+    "borderless": """
+        export HWND JackalFixGameWindow() { return GetActiveWindow(); }
+        """,
+    "custombinds": """
+        export bool IsBindJustCaptured() { return false; }
+        """,
+    "inputdevice": """
+        export struct PadState { uint16_t nButtons; int16_t sThumbLX, sThumbLY; };
+        export const PadState& GetPadState() { static constexpr PadState state{}; return state; }
+        export bool IsPadActiveDevice() { return false; }
+        export float PadThumbAxis(int16_t v) { return static_cast<float>(v)/32768.0f; }
+        export void ForgetHeldRightButton() {}
+        """,
+    "shadowresolution": """
+        static std::atomic<uint32_t> size{2048};
+        export uint32_t JackalFixSunCascadeSize() { return size.load(); }
+        export void SetVRCascadeSize(uint32_t value) { if (value >= 256 && value <= 2730) size.store(value); }
+        """,
+}.items():
+    (source / f"vr_{module}.ixx").write_text(
+        f"module;\n#include <Windows.h>\n#include <cstdint>\n#include <atomic>\nexport module {module};\n" + body,
+        encoding="utf-8")
+
+def project(text):
+    text = text[:text.index('project "FC2JackalFix"')] + """
+project "FC2JackalFix"
+   targetname "FC2JackalFixVR"
+   defines { "JACKALFIX_VR=1" }
+"""
+    text = re.sub(r'   files \{\n      "external/imgui/imgui.cpp",.*?\n   \}', "", text, flags=re.S)
+    start = text.index("   -- SDL3 built static")
+    end = text.index('   links { "winmm" }', start)
+    text = text[:start] + text[end:]
+    return text
+edit("premake5.lua", project)
+edit("source/resources/Versioninfo.rc", lambda t: "".join(
+    line for line in t.splitlines(keepends=True) if "external" not in line or "smaa" not in line.lower()))
+
+def entry(text):
+    text = strip_lines(text, ["import " + Path(module).name + ";" for module in omit
+                             if "import " + Path(module).name + ";" in text])
+    text = text.replace("import glider;", "import glider;\nimport defencereversal;\nimport cinematichud;")
+    return text[:text.index('extern "C"')] + """
+import shadowresolution;
+import fpsfixes;
+import shadowfilter;
+
+extern "C" __declspec(dllexport) BOOL __cdecl FC2JackalFixVR_Initialize(unsigned cascade, BOOL useNpcFix, void (__cdecl* shaderHook)(void**))
+{
+    if (!GetModuleHandleW(L"Dunia.dll"))
+        return FALSE;
+    static std::once_flag init;
+    std::call_once(init, [=]() {
+        SetVRCascadeSize(cascade);
+        SetVRShaderCreationHook(shaderHook);
+        SetVRNpcFix(useNpcFix != FALSE);
+        Init();
+        InitDunia();
+    });
+    return TRUE;
+}
+
+BOOL APIENTRY DllMain(HMODULE, DWORD, LPVOID)
+{
+    return TRUE;
+}
+"""
+edit("source/dllmain.cpp", entry)
+
+def utilisation(text):
+    start = text.index("            // CJobScheduler asking")
+    end = text.index("            // Dequeue retry loop.", start)
+    text = text[:start] + '            LogInfo("Utilisation: thread count and frame queue owned by VR");\n\n' + text[end:]
+    start = text.index("            // Fence ring size check;")
+    end = text.index("            // Limiter busy wait.", start)
+    text = text[:start] + text[end:]
+    return strip_lines(text, ["JackalFix::onFrameEndDX10Event() += [](void* pDevice, void*) { ApplyFrameLatencyDX10(pDevice); };"])
+edit("source/system/utilisation.ixx", lambda t: utilisation(t.replace("import settings;", "import settings;\nimport logging;")))
+
+def fps(text):
+    text = text.replace("import settings;", "import settings;\nimport logging;")
+    if "import logging;" not in text:
+        text = text.replace("import dunia;", "import dunia;\nimport logging;")
+    text = text.replace("class FpsFixes", """static bool vrNpcFix = true;
+export void SetVRNpcFix(bool value) { vrNpcFix = value; }
+extern "C" __declspec(dllexport) BOOL __cdecl FC2JackalFixVR_NpcFix()
+{
+    return static_cast<bool>(CheckSupportHook);
+}
+
+class FpsFixes""")
+    text = text.replace("                CheckSupportHook = safetyhook::create_inline(p, CheckSupport);",
+        '                if (vrNpcFix) CheckSupportHook = safetyhook::create_inline(p, CheckSupport);\n'
+        '            LogInfo("FPS fixes: NPC support hook installed={}", static_cast<bool>(CheckSupportHook));')
+    return text
+edit("source/fixes/fpsfixes.ixx", fps)
+
+def shadow(text):
+    position = text.index("static void DeviceCreated(SafetyHookContext& regs)")
+    text = text[:position] + """static void (__cdecl* VRShaderCreationHook)(void**);
+export void SetVRShaderCreationHook(void (__cdecl* hook)(void**)) { VRShaderCreationHook = hook; }
+
+""" + text[position:]
+    dx10, dx9 = text.split("// Direct3D 9\n", 1)
+    dx10 = replace("    CreatePixelShaderHook = safetyhook::create_inline(ppVTable[nCreatePixelShaderSlot], CreatePixelShader);\n    bHooked = true;",
+        "    if (VRShaderCreationHook) VRShaderCreationHook(ppVTable);\n    bHooked = true;")(dx10)
+    text = dx10 + "// Direct3D 9\n" + dx9
+    end = text.index("// Direct3D 9\n")
+    text = text[:end] + """extern "C" __declspec(dllexport) SIZE_T __cdecl FC2JackalFixVR_ShadowReceiver(
+    const void* code, SIZE_T length, void* output, SIZE_T capacity)
+{
+    if (!output || !capacity) return 0;
+    std::vector<uint8_t> rewritten;
+    if (!RewriteKernel(code, length, rewritten) || rewritten.size() > capacity) return 0;
+    std::memcpy(output, rewritten.data(), rewritten.size());
+    return rewritten.size();
+}
+
+""" + text[end:]
+    return text
+edit("source/graphics/shadowfilter.ixx", shadow)
+
+def menu(text):
+    text = re.sub(r'    Enumeration\(L"Shadow Resolution".*?ShadowResolutionValues, ShadowResolutionLabels\),\n', "", text, flags=re.S)
+    text = re.sub(r'    Range  \(L"Mouse Look Sensitivity".*?L"%\.1f"\),\n', "", text, flags=re.S)
+    return strip_lines(text, ['Boolean(L"SMAA"', 'Boolean(L"Console Gamma"', 'Boolean(L"Mouse Speed Cap"',
+        'BooleanFloat(L"Sprint Turn Modifier"', 'Boolean(L"Aim Toggle"', 'Boolean(L"Sprint Toggle"',
+        'Boolean(L"Hit Indicators"', 'Boolean(L"Custom Binds"', 'Enumeration(L"HUD Fade Out"',
+        'Enumeration(L"HUD Offsets"', 'Enumeration(L"CPU Affinity"', 'Boolean    (L"Large Address Aware"',
+        'Boolean    (L"Pause On Focus Loss"', 'JACKALFIX_SECTION(L"Display"', 'JACKALFIX_SECTION(L"Field of View"',
+        'JACKALFIX_SECTION(L"Content Unlocks"', 'JACKALFIX_SECTION(L"Controller"', 'JACKALFIX_SECTION(L"Debug"'])
+edit("source/ui/jackalfixmenu.ixx", menu)
+for settings_file in ("source/core/settings.ixx", "source/ui/jackalfixmenu.ixx"):
+    edit(settings_file, lambda t: t.replace('CIniReader iniReader("");',
+        'CIniReader iniReader(GetThisModulePath() / L"FC2JackalFix.ini");'))
+edit("source/core/logging.ixx", replace(
+    'std::filesystem::path(asiPath).replace_extension(".ini").string()',
+    '(GetThisModulePath() / L"FC2JackalFix.ini").string()'))
+
+def defaults(text):
+    for key, old, new in [("SprintAimBlur",1,0),("BeyondUltraGeometry",4,1),("BeyondUltraTerrain",3,1),("BeyondUltraShadows",1,0)]:
+        text = replace(f'"{key}", {old},', f'"{key}", {new},')(text)
+    return text
+edit("source/core/settings.ixx", defaults)
+
+def ini(text):
+    for key, value in {"BeyondUltraGeometry":1,"BeyondUltraTerrain":1,"BeyondUltraShadows":0,"SprintAimBlur":0}.items():
+        text, count = re.subn(rf"(?m)^({key}\s*=\s*)\d+", rf"\g<1>{value}", text)
+        if count != 1:
+            raise ValueError(key)
+    return text
+edit("data/bin/plugins/FC2JackalFix.ini", ini)

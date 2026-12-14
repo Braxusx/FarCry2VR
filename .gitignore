@@ -7,3 +7,5 @@ launcher/payload/*.exe
 *.o
 *.res
 __pycache__/
+
+/launcher/payload/FC2JackalFixVR.asi

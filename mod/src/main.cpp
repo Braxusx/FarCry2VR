@@ -1170,6 +1170,113 @@ static void* g_capRTV0 = nullptr; static int g_capEye = 0;
 #include <string>
 #include <vector>
 static void ShowToast(const char* t);
+
+namespace cbcap { void HookCreatePS(void**); }
+
+namespace jackalfix_vr {
+using RunGame = bool (__cdecl*)(HINSTANCE,const char*);
+using Init = BOOL (__cdecl*)(unsigned,BOOL,void (__cdecl*)(void**));
+using NpcFix = BOOL (__cdecl*)();
+using Rewrite = size_t (__cdecl*)(const void*,size_t,void*,size_t);
+static RunGame originalRunGame;
+static Rewrite rewrite;
+static bool requested, autoJobs, nativePhysics, deferredNpc;
+static std::atomic<unsigned> rewritten{};
+static void LoadOptions(const char* path) {
+    requested=GetPrivateProfileIntA("JackalFix","Enabled",1,path)!=0;
+    char value[16]{};
+    GetPrivateProfileStringA("VR","JobThreads","auto",value,sizeof value,path);
+    autoJobs=requested && !_stricmp(value,"auto");
+    GetPrivateProfileStringA("VR","PhysicsThreads","1",value,sizeof value,path);
+    nativePhysics=requested && !_stricmp(value,"game");
+}
+static bool EnabledUtilisation() {
+    char file[MAX_PATH]{};
+    snprintf(file,sizeof file,"%splugins\\FC2JackalFix.ini",g_dir);
+    return GetPrivateProfileIntA("Graphics","ImprovedUtilisation",1,file)!=0;
+}
+static std::wstring PluginPath(const wchar_t* name) {
+    wchar_t path[32768]{};
+    HMODULE proxy{};
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(&PluginPath),&proxy)) return {};
+    const auto count=GetModuleFileNameW(proxy,path,std::size(path));
+    if (!count || count>=std::size(path)) return {};
+    std::wstring result(path,count);
+    const auto slash=result.find_last_of(L"\\/");
+    if (slash==std::wstring::npos) return {};
+    result.resize(slash+1);
+    return result+L"plugins\\"+name;
+}
+static bool Load(bool allowNpc) {
+    if (!requested) return false;
+    const auto standalone=PluginPath(L"FC2JackalFix.asi");
+    if (!standalone.empty() && GetFileAttributesW(standalone.c_str())!=INVALID_FILE_ATTRIBUTES)
+        LOG("Jackal Fix VR: standalone ASI present; the VR loader never loads it");
+    if (GetModuleHandleW(L"FC2JackalFix.asi") || !gameaddr::Verified()) {
+        LOG("Jackal Fix VR: skipped (standalone loaded or unsupported Dunia image)");
+        return false;
+    }
+    const auto path=PluginPath(L"FC2JackalFixVR.asi");
+    const auto plugin=path.empty() ? nullptr : LoadLibraryW(path.c_str());
+    if (!plugin) {
+        LOG("Jackal Fix VR: plugin load failed (%lu)",GetLastError());
+        return false;
+    }
+    auto init=reinterpret_cast<Init>(reinterpret_cast<uintptr_t>(GetProcAddress(plugin,"FC2JackalFixVR_Initialize")));
+    auto npc=reinterpret_cast<NpcFix>(reinterpret_cast<uintptr_t>(GetProcAddress(plugin,"FC2JackalFixVR_NpcFix")));
+    auto shader=reinterpret_cast<Rewrite>(reinterpret_cast<uintptr_t>(GetProcAddress(plugin,"FC2JackalFixVR_ShadowReceiver")));
+    if (!init || !npc || !shader) {
+        LOG("Jackal Fix VR: initialization exports missing");
+        return false;
+    }
+    rewrite=shader;
+    if (!init(g_cfg.shadowMapSize,allowNpc,&cbcap::HookCreatePS)) {
+        rewrite=nullptr;
+        LOG("Jackal Fix VR: plugin rejected or initialization unavailable");
+        return false;
+    }
+    const bool active=npc()!=FALSE;
+    LOG("Jackal Fix VR: plugin initialized; shadow size=%d; NPC support hook=%d",g_cfg.shadowMapSize,int(active));
+    return active;
+}
+static bool __cdecl StartGame(HINSTANCE instance,const char* args);
+static bool HookStartup(HMODULE dunia) {
+    const auto exe=GetModuleHandleW(nullptr);
+    const auto native=reinterpret_cast<RunGame>(reinterpret_cast<uintptr_t>(
+        GetProcAddress(dunia,"?RunGame@@YA_NPAUHINSTANCE__@@PBD@Z")));
+    if (!exe || !native) return false;
+    auto* image=reinterpret_cast<uint8_t*>(exe);
+    auto* dos=reinterpret_cast<IMAGE_DOS_HEADER*>(image);
+    if (dos->e_magic!=IMAGE_DOS_SIGNATURE || dos->e_lfanew<sizeof(*dos) || dos->e_lfanew>4096) return false;
+    const auto* nt=reinterpret_cast<const IMAGE_NT_HEADERS32*>(image+dos->e_lfanew);
+    if (nt->Signature!=IMAGE_NT_SIGNATURE || nt->OptionalHeader.Magic!=IMAGE_NT_OPTIONAL_HDR32_MAGIC) return false;
+    const auto limit=nt->OptionalHeader.SizeOfImage;
+    auto within=[limit](DWORD rva,size_t size) { return rva!=0 && rva<limit && size<=limit-rva; };
+    const auto& imports=nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    if (!within(imports.VirtualAddress,imports.Size)) return false;
+    const auto* entry=reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(image+imports.VirtualAddress);
+    for (size_t i=0;i<imports.Size/sizeof(*entry) && entry[i].Name;++i) {
+        if (!within(entry[i].Name,sizeof("Dunia.dll")) ||
+            _strnicmp(reinterpret_cast<const char*>(image+entry[i].Name),"Dunia.dll",sizeof("Dunia.dll"))) continue;
+        const auto values=entry[i].FirstThunk;
+        if (!within(values,sizeof(RunGame))) return false;
+        auto* slots=reinterpret_cast<RunGame*>(image+values);
+        for (size_t j=0;j<(limit-values)/sizeof(*slots) && slots[j];++j) {
+            if (slots[j]!=native) continue;
+            DWORD old{};
+            if (!VirtualProtect(&slots[j],sizeof(slots[j]),PAGE_READWRITE,&old)) return false;
+            originalRunGame=native;
+            InterlockedExchangePointer(reinterpret_cast<void* volatile*>(&slots[j]),reinterpret_cast<void*>(&StartGame));
+            DWORD discarded{};
+            VirtualProtect(&slots[j],sizeof(slots[j]),old,&discarded);
+            return true;
+        }
+    }
+    return false;
+}
+}
+
 namespace cbcap { void NoteBuffer(ID3D10Buffer* b); void HookCreateVS(void** vt); void Install(void** vt); void Arm(); void Present(const char* dir); void NoteBones(const float* W, const float* models, int n); }
 // v234: a CPU copy of the HUD's dynamic vertex buffer (every HUD piece's corners as screen fractions, 24-byte vertices),
 // filled from the game's own writes (ID3D10Buffer::Map / Unmap), so each HUD draw can be placed before it is drawn
@@ -2038,13 +2145,29 @@ void HookCreateVS(void** vt) { DWORD o; VirtualProtect(&vt[79], 4, PAGE_EXECUTE_
 using CreatePS = HRESULT (STDMETHODCALLTYPE*)(ID3D10Device*, const void*, SIZE_T, ID3D10PixelShader**);
 static CreatePS originalCreatePS = nullptr;
 static HRESULT STDMETHODCALLTYPE HookCreatePixel(ID3D10Device* d, const void* code, SIZE_T n, ID3D10PixelShader** out) {
+    if (jackalfix_vr::rewrite && code && n>=32 && n<=1024u*1024u) {
+        thread_local std::vector<unsigned char> output;
+        output.resize(2*n+65536);
+        const auto size=jackalfix_vr::rewrite(code,n,output.data(),output.size());
+        if (size && size<=output.size()) {
+            const HRESULT patched=originalCreatePS(d,output.data(),size,out);
+            if (SUCCEEDED(patched)) {
+                if (out && *out) dlss_skin::RegisterPixel(d,*out,output.data(),size);
+                LOG("Jackal Fix VR: rewritten DX10 shadow receivers=%u",++jackalfix_vr::rewritten);
+                return patched;
+            }
+            LOG("Jackal Fix VR: rewritten shader rejected, using original");
+        }
+    }
     const HRESULT hr = originalCreatePS(d, code, n, out);
     if (SUCCEEDED(hr) && out && *out) dlss_skin::RegisterPixel(d, *out, code, n);
     return hr;
 }
 void HookCreatePS(void** vt) {
     DWORD old = 0;
-    if (!dlss_skin::Enabled() || !VirtualProtect(&vt[82], 4, PAGE_EXECUTE_READWRITE, &old)) return;
+    if (vt[82]==reinterpret_cast<void*>(&HookCreatePixel)) return;
+    if ((!dlss_skin::Enabled() && !jackalfix_vr::rewrite) ||
+        !VirtualProtect(&vt[82],4,PAGE_EXECUTE_READWRITE,&old)) return;
     originalCreatePS = reinterpret_cast<CreatePS>(vt[82]);
     vt[82] = reinterpret_cast<void*>(&HookCreatePixel);
     VirtualProtect(&vt[82], 4, old, &old);
@@ -2386,7 +2509,7 @@ static int __fastcall Hook_IdealThreads(void* self, void* edx, const char* name)
     int n = o_IdealThreads(self, edx, name);
     if (g_cfg.npcFixJobThreads && g_sceneSchedulerReturn && name && !strcmp(name,fc2vr::scene_jobs::GeneralName)
         && reinterpret_cast<uintptr_t>(__builtin_return_address(0))==g_sceneSchedulerReturn) {
-        if (!g_stereoOcclusionInstalled) {
+        if (!g_stereoOcclusionInstalled && !(jackalfix_vr::autoJobs && jackalfix_vr::EnabledUtilisation())) {
             g_sceneJobWorkers.store(1,std::memory_order_relaxed);
             LOG("thread count %s: %d -> 1 (NPC fix)",name,n);
             return 1;
@@ -2397,14 +2520,33 @@ static int __fastcall Hook_IdealThreads(void* self, void* edx, const char* name)
         DWORD_PTR processMask=0,systemMask=0;
         if (GetProcessAffinityMask(GetCurrentProcess(),&processMask,&systemMask) && processMask)
             available=unsigned(__builtin_popcountll(processMask));
-        const unsigned workers=available>4 ? 4 : (std::max)(1u,available/2);
+        const unsigned workers=g_stereoOcclusionInstalled ? (available>4 ? 4 : (std::max)(1u,available/2)) :
+            static_cast<unsigned>((std::max)(n,std::clamp(static_cast<int>(available)-2,1,6)));
         g_sceneJobWorkers.store(workers,std::memory_order_relaxed);
         LOG("stereo occlusion: native scheduler created with %u general workers",workers);
         return static_cast<int>(workers);
     }
     // the physics threads are what the bouncing-NPC fix needs limited; the job threads run the scene culling (shadow
     // cascades, visibility) - with one job thread the render thread ends up doing most of it itself (NpcFixJobThreads)
-    if (name && (!strcmp(name, "PHYSIC_THREADS") || (g_cfg.npcFixJobThreads && !strcmp(name, "JOB_THREADS")))) { LOG("thread count %s: %d -> 1 (NPC fix)", name, n); return 1; }
+    if (name && !strcmp(name,"PHYSIC_THREADS")) {
+        const auto selected=jackalfix_vr::nativePhysics ? n : 1;
+        LOG("thread count %s: %d -> %d",name,n,selected);
+        return selected;
+    }
+    if (name && !strcmp(name,"JOB_THREADS") && jackalfix_vr::autoJobs && jackalfix_vr::EnabledUtilisation()) {
+        DWORD_PTR process{}, system{};
+        SYSTEM_INFO fallback{};
+        GetSystemInfo(&fallback);
+        const int available=GetProcessAffinityMask(GetCurrentProcess(),&process,&system) && process ?
+            __builtin_popcountll(process) : static_cast<int>(fallback.dwNumberOfProcessors);
+        const int selected=(std::max)(n,std::clamp(available-2,1,6));
+        LOG("thread count %s: %d -> %d (Jackal Fix policy)",name,n,selected);
+        return selected;
+    }
+    if (name && g_cfg.npcFixJobThreads && !strcmp(name,"JOB_THREADS")) {
+        LOG("thread count %s: %d -> 1 (legacy policy)",name,n);
+        return 1;
+    }
     if (name && !strcmp(name, "JOB_THREADS")) LOG("thread count %s: %d (left to the game)", name, n);
     return n;
 }
@@ -3234,8 +3376,8 @@ static void InstallHudHook() {
     static const uint8_t pro[5] = { 0x83, 0xEC, 0x7C, 0x53, 0x55 };   // sub esp,7Ch; push ebx; push ebp
     LOG("HUD setup hook %d", PatchJmpN(A(0x1080BB30), pro, 5, (void*)&Hook_HudSetup, (void**)&o_HudSetup));
 }
-static void InstallNpcFix() {
-    if (g_cfg.fixBouncingNpcs) {
+static void InstallLegacyNpcFix() {
+    if (g_cfg.fixBouncingNpcs && gameaddr::Verified()) {
         uint8_t* p = (uint8_t*)A(0x10493CB2);
         static const uint8_t expect[7] = { 0x80, 0xBB, 0xC2, 0x00, 0x00, 0x00, 0x00 };   // cmp byte [ebx+0C2h],0
         if (memcmp(p, expect, 7) == 0) {
@@ -3244,7 +3386,28 @@ static void InstallNpcFix() {
             LOG("NPC fix: rigid-body character controller only for archetypes with bUpdateRotation (animals)");
         } else LOG("NPC fix: unexpected bytes at 0x10493CB2, not applied");
     }
-    if (g_cfg.npcFixThreads) {
+}
+namespace jackalfix_vr {
+static bool __cdecl StartGame(HINSTANCE instance,const char* args) {
+    static std::once_flag once;
+    std::call_once(once,[] {
+        char path[MAX_PATH];
+        snprintf(path,sizeof path,"%sfc2vr.ini",g_dir);
+        char choiceText[16]{};
+        GetPrivateProfileStringA("VR","FixBouncingNpcs","auto",choiceText,sizeof choiceText,path);
+        const int choice=!strcmp(choiceText,"1") ? 1 : (!strcmp(choiceText,"0") ? 0 : -1);
+        g_cfg.fixBouncingNpcs=choice!=0;
+        const bool jackal=Load(choice!=1);
+        if (choice!=0 && !jackal) InstallLegacyNpcFix();
+        if (jackal) LOG("NPC fix: Jackal Fix support check owns rigid characters");
+        else if (choice==0) LOG("NPC fix: legacy patch disabled in fc2vr.ini");
+    });
+    return originalRunGame(instance,args);
+}
+}
+static void InstallNpcFix() {
+    if (!jackalfix_vr::deferredNpc) InstallLegacyNpcFix();
+    if (g_cfg.npcFixThreads || jackalfix_vr::autoJobs || jackalfix_vr::nativePhysics) {
         g_sceneSchedulerReturn=VerifySceneSchedulerReturn();
         static const uint8_t pro[5] = { 0x83, 0xEC, 0x24, 0x53, 0x56 };   // sub esp,24h; push ebx; push esi
         bool ok = PatchJmpN(A(0x102B3E80), pro, 5, (void*)&Hook_IdealThreads, (void**)&o_IdealThreads);
@@ -7282,6 +7445,9 @@ static void Install() {
         g_stereoOcclusionInstalled=binocular_occlusion::Install();
         LOG("stereo occlusion: %s primary-world hooks installed=%d",gameaddr::Name(),int(g_stereoOcclusionInstalled));
     }
+    jackalfix_vr::deferredNpc=jackalfix_vr::requested && gameaddr::Verified() && jackalfix_vr::HookStartup(dunia);
+    if (jackalfix_vr::requested) LOG("Jackal Fix VR: pre-RunGame loader %s",
+        jackalfix_vr::deferredNpc ? "ready" : "unavailable");
     InstallNpcFix(); InstallReflFix(); InstallShadowShare(); InstallAmmoHook(); InstallHudHook(); InstallTutorialTextHook();
     {
         controls::Config cc;
@@ -7488,7 +7654,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved) {
                                 "LogHolsterZones", "DumpSkeleton", "PhoneDiag", "AutoVehicleTrace", "ShadowTestController", "AfwDebug"}) {
             if (GetPrivateProfileIntA("VR", key, 0, ip) != 0) { sessionLog = true; break; }
         }
-        if (sessionLog) {
+        if (sessionLog || GetPrivateProfileIntA("JackalFix","Enabled",1,ip)!=0) {
             char lp[MAX_PATH], pp[MAX_PATH];
             snprintf(lp, MAX_PATH, "%sfc2vr.log", g_dir);
             snprintf(pp, MAX_PATH, "%sfc2vr_prev.log", g_dir);
@@ -7578,7 +7744,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved) {
         }
         { LARGE_INTEGER f; QueryPerformanceFrequency(&f); g_qpcToMs = 1000.0 / (double)f.QuadPart; }
         diag::Startup(ip);
-        LoadConfig(); g_cullMode = g_cfg.cullMode; g_fovMode = g_cfg.symmetricFov ? ((g_cfg.overscanH > 0 || g_cfg.overscanV > 0) ? 2 : 1) : 0;
+        LoadConfig(); jackalfix_vr::LoadOptions(ip); g_cullMode = g_cfg.cullMode; g_fovMode = g_cfg.symmetricFov ? ((g_cfg.overscanH > 0 || g_cfg.overscanV > 0) ? 2 : 1) : 0;
         LOG("tracking frame height-direction-1: HeightOffset=%.4f (positions only; directions untranslated)", g_cfg.heightOffset);
         // Windows display scaling makes this DPI-unaware game see a small virtual desktop. Its 1920x1080 window
         // then cannot fit, the size check fails every frame and fires the window-resized event each frame, which

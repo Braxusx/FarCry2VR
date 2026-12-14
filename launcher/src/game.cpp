@@ -380,6 +380,8 @@ State Check(const Game& g) {
     }
     s.unreadableDinput = dll && !readable;
     s.foreignDinput = readable && !ours;
+    if (s.foreignDinput && bytes.find("IsUltimateASILoader")!=std::string::npos)
+        Log("Ultimate ASI Loader detected in dinput8.dll; confirmation and backup required");
     s.backupPresent = Exists(Join(g.bin, ProxyBackup));
     s.iniExists = Exists(IniPath(g));
     s.vrExe = Exists(Join(g.bin, L"FarCry2VR.exe"));
@@ -398,6 +400,7 @@ bool GameRunning() {
 struct PayloadFile { int id; const wchar_t* rel; };
 static const PayloadFile kFiles[] = {
     { IDR_DINPUT8, L"dinput8.dll" }, { IDR_OPENXR, L"openxr_loader.dll" },
+    { IDR_JACKAL, L"plugins\\FC2JackalFixVR.asi" },
     { IDR_DLSS_HOST, L"fc2vr_dlss\\fc2vr_dlss_host64.exe" }, { IDR_NGX_DLSS, L"fc2vr_dlss\\nvngx_dlss.dll" },
 };
 static void Add(Report& r, char kind, const std::string& text) { r.lines.push_back(std::string(1, kind) + " " + text); Log("%c %s", kind, text.c_str()); if (kind == 'x') r.ok = false; }
@@ -553,7 +556,7 @@ static void ReadUbisoftState(const Game& g, State& s) {
     }
 }
 // adds keys the user's ini doesn't have yet (new options) without touching their values
-static int MergeIniDefaults(const Game& g, const Blob& b) {
+static int MergeIniDefaults(const std::wstring& path, const Blob& b) {
     std::string s((const char*)b.data, b.size); std::wstring section; int added = 0; size_t p = 0;
     while (p < s.size()) {
         size_t e = s.find('\n', p); if (e == std::string::npos) e = s.size();
@@ -562,10 +565,12 @@ static int MergeIniDefaults(const Game& g, const Blob& b) {
         if (line.empty() || line[0] == ';') continue;
         if (line[0] == '[') { size_t c = line.find(']'); section = Widen(line.substr(1, c == std::string::npos ? std::string::npos : c - 1)); continue; }
         size_t eq = line.find('='); if (eq == std::string::npos || section.empty()) continue;
-        std::wstring key = Widen(line.substr(0, eq)), val = Widen(line.substr(eq + 1));
-        wchar_t buf[8]; GetPrivateProfileStringW(section.c_str(), key.c_str(), L"\x01", buf, 8, IniPath(g).c_str());
+        auto keyText=line.substr(0,eq);
+        while (!keyText.empty() && (keyText.back()==' ' || keyText.back()=='\t')) keyText.pop_back();
+        std::wstring key=Widen(keyText), val=Widen(line.substr(eq+1));
+        wchar_t buf[8]; GetPrivateProfileStringW(section.c_str(), key.c_str(), L"\x01", buf, 8, path.c_str());
         if (buf[0] == 1) {
-            if (!WritePrivateProfileStringW(section.c_str(), key.c_str(), val.c_str(), IniPath(g).c_str())) return -1;
+            if (!WritePrivateProfileStringW(section.c_str(), key.c_str(), val.c_str(), path.c_str())) return -1;
             ++added;
         }
     }
@@ -615,6 +620,15 @@ Report Install(const Game& g, bool prepareUbisoft) {
         Add(r, '!', "Driver sidearm unavailable with the current vehicle files.");
     }
     CreateDirectoryW(Join(g.bin, L"fc2vr_dlss").c_str(), nullptr);
+    CreateDirectoryW(Join(g.bin, L"plugins").c_str(), nullptr);
+    const auto jackalIni=Join(g.bin,L"plugins\\FC2JackalFix.ini");
+    const auto jackalDefaults=Payload(IDR_JACKALINI);
+    if (!jackalDefaults.data) { Add(r,'x',"Missing Jackal Fix settings payload."); return r; }
+    if (Exists(jackalIni) ? MergeIniDefaults(jackalIni,jackalDefaults)<0 :
+        WriteAtomic(jackalIni,jackalDefaults.data,jackalDefaults.size)!=ERROR_SUCCESS) {
+        Add(r,'x',"Could not merge Jackal Fix settings.");
+        return r;
+    }
     for (const auto& f : kFiles) {
         if (f.id == IDR_DINPUT8 || f.id == IDR_OPENXR) continue;
         Blob b = Payload(f.id);
@@ -628,7 +642,7 @@ Report Install(const Game& g, bool prepareUbisoft) {
         if (e) { Add(r, 'x', "Couldn't write fc2vr.ini: " + ErrText(e)); return r; }
         Add(r, '+', "Settings file created (fc2vr.ini)");
     } else {
-        int n = MergeIniDefaults(g, ini);
+        int n = MergeIniDefaults(IniPath(g), ini);
         if (n < 0) { DWORD e=GetLastError(); Add(r, 'x', "Couldn't update fc2vr.ini: " + ErrText(e)); r.accessDenied=e==ERROR_ACCESS_DENIED; return r; }
         Add(r, '+', n ? "Your settings were kept; " + std::to_string(n) + " new option(s) added to fc2vr.ini" : std::string("Your settings in fc2vr.ini were kept"));
     }
