@@ -142,6 +142,7 @@ class FpsFixes""")
 edit("source/fixes/fpsfixes.ixx", fps)
 
 def shadow(text):
+    text = replace("import shadowresolution;", "import shadowresolution;\nimport volumetrics;")(text)
     position = text.index("static void DeviceCreated(SafetyHookContext& regs)")
     text = text[:position] + """static void (__cdecl* VRShaderCreationHook)(void**);
 export void SetVRShaderCreationHook(void (__cdecl* hook)(void**)) { VRShaderCreationHook = hook; }
@@ -149,7 +150,7 @@ export void SetVRShaderCreationHook(void (__cdecl* hook)(void**)) { VRShaderCrea
 """ + text[position:]
     dx10, dx9 = text.split("// Direct3D 9\n", 1)
     dx10 = replace("    CreatePixelShaderHook = safetyhook::create_inline(ppVTable[nCreatePixelShaderSlot], CreatePixelShader);\n    bHooked = true;",
-        "    if (VRShaderCreationHook) VRShaderCreationHook(ppVTable);\n    bHooked = true;")(dx10)
+        "    SetVRVolumetricDX10();\n    if (VRShaderCreationHook) VRShaderCreationHook(ppVTable);\n    bHooked = true;")(dx10)
     text = dx10 + "// Direct3D 9\n" + dx9
     end = text.index("// Direct3D 9\n")
     text = text[:end] + """extern "C" __declspec(dllexport) SIZE_T __cdecl FC2JackalFixVR_ShadowReceiver(
@@ -288,3 +289,136 @@ def ini(text):
             raise ValueError(key)
     return text
 edit("data/bin/plugins/FC2JackalFix.ini", ini)
+
+def volumetrics_vr(text):
+    text = replace("import settings;", "import settings;\nimport logging;")(text)
+    text = replace(
+        "static uintptr_t nEnvironment = 0;",
+        """static uintptr_t nEnvironment = 0;
+
+export void SetVRVolumetricDX10()
+{
+    eRenderer = Renderer::DX10;
+    LogInfo("Volumetrics: Direct3D 10 device confirmed by VR hook");
+}
+
+// Each blocked stage is reported once per session, even if one eye retries it.
+void LogVolumetricStage(unsigned stage, const char* detail)
+{
+    static unsigned seen = 0;
+    const unsigned bit = 1u << stage;
+    if (!(seen & bit))
+    {
+        seen |= bit;
+        LogInfo("Volumetrics: {}", detail);
+    }
+}""")(text)
+    text = replace("    if (!pDevice || !Readable(nProvider, nProviderSize))\n        return;",
+        """    if (!pDevice || !Readable(nProvider, nProviderSize))
+    {
+        if (bClouds) LogVolumetricStage(0, pDevice ? "viewport provider unavailable" : "renderer unavailable");
+        nEnvironment = 0;
+        return;
+    }""")(text)
+    text = replace(
+        "    if (!nSceneTarget || !nDepthTexture || !pDevice->Begin(nSceneTarget, nDepthTexture))\n        return;",
+        """    if (!nSceneTarget || !nDepthTexture || !pDevice->Begin(nSceneTarget, nDepthTexture))
+    {
+        if (bClouds) LogVolumetricStage(1, "scene device or depth setup failed");
+        nEnvironment = 0;
+        return;
+    }""")(text)
+    text = replace(
+        "            RunVolumetricClouds(*pDevice, constants, nEnvironment);",
+        """        {
+            switch (RunVolumetricClouds(*pDevice, constants, nEnvironment))
+            {
+            case VRCloudResult::NoisePending: LogVolumetricStage(2, "cloud noise preparation pending"); break;
+            case VRCloudResult::EnvironmentMissing: LogVolumetricStage(3, "sky environment missing"); break;
+            case VRCloudResult::ClearWeather: LogVolumetricStage(4, "stock weather reports zero cloud coverage"); break;
+            case VRCloudResult::TargetsUnavailable: LogVolumetricStage(5, "cloud targets or noise upload unavailable"); break;
+            case VRCloudResult::Submitted: LogVolumetricStage(6, "cloud march and composite submitted"); break;
+            }
+        }""")(text)
+    text = replace(
+        "    }\n\n    pDevice->End();\n}",
+        """    }
+    else if (bClouds)
+        LogVolumetricStage(7, "camera constants unavailable");
+
+    nEnvironment = 0;
+    pDevice->End();
+}""")(text)
+    text = replace(
+        "            if (!pSkyEnvironment || !pGameplayBlended || !pResolveBlended)\n                return;",
+        """            if (!pSkyEnvironment || !pGameplayBlended || !pResolveBlended)
+            {
+                LogWarn("Volumetrics: signatures sky={} gameplay={} resolve={}",
+                        pSkyEnvironment != nullptr, pGameplayBlended != nullptr, pResolveBlended != nullptr);
+                return;
+            }""")(text)
+    text = replace(
+        "            // BlendedAfterWater just run",
+        """            LogInfo("Volumetrics: scene hooks sky={} gameplay={} resolve={}",
+                    static_cast<bool>(SkyEnvironmentHook), static_cast<bool>(GameplayBlendedHook),
+                    static_cast<bool>(ResolveBlendedHook));
+
+            // BlendedAfterWater just run""")(text)
+    return text
+
+edit("source/graphics/volumetrics.ixx", volumetrics_vr)
+
+def clouds_vr(text):
+    text = replace(
+        "export void RunVolumetricClouds(VolumetricDevice& device, VolConstants constants, uintptr_t nEnvironment)",
+        """export enum class VRCloudResult { NoisePending, EnvironmentMissing, ClearWeather, TargetsUnavailable, Submitted };
+
+export VRCloudResult RunVolumetricClouds(VolumetricDevice& device, VolConstants constants, uintptr_t nEnvironment)""")(text)
+    text = replace(
+        """    if (!bNoiseReady || !Readable(nEnvironment, nEnvironmentSize) || Coverage(nEnvironment) <= 0.0f)
+    {
+        History.bValid = false;
+        return;
+    }""",
+        """    if (!bNoiseReady)
+        return VRCloudResult::NoisePending;
+    if (!Readable(nEnvironment, nEnvironmentSize))
+        return VRCloudResult::EnvironmentMissing;
+    if (Coverage(nEnvironment) <= 0.0f)
+        return VRCloudResult::ClearWeather;""")(text)
+    start = text.index("    const auto scene = device.SceneSize();")
+    end = text.index("\nclass VolumetricClouds", start)
+    text = text[:start] + """    const auto scene = device.SceneSize();
+    if (!device.EnsureNoise(vNoise, nNoiseSide) || !device.EnsureTarget(VolTexture::CloudsA, scene))
+        return VRCloudResult::TargetsUnavailable;
+
+    UpdateDrift(CloudSeconds());
+    // A single history shared between eyes smears as the view alternates. The
+    // diagnostic uses a fixed sample phase and reads no previous eye image.
+    ApplyCloudConstants(constants, nEnvironment, scene, false);
+    device.Draw({ VolShader::CloudMarch, VolTexture::None, VolTexture::CloudsA, VolBlend::Replace }, constants);
+    device.Draw({ VolShader::CloudComposite, VolTexture::CloudsA, VolTexture::None, VolBlend::Over }, constants);
+    return VRCloudResult::Submitted;
+}
+""" + text[end:]
+    start = text.index("            // FUN_103DC3C0, the cloud layer's parameter fill and draw.")
+    end = text.index("            // The weather manager", start)
+    text = text[:start] + """            // Keep the stock sky layer while validating the volumetric pass in VR.
+""" + text[end:]
+    start = text.index("            auto* pJump = pCloudLayer + nLayersOffJump;")
+    end = text.index("            BindBool", start)
+    return text[:start] + text[end:]
+
+edit("source/graphics/volumetricclouds.ixx", clouds_vr)
+
+def volumetric_compiler_vr(text):
+    text = replace("import volumetricshaders;", "import volumetricshaders;\nimport logging;")(text)
+    return replace("    SafeRelease(pErrors);\n    SafeRelease(pCode);",
+        """    if (FAILED(hr))
+        LogWarn("Volumetrics: shader {} {} failed (0x{:08X}){}", szEntry, szProfile,
+                static_cast<uint32_t>(hr), pErrors ? static_cast<const char*>(pErrors->GetBufferPointer()) : "");
+
+    SafeRelease(pErrors);
+    SafeRelease(pCode);""")(text)
+
+edit("source/graphics/volumetricdevice.ixx", volumetric_compiler_vr)
