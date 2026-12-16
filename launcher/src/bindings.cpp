@@ -89,6 +89,12 @@ static void Card(const char* title, const char* const (&lines)[N], float w) {
 
 void Bindings(float uiScale, const char* turnText, bool motionSteering, bool handbrakeA, bool armSprint, bool leftHanded) {
     PageHeader("Controls guide", "Quest 3 controllers in Far Cry 2 VR, on foot. Vehicles and keyboard keys are below.");
+    Section("Monocular");
+    Wrapped(leftHanded
+        ? "Open the map and hold your left hand in front of you, clear of the holsters. Press the left grip to take out the monocular. Bring it close to your eye, then press the left trigger to tag points of interest."
+        : "Open the map and hold your right hand in front of you, clear of the holsters. Press the right grip to take out the monocular. Bring it close to your eye, then press the right trigger to tag points of interest.");
+    Wrapped("To return to the map, release the grip in Hold mode or press it again in Sticky mode.", Faded());
+    ImGui::Dummy(ImVec2(1, 10 * uiScale));
     ImDrawList* dl = ImGui::GetWindowDrawList();
     float avail = ImGui::GetContentRegionAvail().x;
     ImVec2 o = ImGui::GetCursorScreenPos();
@@ -121,7 +127,7 @@ void Bindings(float uiScale, const char* turnText, bool motionSteering, bool han
         { RP(30, -26), "B", "Reload or hold to clear a jam in button mode. With the mortar planted, change shells. In manual mode, release the shell at the tube to fire." },
         { RP(16, 16), "A", "Use doors, vehicles and computers. At the dealer, select an item or confirm your reviewed order." },
         { RP(-14, 40), "META", "Quest system menu. Hold to recenter." },
-        { RP(37, 131), "RIGHT GRIP", "At a holster spot: draw that weapon (below). Gun up to your eye: sights / scope." },
+        { RP(37, 131), "RIGHT GRIP", "At a holster: draw its weapon. With the map open: take out the monocular. Raise your gun to your eye to use its sights." },
     };
     if(leftHanded) {
         std::swap(left[0].t,right[0].t);
@@ -144,7 +150,7 @@ void Bindings(float uiScale, const char* turnText, bool motionSteering, bool han
         leftHanded ? "Left shoulder: primary. Right shoulder: special. Shoulder cycling remains an option." : "Right shoulder: primary. Left shoulder: special. Shoulder cycling remains an option.",
         leftHanded ? "Left hip: secondary. Right hip: machete. Reach size and hip height: notebook Weapons page." : "Right hip: secondary. Left hip: machete. Reach size and hip height: notebook Weapons page.",
         "Weapon grip: Sticky or Hold to grab. Soft buzz near holsters, stronger buzz on draw or return.",
-        "With the map out, press Reload (B by default) to change scale. Squeeze the weapon-hand grip clear of the holsters, then raise the monocular to your eye and use the weapon trigger to tag. Release in Hold mode or squeeze again in Sticky mode to return to the map.",
+        "With the map open, press Reload (B by default) to change the map scale.",
     };
     static const char* motion[] = {
         "For physical machete attacks, swing the blade. With trigger attacks enabled, press the weapon trigger. Choose the attack style in play setup.",

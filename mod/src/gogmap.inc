@@ -9,6 +9,7 @@ static const uint32_t kGogMap[][2] = {
     { 0x10067170, 0x100669A0 },   // vehicle ApplyHealthDamage (v234)
     { 0x1007F3E0, 0x1007EB00 },
     { 0x1007F440, 0x1007EB60 },   // entity -> CVehicle (v234)
+    { 0x1008A9B0, 0x10089D80 },   // GPS pursuit: compass map draw
     { 0x1009CF12, 0x1009C182 },   // interaction box query call (v234)
     { 0x1009D010, 0x1009C280 },   // interaction sphere query call (v234)
     { 0x1009D480, 0x1009C690 },   // interaction: ask one candidate (v234)
@@ -17,6 +18,8 @@ static const uint32_t kGogMap[][2] = {
     { 0x100A0460, 0x1009F640 },
     { 0x100A04E0, 0x1009F6C0 },
     { 0x100D7B10, 0x100D6B20 },
+    { 0x100D88E0, 0x100D7910 },   // GPS pursuit: driver seat occupant getter
+    { 0x100E7410, 0x100E6240 },   // GPS pursuit: pawn vehicle occupancy
     { 0x100EA6C0, 0x100E9490 },
     { 0x101075F0, 0x10106840 },   // vehicle engine explode (v234)
     { 0x10107B00, 0x10106D50 },   // vehicle engine kill (v234)
@@ -58,6 +61,8 @@ static const uint32_t kGogMap[][2] = {
     { 0x1029DA10, 0x1029BBB0 },
     { 0x102AF580, 0x102ADA30 },
     { 0x102B3E80, 0x102B2370 },
+    { 0x103107E0, 0x103028A0 },   // GPS pursuit: AI entity handle vtable method
+    { 0x10311D00, 0x10303E30 },   // GPS pursuit: AI target registry lookup
     { 0x103322C0, 0x103244D0 },
     { 0x1033F6F0, 0x10331AD0 },
     { 0x10341BB0, 0x10333F80 },
@@ -154,6 +159,12 @@ static const uint32_t kGogMap[][2] = {
     { 0x10831C30, 0x108251A0 },
     { 0x1086A1F0, 0x1085D6A0 },
     { 0x1086B0B0, 0x1085E560 },
+    { 0x10909690, 0x108F89B0 },   // GPS pursuit: pawn agent vtable identity
+    { 0x1093F390, 0x1092E3F0 },   // GPS pursuit: AI blackboard target lookup
+    { 0x10955AA0, 0x10944B80 },   // GPS pursuit: vehicle agent tick
+    { 0x10973490, 0x10962700 },   // GPS pursuit: pawn agent tick
+    { 0x109EEA50, 0x109DD600 },   // GPS pursuit: vehicle chase task update
+    { 0x109F6B00, 0x109E56F0 },   // GPS pursuit: vehicle chase destination resolution
     { 0x109F9460, 0x109E8050 },
     { 0x109FAFF0, 0x109E9BC0 },
     { 0x10AA7150, 0x10A961E0 },
@@ -170,9 +181,14 @@ static const uint32_t kGogMap[][2] = {
     { 0x10E7BAE8, 0x10DF3688 },
     { 0x10E7BFD8, 0x10DF3B78 },
     { 0x10E96330, 0x10E0DF10 },
+    { 0x10EC1304, 0x10E38940 },   // GPS pursuit: destination resolver vtable slot
+    { 0x10EC40D0, 0x10E3B700 },   // GPS pursuit: vehicle agent vtable
+    { 0x10EC5078, 0x10E3C6B0 },   // GPS pursuit: pawn agent vtable
+    { 0x10ED67E8, 0x10E4DDB0 },   // GPS pursuit: vehicle chase task vtable
     { 0x10F96830, 0x10EEF828 },   // light manager object
     { 0x10F96AD8, 0x10EEFAD0 },   // render setting manager (bloom)
     { 0x10F97A40, 0x10EF0A38 },
+    { 0x10F9F7DC, 0x10EF878C },   // GPS pursuit: AI blackboard combat target key
     { 0x10FDE400, 0x10F2DB00 },
     { 0x10FDE410, 0x10F2DB10 },
     { 0x10FDE4E8, 0x10F2DBE8 },   // CPickupWeapon registration and lookup key
@@ -187,6 +203,7 @@ static const uint32_t kGogMap[][2] = {
     { 0x10FE4174, 0x10F33874 },   // environment manager instance (v234 map clock)
     { 0x10FE4DA4, 0x10F344A4 },
     { 0x11606360, 0x11555A60 },   // frame timer singleton; GOG 0x1029B2E0 passes it to Update
+    { 0x11607608, 0x115569F8 },   // GPS pursuit: AI target registry singleton
     { 0x11609560, 0x11558950 },
     { 0x11609668, 0x11558A58 },
     { 0x1160C2EC, 0x1155B6DC },

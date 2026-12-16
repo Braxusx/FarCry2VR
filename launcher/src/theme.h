@@ -1,5 +1,4 @@
-// theme.h - the Far Cry 2 look, drawn entirely in code (no image files): sun-bleached sand and rust colours,
-// a dusk backdrop with an acacia silhouette and map contour lines, torn painted-tape section strips.
+// Far Cry 2 launcher palette, banner layout and notebook-style controls.
 #pragma once
 #include "imgui.h"
 
@@ -14,14 +13,14 @@ inline ImU32 Good()    { return IM_COL32(150, 180, 90, 255); }
 inline ImU32 Warn()    { return IM_COL32(226, 170, 60, 255); }
 inline ImU32 Bad()     { return IM_COL32(214, 90, 60, 255); }
 
-struct Fonts { ImFont* body = nullptr; ImFont* small = nullptr; ImFont* head = nullptr; ImFont* side = nullptr; ImFont* page = nullptr; ImFont* title = nullptr; };
+struct Fonts { ImFont* body = nullptr; ImFont* small = nullptr; ImFont* head = nullptr; ImFont* side = nullptr; ImFont* page = nullptr; };
 extern Fonts g_fonts;
 void LoadFonts(float scale);       // rebuilds the atlas (call before NewFrame; invalidate device objects first on rebuild)
 void ApplyStyle(float scale);
 
 void Backdrop();                                        // whole-window background (call first, on the root window)
 void PaintStrip(ImVec2 a, ImVec2 b, ImU32 col, unsigned seed);   // torn painted tape between a and b
-void TitleBlock(const char* title, const char* subtitle, const char* version);
+void ArtworkBanner(ImTextureID texture, float imageAspect, float maxHeight);
 bool SidebarButton(const char* label, bool selected);
 void PageHeader(const char* title, const char* subtitle);
 void Section(const char* name);

@@ -67,6 +67,7 @@ uintptr_t WheelDriver();
 void SetDriverSidearmGraphReady(bool verified);
 bool DriverSidearmAvailable();
 void SetDriverSidearmEnabled(bool enabled);
+void SetNitroSoundVolume(int percent);
 bool DrivingSidearm();
 uintptr_t DriverSidearmSeat();
 unsigned DriverSidearmInput(void* localPawn,uintptr_t& vehicle);

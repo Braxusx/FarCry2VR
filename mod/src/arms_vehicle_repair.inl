@@ -13,7 +13,7 @@ static std::atomic<bool> g_repairEnabled{false},g_repairModels{false};
 enum class RepairCue : unsigned { HoodOpen, HoodClose, Drive, Return };
 static constexpr std::array<uint32_t,4> RepairSoundPackages{0x004b884c,0x004b884b,0x004b286d,0x004b286c};
 static fc2vr::weapons::NativeCueLease<RepairSoundPackages> g_repairAudio;
-static bool g_repairAudioInstalled=false;
+static bool g_repairAudioInstalled=false, g_vehicleHealthProbeReady=false;
 static SRWLOCK g_repairVisualLock=SRWLOCK_INIT;
 static RepairVisual g_repairVisual;
 static std::atomic<Bone*> g_repairHoodBones{nullptr};
@@ -362,6 +362,15 @@ static void* RepairHealth(uint8_t* entity) {
     if(!entity || !*reinterpret_cast<const uint32_t*>(RepairAddress(0x10f2d948))) return nullptr;
     return RepairComponent(entity,0x10f2d95c);
 }
+bool ReadVehicleHealth(uintptr_t entity, VehicleHealthSample& sample) {
+    if(!g_vehicleHealthProbeReady || !entity || IsBadReadPtr(reinterpret_cast<void*>(entity),0x74)) return false;
+    auto* data=static_cast<uint8_t*>(RepairHealth(reinterpret_cast<uint8_t*>(entity)));
+    if(!data || IsBadReadPtr(data+0x88,8) || IsBadReadPtr(data+0x106,2)) return false;
+    const float maximum=*reinterpret_cast<const float*>(data+0x88),current=*reinterpret_cast<const float*>(data+0x8c);
+    if(!std::isfinite(maximum) || maximum<=0.f || !std::isfinite(current)) return false;
+    sample={current,maximum,reinterpret_cast<RepairStatus>(RepairAddress(0x100646f0))(data)};
+    return true;
+}
 static bool RepairFullyHealthy(const void* health) {
     const auto* data=static_cast<const uint8_t*>(health);
     if(!data || IsBadReadPtr(data+0x88,8)) return false;
@@ -454,6 +463,11 @@ static void InstallVehicleRepair(bool available,PatchFn patch,RepairPublish publ
     };
     const bool authored=LoadNativeHandPoses("fc2vr_native_repair_pose.bin",g_nativeRepairPoses)
         && g_nativeRepairPoses.Find(RepairPoseKey);
+    const auto healthType=RepairAddress(0x10f2d948),healthDescriptor=RepairAddress(0x10f2d95c);
+    g_vehicleHealthProbeReady=gameaddr::Verified() && matches(0x104d5530,component)
+        && matches(0x100646f0,status) && healthType && healthDescriptor
+        && !IsBadReadPtr(reinterpret_cast<const void*>(healthType),4)
+        && !IsBadReadPtr(reinterpret_cast<const void*>(healthDescriptor),4);
     g_vehiclePartPublisher=publisher && gameaddr::Verified() && matches(0x104d5530,component)
         && matches(0x1050d310,graphicsDirty) && matches(0x1050d32c,skeletonDirty)
         && matches(0x1050afc9,partCopy) && matches(0x107912a2,simPublish) ? publisher : nullptr;

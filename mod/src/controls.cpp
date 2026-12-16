@@ -12,6 +12,7 @@
 #include "log.h"
 #include "gameaddr.h"
 #include "vehicle_player.h"
+#include "vehicle_speed.h"
 #include "freecam.h"
 #include "freecam_desktop_input.h"
 #include "common/freecam_input.h"
@@ -39,11 +40,55 @@
 #include "common/ammo_pouch.h"
 #include <atomic>
 #include <xinput.h>
+#include <mmsystem.h>
+#include <mutex>
 #include <cmath>
 #include <cstring>
 #include <cstdio>
 
 namespace controls {
+static std::atomic<int> g_nitroSoundVolume{fc2vr::nitro_audio::DefaultVolume};
+
+void SetNitroSoundVolume(int percent) {
+    g_nitroSoundVolume.store(std::clamp(percent,0,fc2vr::nitro_audio::MaxVolume),std::memory_order_relaxed);
+}
+
+static std::vector<uint8_t> LoadNitroCue() {
+    constexpr wchar_t filename[]=L"fc2vr_nitro_start.wav";
+    wchar_t path[MAX_PATH]{};
+    const DWORD length=GetModuleFileNameW(nullptr,path,MAX_PATH);
+    wchar_t* slash=length && length<MAX_PATH ? wcsrchr(path,L'\\') : nullptr;
+    if(!slash || size_t(slash+1-path)+std::size(filename)>MAX_PATH) return {};
+    std::memcpy(slash+1,filename,sizeof(filename));
+    FILE* file=_wfopen(path,L"rb");
+    if(!file) return {};
+    std::vector<uint8_t> wave(fc2vr::nitro_audio::MaxWaveSize+1);
+    const size_t bytes=fread(wave.data(),1,wave.size(),file);
+    fclose(file);
+    wave.resize(bytes);
+    if(!fc2vr::nitro_audio::ValidWave(wave)) return {};
+    return wave;
+}
+
+static void PlayNitroCue() {
+    const int volume=g_nitroSoundVolume.load(std::memory_order_relaxed);
+    if(!volume) return;
+    static const auto source=LoadNitroCue();
+    // WinMM may still be reading the buffer after playback is submitted.
+    // Cache each used gain once and keep submitted audio immutable.
+    static std::array<std::vector<uint8_t>,fc2vr::nitro_audio::MaxVolume+1> waves;
+    static std::mutex waveLock;
+    std::lock_guard<std::mutex> guard(waveLock);
+    auto& wave=waves[volume];
+    if(wave.empty() && !source.empty())
+        wave=fc2vr::nitro_audio::WithVolume(source,volume);
+    if(wave.empty() || !PlaySoundA(reinterpret_cast<const char*>(wave.data()),nullptr,
+                                  SND_MEMORY|SND_ASYNC|SND_NODEFAULT)) {
+        static bool reported=false;
+        if(!reported) LOG("vehicle nitro: start cue unavailable");
+        reported=true;
+    }
+}
 static volatile float g_rtValue = 0;
 static volatile bool g_mono = false, g_monoFace = false;   // v212 monocular: out (the aim button held for the game), at the face (scope view, trigger tags)
 bool MonocularOut() { return g_mono; }
@@ -1778,6 +1823,16 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
         xr::Haptic(0,.35f,.04f);
         LOG("gps-use-119: left grip released -> native vehicle exit (seat %d)",g_vehMode);
     }
+    const bool nitroDriver=g_vehMode==1 && !g_mounted && !g_mapOpen && !MapControls() && !PhoneOut()
+        && !g_menuMode && !g_menuMap && !g_loadingMap && !g_cinematicMap && !arms::LoadingTransition()
+        && !L.btn1 && !L.btn2 && !L.menu && !vehicleExit.use && !drivingButtons.changeSeat
+        && !g_driverGunHeld && !freecam::BlocksGameplay()
+        && L.active && R.active && xr::InputCurrent(stamp,0) && xr::InputCurrent(stamp,1);
+    const auto nitro=vehicle_speed::NitroInput(nitroDriver,drivingButtons.handbrake || L.trigger>=.12f,L.stick.y);
+    if(nitro.started) {
+        xr::Haptic(0,.65f,.14f);
+        PlayNitroCue();
+    }
     WORD b = 0;
     const bool poseFire = g_vehMode != 0 || g_mounted || g_menuMap || (R.gripValid && R.aimValid);
     g_rtValue = reserveIed ? float(iedUse) : poseFire ? R.trigger : 0;
@@ -1797,7 +1852,10 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
         PublishWheelHands(stamp,steering.engaged?uint8_t((steering.held[0]?1u:0u)|(steering.held[1]?2u:0u)):0,
             steering.degrees,g.sThumbLX/32767.f,g_motionAxes==1,owner,
             steering.rimGrip?land:0,steering);
-        g.bRightTrigger = (BYTE)lroundf((driverGun.overridePedal?driverGun.pedal:fminf(1.f,R.trigger))*255.f);
+        // A gesture at idle may precede any vehicle step. Wake the vehicle
+        // gently until the physics hook confirms or rejects the request.
+        const float pedal=driverGun.overridePedal ? driverGun.pedal : fminf(1.f,R.trigger);
+        g.bRightTrigger = (BYTE)lroundf((nitro.wake ? fmaxf(pedal,.18f) : pedal)*255.f);
         g.bLeftTrigger = chargingTrigger ? 0 : (BYTE)lroundf(fminf(1.0f, L.trigger) * 255.0f);
         // Only a seat-change request cancels the wheel; either handbrake
         // layout retains the grip. Other driving actions are unchanged.
@@ -2355,6 +2413,7 @@ static DWORD WINAPI Hook_GetState(DWORD idx, XINPUT_STATE* st) {
     if(!have || g_mappingGeneration!=stamp.generation || g_mappingPublicationGaps!=stamp.publicationGaps)
         g_dealer.LostInput(g_notebookRearm);
     if (!have) {
+        vehicle_speed::NitroInput(false,false,0);
         PublishSprintStickTurn({},false);
         notebook::ResetOptionsFooter();
         g_steamPause.Reset();

@@ -7,6 +7,20 @@ static int g_failed = 0;
 #define EXPECT(c) do { if (!(c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); ++g_failed; } } while (0)
 
 int main() {
+    {
+        const float touch=DashboardContact*DashboardContact;
+        const float release=DashboardRelease*DashboardRelease;
+        const float distances[]{touch,release};
+        const float equal[]{touch,touch};
+        const float indexCloser[]{release,touch};
+        const float missing[]{NAN,touch};
+        EXPECT(NearestDashboardTip(1,distances)==0);
+        EXPECT(NearestDashboardTip(2,equal)==1);
+        EXPECT(NearestDashboardTip(3,equal)==0);
+        EXPECT(NearestDashboardTip(3,indexCloser)==1);
+        EXPECT(NearestDashboardTip(3,missing)==1);
+        EXPECT(NearestDashboardTip(0,equal)==-1);
+    }
     {   // straight up for a full second steps once, then again each further second
         StickHold h;
         EXPECT(h.Update(true, 0, 1, 1000, 1000) == 0);

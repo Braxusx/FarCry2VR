@@ -52,6 +52,68 @@ static bool MapLeftHold(Bone* bones,const M4& nativeRelative,bool capture,M4& re
     return have;
 }
 
+
+// Preserve the native map arm shape in camera space. The solver still aims
+// both chains at the current controllers and places the shoulders on the torso.
+// Keep finger animation wrist-relative so this pass leaves the item grips alone.
+static bool KeepMapArmPose(const uint8_t* skel,const Bone* bones,int count,const Frame& f,
+                           const M4& camera,const M4& inverse,M4* world,M4* animated) {
+    static struct {
+        const uint8_t* skeleton=nullptr;
+        const Bone* bones=nullptr;
+        const void* pawn=nullptr;
+        int count=0;
+        uint64_t room=0;
+        bool ready=false;
+        M4 held[512];
+        int digitWrist[512];
+    } pose;
+    if(!f.map || f.phone || f.fittingHands || controls::MonocularOut() || controls::VehicleMode()
+        || controls::LoadingControls() || controls::MenuControls() || controls::CinematicControls()) {
+        pose.ready=false;
+        return false;
+    }
+    const int wrists[]={g_slot[20],g_slot[12]};
+    if(!g_c.ik || !g_c.freeLeftHand || !f.leftValid) return false;
+    for(const int wrist:wrists)
+        if(wrist<0 || wrist>=count || !g_armMask[wrist])return false;
+    if(!pose.ready || pose.skeleton!=skel || pose.bones!=bones || pose.pawn!=g_pawn
+        || pose.count!=count || pose.room!=f.roomEpoch) {
+        pose.ready=false;
+        if(!controls::LocalMapControls())return false;
+        for(int i=0;i<count;++i) {
+            pose.digitWrist[i]=-1;
+            if(g_armMask[i]) {
+                for(int parent=bones[i].parent,hops=0;parent>=0 && parent<count && hops<64;
+                    parent=bones[parent].parent,++hops) {
+                    if(parent==wrists[0] || parent==wrists[1]) {
+                        pose.digitWrist[i]=parent==wrists[0]?0:1;
+                        break;
+                    }
+                }
+                if(pose.digitWrist[i]<0)pose.held[i]=Mul(animated[i],inverse);
+            } else if(g_follow[i]>=0)pose.held[i]=Mul(g_folAnim[i],inverse);
+        }
+        pose.skeleton=skel;pose.bones=bones;pose.pawn=g_pawn;pose.count=count;pose.room=f.roomEpoch;
+        pose.ready=true;
+        LOG("paper map: both arm chains use a fixed animation reference");
+    }
+    M4 wristDelta[2];
+    for(int side=0;side<2;++side) {
+        const int wrist=wrists[side];
+        M4 from;
+        if(!Inv(animated[wrist],from))return false;
+        wristDelta[side]=Mul(from,Mul(pose.held[wrist],camera));
+    }
+    for(int i=0;i<count;++i) {
+        if(g_armMask[i]) {
+            const int side=pose.digitWrist[i];
+            world[i]=animated[i]=side<0 ? Mul(pose.held[i],camera) : Mul(animated[i],wristDelta[side]);
+        } else if(g_follow[i]>=0)g_folAnim[i]=Mul(pose.held[i],camera);
+    }
+    return true;
+}
+
 static bool TransitionLeftHold(Bone* bones,const M4& controller,bool eligible,bool map,M4& hand) {
     using namespace fc2vr::presentation;
     static HoldTransition transition;

@@ -1,19 +1,20 @@
 #pragma once
 #include "hold_transition.h"
+#include <algorithm>
 
 namespace fc2vr::presentation {
 using FingerPose=std::array<Matrix,15>;
-template<class Bone> inline bool MatchPlayerFingers(const Bone* bones,int n,int wrist,int side,int* ids) {
-    static const uint32_t hashes[15][2]={
+inline constexpr uint32_t PlayerFingerHashes[15][2]={
         {0x708401f6,0x14869815},{0xe98d504c,0x8d8fc9af},{0x9e8a60da,0xfa88f939},
         {0x07e83889,0x3e8f89d2},{0x9ee16933,0xa786d868},{0xe9e659a5,0xd081e8fe},
         {0x1930e6cb,0x7001c5d2},{0x8039b771,0xe9089468},{0xf73e87e7,0x9e0fa4fe},
         {0x346aedf6,0x50687415},{0xad63bc4c,0xc96125af},{0xda648cda,0xbe661539},
         {0x2951af9e,0x4d53367d},{0xb058fe24,0xd45a67c7},{0xc75fceb2,0xa35d5751}};
+template<class Bone> inline bool MatchPlayerFingers(const Bone* bones,int n,int wrist,int side,int* ids) {
     if(n<=0 || n>512 || wrist<0 || wrist>=n)return false;
     for(int i=0;i<15;++i) {
         ids[i]=-1;
-        for(int b=0;b<n;++b) if(bones[b].hash==hashes[i][side]) {
+        for(int b=0;b<n;++b) if(bones[b].hash==PlayerFingerHashes[i][side]) {
             if(ids[i]>=0)return false;
             ids[i]=b;
         }
@@ -166,6 +167,7 @@ inline bool AimTip(FingerPose& pose,unsigned root,Vec3 target,Vec3 bend) {
     const auto joint=Add(Scale(axis,along),Scale(bend,std::sqrt(std::max(0.f,a*a-along*along))));
     return AimDigit(pose,root,joint,Subtract(Scale(axis,distance),joint));
 }
+
 inline bool ParentSpace(const FingerPose& wrist,FingerPose& local) {
     for(unsigned i=0;i<wrist.size();++i) {
         local[i]=wrist[i];
@@ -178,6 +180,43 @@ inline bool ParentSpace(const FingerPose& wrist,FingerPose& local) {
     return true;
 }
 }
+// Tuck the thumb against the outside rim of the paper map. The four native
+// support fingers keep their shape behind the map.
+inline bool PaperMapGrip(const FingerPose& native,tracking::Vec3 lowerLeft,
+                         tracking::Vec3 width,tracking::Vec3 height,FingerPose& out) {
+    using namespace finger_detail;
+    if(!Fits(native) || !detail::Finite(lowerLeft) || !detail::Finite(width) || !detail::Finite(height))return false;
+    const float edgeLength=Length(height);
+    if(edgeLength<.04f || edgeLength>.8f)return false;
+    const auto up=Unit(height);
+    const auto across=Subtract(width,Scale(up,DotProduct(up,width)));
+    if(Length(across)<.04f || Length(across)>.8f)return false;
+    const auto inward=Unit(across);
+    auto front=Cross(inward,up);
+    constexpr unsigned thumb=12;
+    const auto tip=Position(native[thumb+2]);
+    const auto fromCorner=Subtract(tip,lowerLeft);
+    if(DotProduct(fromCorner,front)<0)front=Scale(front,-1);
+
+    // Leave room for the skin beyond the joint. Slide the target along the
+    // rim if the thumb cannot reach the original height from its knuckle.
+    const auto edge=Add(Add(lowerLeft,Scale(inward,-.010f)),Scale(front,.006f));
+    const auto base=Position(native[thumb]);
+    const auto fromEdge=Subtract(base,edge);
+    const float baseHeight=DotProduct(fromEdge,up);
+    const auto acrossEdge=Subtract(fromEdge,Scale(up,baseHeight));
+    const float reach=Length(Subtract(Position(native[thumb+1]),base))
+        +Length(Subtract(tip,Position(native[thumb+1])))-.002f;
+    const float heightRoom=std::sqrt(std::max(0.f,reach*reach-DotProduct(acrossEdge,acrossEdge)));
+    const float alongEdge=std::clamp(baseHeight+std::clamp(DotProduct(fromCorner,up)-baseHeight,
+        -heightRoom,heightRoom),.005f,edgeLength-.005f);
+    const auto target=Add(edge,Scale(up,alongEdge));
+    auto grip=native;
+    if(!AimTip(grip,thumb,target,Add(Scale(inward,-1.f),Scale(front,.35f))))return false;
+    out=grip;
+    return true;
+}
+
 class FingerGestures {
     FingerPose rest{},pinch{},point{},fist{},native{};
     bool ready=false,haveNative=false;
