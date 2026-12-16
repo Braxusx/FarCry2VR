@@ -8022,6 +8022,9 @@ static void CallerReport() {   // game thread, each frame
 // out +0x60 = fRimLightIntensity.
 typedef void (__fastcall *EnvBloom_t)(void* env, void* edx, float w);
 static EnvBloom_t o_EnvBloom = nullptr;
+bool BrownColourFilterRemovalActive() {
+    return o_EnvBloom && int(g_c.noColorFilter) != 0;
+}
 static void __fastcall Hook_EnvBloom(void* env, void* edx, float w) {
     o_EnvBloom(env, edx, w);
     if (!int(g_c.noColorFilter) || !env) return;

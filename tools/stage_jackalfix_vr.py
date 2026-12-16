@@ -113,6 +113,23 @@ BOOL APIENTRY DllMain(HMODULE, DWORD, LPVOID)
 """
 edit("source/dllmain.cpp", entry)
 
+def saturation_vr(text):
+    text = replace("static std::atomic<float> fSaturation{ 0.5f };", """static std::atomic<float> fSaturation{ 0.5f };
+using ColorFilterQuery = BOOL (__cdecl*)();
+static std::atomic<ColorFilterQuery> colorFilterQuery{ nullptr };
+
+extern "C" __declspec(dllexport) void __cdecl FC2JackalFixVR_SetColorFilterQuery(ColorFilterQuery query)
+{
+    colorFilterQuery.store(query, std::memory_order_release);
+}""")(text)
+    return replace(
+        "                *reinterpret_cast<float*>(pSettings + nSettingsSaturation) = fSaturation.load(std::memory_order_relaxed);",
+        """                const auto query = colorFilterQuery.load(std::memory_order_acquire);
+                const float saturation = query && query() ? 1.0f : fSaturation.load(std::memory_order_relaxed);
+                *reinterpret_cast<float*>(pSettings + nSettingsSaturation) = saturation;""")(text)
+
+edit("source/graphics/saturation.ixx", saturation_vr)
+
 def utilisation(text):
     start = text.index("            // CJobScheduler asking")
     end = text.index("            // Dequeue retry loop.", start)

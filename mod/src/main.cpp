@@ -1243,6 +1243,14 @@ static bool Load(bool allowNpc) {
         LOG("Jackal Fix VR: initialization exports missing");
         return false;
     }
+    using ColorFilterQuery = BOOL (__cdecl*)();
+    using SetColorFilterQuery = void (__cdecl*)(ColorFilterQuery);
+    const auto setColorFilterQuery = reinterpret_cast<SetColorFilterQuery>(
+        reinterpret_cast<uintptr_t>(GetProcAddress(plugin, "FC2JackalFixVR_SetColorFilterQuery")));
+    if (g_cfg.enable && setColorFilterQuery) {
+        setColorFilterQuery(+[]() -> BOOL { return arms::BrownColourFilterRemovalActive() ? TRUE : FALSE; });
+        LOG("Jackal Fix VR: live brown colour filter priority registered");
+    }
     rewrite=shader;
     const void* optionsSite=notebook::OptionsBuildSite();
     const auto cascadeSize = g_cfg.enable ? g_cfg.shadowMapSize : 0;
