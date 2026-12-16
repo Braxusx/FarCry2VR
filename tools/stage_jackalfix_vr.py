@@ -17,7 +17,7 @@ ui/settingspanel ui/hudfixes ui/menucursor gameplay/hudfadeout gameplay/hitindic
 input/controllerprompts input/custombinds input/gamepads input/inputdevice input/inputtoggles
 input/keylabels input/looksensitivity input/mousespeed input/vibration
 system/affinity system/focuspause system/largeaddressaware core/updatecheck core/framecapture
-graphics/consolegamma graphics/smaa graphics/shadowresolution content/jackaltapes content/bonuscontent""".split()
+graphics/consolegamma graphics/rimlighting graphics/smaa graphics/shadowresolution content/jackaltapes content/bonuscontent""".split()
 
 def edit(relative, fn):
     path = stage / relative
@@ -113,6 +113,49 @@ BOOL APIENTRY DllMain(HMODULE, DWORD, LPVOID)
 """
 edit("source/dllmain.cpp", entry)
 
+def saturation_vr(text):
+    text = replace("import settings;", "import settings;\nimport logging;")(text)
+    text = replace("static std::atomic<float> fSaturation{ 0.5f };", """static std::atomic<float> fSaturation{ 0.5f };
+using ColorFilterQuery = BOOL (__cdecl*)();
+static std::atomic<ColorFilterQuery> colorFilterQuery{ nullptr };
+using ColorFilterTrace = void (__cdecl*)(BOOL, float, float, float);
+static std::atomic<ColorFilterTrace> colorFilterTrace{ nullptr };
+
+extern "C" __declspec(dllexport) float __cdecl FC2JackalFixVR_GetSaturation()
+{
+    return fSaturation.load(std::memory_order_relaxed);
+}
+
+extern "C" __declspec(dllexport) void __cdecl FC2JackalFixVR_SetColorFilterQuery(ColorFilterQuery query)
+{
+    colorFilterQuery.store(query, std::memory_order_release);
+}
+
+extern "C" __declspec(dllexport) void __cdecl FC2JackalFixVR_SetColorFilterTrace(ColorFilterTrace trace)
+{
+    colorFilterTrace.store(trace, std::memory_order_release);
+}""")(text)
+    text = replace(
+        "            if (!pBloom)\n                return;",
+        '            if (!pBloom)\n            {\n                LogWarn("Colour trace: adaptive bloom signature missing");\n                return;\n            }')(text)
+    text = replace(
+        "                *reinterpret_cast<float*>(pSettings + nSettingsSaturation) = fSaturation.load(std::memory_order_relaxed);",
+        """                const auto query = colorFilterQuery.load(std::memory_order_acquire);
+                const BOOL overrideActive = query ? query() : FALSE;
+                const float saved = fSaturation.load(std::memory_order_relaxed);
+                const float effective = overrideActive ? 1.0f : saved;
+                auto& saturation = *reinterpret_cast<float*>(pSettings + nSettingsSaturation);
+                if (const auto trace = colorFilterTrace.load(std::memory_order_acquire))
+                    trace(overrideActive, saturation, saved, effective);
+                saturation = effective;""")(text)
+    text = replace("            BindFloat(fSaturation, PREF_SATURATION);",
+                   '            LogInfo("Colour trace: adaptive bloom hook installed={}", static_cast<bool>(SaturationHook));')(text)
+    return replace("            // Adaptive bloom pass prologue;",
+                   "            BindFloat(fSaturation, PREF_SATURATION);\n\n"
+                   "            // Adaptive bloom pass prologue;")(text)
+
+edit("source/graphics/saturation.ixx", saturation_vr)
+
 def utilisation(text):
     start = text.index("            // CJobScheduler asking")
     end = text.index("            // Dequeue retry loop.", start)
@@ -170,7 +213,8 @@ edit("source/graphics/shadowfilter.ixx", shadow)
 def menu(text):
     text = re.sub(r'    Enumeration\(L"Shadow Resolution".*?ShadowResolutionValues, ShadowResolutionLabels\),\n', "", text, flags=re.S)
     text = re.sub(r'    Range  \(L"Mouse Look Sensitivity".*?L"%\.1f"\),\n', "", text, flags=re.S)
-    return strip_lines(text, ['Boolean(L"SMAA"', 'Boolean(L"Console Gamma"', 'Boolean(L"Mouse Speed Cap"',
+    text = replace('    { PREF_RIMLIGHTING,             1   },\n', '')(text)
+    return strip_lines(text, ['Boolean(L"SMAA"', 'Boolean(L"Console Gamma"', 'Boolean(L"Rim Lighting"', 'Boolean(L"Mouse Speed Cap"',
         'BooleanFloat(L"Sprint Turn Modifier"', 'Boolean(L"Aim Toggle"', 'Boolean(L"Sprint Toggle"',
         'Boolean(L"Hit Indicators"', 'Boolean(L"Custom Binds"', 'Enumeration(L"HUD Fade Out"',
         'Enumeration(L"HUD Offsets"', 'Enumeration(L"CPU Affinity"', 'Boolean    (L"Large Address Aware"',

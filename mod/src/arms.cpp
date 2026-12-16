@@ -8022,13 +8022,30 @@ static void CallerReport() {   // game thread, each frame
 // out +0x60 = fRimLightIntensity.
 typedef void (__fastcall *EnvBloom_t)(void* env, void* edx, float w);
 static EnvBloom_t o_EnvBloom = nullptr;
+static SRWLOCK g_environmentColourLock = SRWLOCK_INIT;
+static EnvironmentColourGrade g_environmentColourGrade;
+EnvironmentColourGrade ReadEnvironmentColourGrade() {
+    AcquireSRWLockShared(&g_environmentColourLock);
+    const auto grade = g_environmentColourGrade;
+    ReleaseSRWLockShared(&g_environmentColourLock);
+    return grade;
+}
+bool BrownColourFilterRemovalActive() {
+    return o_EnvBloom && int(g_c.noColorFilter) != 0;
+}
 static void __fastcall Hook_EnvBloom(void* env, void* edx, float w) {
     o_EnvBloom(env, edx, w);
-    if (!int(g_c.noColorFilter) || !env) return;
+    if (!env) return;
+    const bool neutral = BrownColourFilterRemovalActive();
     typedef uint8_t* (__fastcall *Get_t)(void* mgr, void* edx, void* h, int wr);
-    uint8_t* o = ((Get_t)A(0x10455410))((void*)A(0x10F96AD8), nullptr, (uint8_t*)env + 0x3A0, 1);
-    if (!o || IsBadWritePtr(o + 0x2C, 0x14)) return;
+    uint8_t* o = ((Get_t)A(0x10455410))((void*)A(0x10F96AD8), nullptr, (uint8_t*)env + 0x3A0, neutral ? 1 : 0);
+    if (!o || IsBadReadPtr(o + 0x2C, 0x14)) return;
     float* f = (float*)(o + 0x2C);
+    const auto colour = [](float v) { return std::isfinite(v) ? std::clamp(v, -1.0f, 1.0f) : 0.0f; };
+    AcquireSRWLockExclusive(&g_environmentColourLock);
+    g_environmentColourGrade = {colour(f[0]), colour(f[1]), colour(f[2]), colour(f[3])};
+    ReleaseSRWLockExclusive(&g_environmentColourLock);
+    if (!neutral || IsBadWritePtr(o + 0x2C, 0x14)) return;
     static int nl = 0; if (nl++ < 2) LOG("colour filter off: remap %.2f %.2f %.2f contrast %.2f saturation %.2f -> neutral", f[0], f[1], f[2], f[3], f[4]);
     f[0] = f[1] = f[2] = 0.0f; f[3] = 0.0f; f[4] = 1.0f;
 }
