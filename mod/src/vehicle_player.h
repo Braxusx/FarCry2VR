@@ -18,6 +18,8 @@ void Clear();
 // Physics/damage callbacks: bounded raw reads only, never engine methods or
 // entity queries. An expired or changed owner/seat/world fails closed.
 bool MatchesWheeledImpl(uintptr_t impl);
+struct DrivingLease { uintptr_t havok=0,entity=0; uint64_t serial=0; };
+DrivingLease CurrentDriver(); // fresh publication only, physics must also validate ownership
 bool IsPublishedHavok(uintptr_t havok); // fast rejection only, not proof of ownership
 bool MatchesVehiclePhysics(uintptr_t component);
 enum class MatchReason {Matched,NoLease,StaleLease,OwnerGraph,ContextChanged,

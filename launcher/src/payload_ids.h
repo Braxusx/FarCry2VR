@@ -6,4 +6,7 @@
 #define IDR_DLSS_HOST 103
 #define IDR_NGX_DLSS  104
 #define IDR_INI       105
+#define IDR_JACKAL    106
+#define IDR_JACKALINI 107
+#define IDR_LAUNCHER_ART 108
 #define IDI_APP       1

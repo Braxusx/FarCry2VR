@@ -1,4 +1,4 @@
-"""Read the five payloads from a built Windows launcher, compare optional inputs, and report SHA-256."""
+"""Read the seven payloads from a built Windows launcher, compare optional inputs, and report SHA-256."""
 import argparse
 import hashlib
 import json
@@ -7,7 +7,7 @@ from pathlib import Path
 import struct
 
 NAMES = {101: "dinput8.dll", 102: "openxr_loader.dll", 103: "fc2vr_dlss_host64.exe",
-         104: "nvngx_dlss.dll", 105: "fc2vr.ini"}
+         104: "nvngx_dlss.dll", 105: "fc2vr.ini", 106: "FC2JackalFixVR.asi", 107: "FC2JackalFix.ini"}
 
 
 def resources(exe):

@@ -1,7 +1,10 @@
 #include "vehicle_speed.h"
+#include "arms.h"
 #include "vehicle_player.h"
 #include "vehicle_physics_image.h"
 #include "log.h"
+#include "common/vehicle_nitro.h"
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstring>
@@ -9,6 +12,7 @@
 namespace vehicle_speed {
 namespace {
 constexpr float Factor=1.3f;
+constexpr uint64_t NitroRecoveryMs=5000;
 vehicle_physics::Image image;
 using vehicle_physics::Read;
 struct Layout {
@@ -39,6 +43,71 @@ float nativeLimit=0;
 bool attempted=false;
 std::atomic<bool> ready{false},enabled{false};
 SRWLOCK installLock=SRWLOCK_INIT;
+std::atomic<bool> nitroEnabled{false};
+NitroSettings nitroSettings;
+std::atomic<uintptr_t> nitroHavok{0};
+SRWLOCK nitroLock=SRWLOCK_INIT;
+struct NitroState {
+    fc2vr::nitro::Gesture gesture;
+    vehicle_player::DrivingLease driver;
+    uint64_t pendingUntil=0,until=0,cooldownUntil=0,recoverUntil=0,inputAt=0,observeAt=0;
+    const char* waiting=nullptr;
+    bool notify=false;
+} nitro;
+
+struct BoostFrame {
+    uintptr_t entity=0;
+    bool boost=false,pending=false,observe=false;
+    uint64_t request=0;
+    float factor=1.f;
+};
+BoostFrame ReadBoost(uintptr_t havok) {
+    if(!NitroEnabled() || nitroHavok.load(std::memory_order_acquire)!=havok || !havok) return {};
+    const auto current=vehicle_player::CurrentDriver();
+    if(current.havok!=havok) return {};
+    const auto now=GetTickCount64();
+    AcquireSRWLockShared(&nitroLock);
+    BoostFrame frame{};
+    if(current.serial==nitro.driver.serial && current.entity==nitro.driver.entity) {
+        const bool fresh=now-nitro.inputAt<=250;
+        frame.pending=fresh && now<nitro.pendingUntil;
+        frame.boost=frame.pending || (fresh && now<nitro.until);
+        frame.request=nitro.pendingUntil;
+        frame.factor=1.f+float(nitroSettings.percent)/100.f;
+        frame.observe=frame.boost && !frame.pending && nitro.observeAt && now>=nitro.observeAt;
+        if(frame.boost || now<nitro.cooldownUntil || now<nitro.recoverUntil) frame.entity=current.entity;
+    }
+    ReleaseSRWLockShared(&nitroLock);
+    return frame;
+}
+
+void NotePending(const BoostFrame& frame,const char* reason) {
+    if(!frame.pending) return;
+    AcquireSRWLockExclusive(&nitroLock);
+    if(nitro.pendingUntil==frame.request) nitro.waiting=reason;
+    ReleaseSRWLockExclusive(&nitroLock);
+}
+
+bool BeginBoost(const BoostFrame& frame,uintptr_t havok,float speed,float limit,bool finiteW) {
+    if(!frame.pending) return true;
+    const auto now=GetTickCount64();
+    AcquireSRWLockExclusive(&nitroLock);
+    const bool current=nitro.driver.havok==havok && frame.request==nitro.pendingUntil
+        && now<nitro.pendingUntil && now-nitro.inputAt<=250;
+    if(current) {
+        nitro.pendingUntil=0;
+        nitro.until=now+1000u*nitroSettings.burstSeconds;
+        nitro.cooldownUntil=nitro.until+1000u*nitroSettings.cooldownSeconds;
+        nitro.recoverUntil=nitro.until+NitroRecoveryMs;
+        nitro.notify=true;
+        nitro.observeAt=now+500;
+        LOG("vehicle nitro: applied speed=%.1f target=%.1f km/h duration=%u s cooldown=%u s velocityWFinite=%d",
+            double(speed*3.6f),double(limit*3.6f),unsigned(nitroSettings.burstSeconds),
+            unsigned(nitroSettings.cooldownSeconds),int(finiteW));
+    }
+    ReleaseSRWLockExclusive(&nitroLock);
+    return current;
+}
 
 bool Verify() {
     const uint8_t ratio[]={0x8b,0x44,0x24,0x08,0x80,0x78,0x0d,0,0x74,0x1b,0xd9,0x41,0x18,0xd9,0xe0};
@@ -78,7 +147,7 @@ bool Verify() {
         image.PointsTo(p.aeroVt+0x0c,p.aero) && image.PointsTo(p.aeroVt+0x10,p.drag) && image.PointsTo(p.aeroVt+0x14,p.lift);
 }
 bool Eligible(void* component,void* vehicle,uintptr_t slot,uintptr_t expectedVt) {
-    if(!ready.load(std::memory_order_acquire) || !enabled.load(std::memory_order_relaxed))return false;
+    if(!ready.load(std::memory_order_acquire))return false;
     const auto h=reinterpret_cast<uintptr_t>(vehicle),c=reinterpret_cast<uintptr_t>(component);
     uintptr_t impl=0,actual=0,vt=0;
     return vehicle_player::IsPublishedHavok(h) && h && !(h&3) && h<=UINTPTR_MAX-0xd8 && c && !(c&3)
@@ -87,46 +156,113 @@ bool Eligible(void* component,void* vehicle,uintptr_t slot,uintptr_t expectedVt)
 }
 float __fastcall Ratio(void* transmission,void*,void* vehicle,const void* state) {
     const float value=reinterpret_cast<RatioFn>(originalRatio)(transmission,nullptr,vehicle,state);
-    return Eligible(transmission,vehicle,0x2c,layout->transmissionVt) && std::isfinite(value) ? value/Factor : value;
+    return enabled.load(std::memory_order_relaxed) && Eligible(transmission,vehicle,0x2c,layout->transmissionVt)
+        && std::isfinite(value) ? value/Factor : value;
 }
 void __fastcall Engine(void* engine,void*,float dt,void* vehicle,const void* input,const void* transmission,float* output) {
     reinterpret_cast<EngineFn>(originalEngine)(engine,nullptr,dt,vehicle,input,transmission,output);
     // The native calculation retains damage, incline, throttle, RPM, idle and
     // engine-braking behavior. Compensate only the taller final-drive ratio.
-    if(output && Eligible(engine,vehicle,0x28,layout->engineVt) && std::isfinite(output[0])
+    if(output && enabled.load(std::memory_order_relaxed) && Eligible(engine,vehicle,0x28,layout->engineVt) && std::isfinite(output[0])
         && std::isfinite(output[0]*Factor))output[0]*=Factor;
 }
 void __fastcall Aero(void* aero,void*,float dt,void* vehicle,float* output) {
     alignas(16) uint8_t local[0x40];
     uintptr_t body=0;float velocity[4]{},drag=0;
     const auto h=reinterpret_cast<uintptr_t>(vehicle);
-    const bool valid=output && Eligible(aero,vehicle,0x38,layout->aeroVt)
+    const auto boost=ReadBoost(h);
+    const bool speedEnabled=enabled.load(std::memory_order_relaxed);
+    const float speedFactor=speedEnabled ? Factor : 1.f;
+    const bool valid=output && (boost.entity || speedEnabled) && Eligible(aero,vehicle,0x38,layout->aeroVt)
         && Read(reinterpret_cast<uintptr_t>(aero),local,sizeof local)
         && Read(h+0x18,body) && body && !(body&3) && body<=UINTPTR_MAX-0x1b0
         && Read(body+0x1a0,velocity,sizeof velocity);
     if(!valid) {
+        NotePending(boost,"vehicle physics unavailable");
         reinterpret_cast<AeroFn>(originalAero)(aero,nullptr,dt,vehicle,output);return;
     }
     std::memcpy(&drag,local+0x10,4);
     const float speed=std::hypot(velocity[0],velocity[1]);
-    if(!std::isfinite(drag) || drag<0 || !std::isfinite(speed)
-        || !std::isfinite(velocity[3]) || speed>1000.f) {
+    const bool badDrag=!std::isfinite(drag) || drag<0;
+    const bool finiteW=std::isfinite(velocity[3]);
+    // Nitro's longitudinal impulse only consumes physical XYZ data. The
+    // fourth lane is optional here, and is used only by legacy aero damping.
+    if(badDrag || !std::isfinite(speed) || speed>1000.f
+        || (boost.entity ? !std::isfinite(velocity[2]) : !finiteW)) {
+        NotePending(boost,badDrag ? "invalid aerodynamic drag" : "invalid physical velocity");
         reinterpret_cast<AeroFn>(originalAero)(aero,nullptr,dt,vehicle,output);return;
     }
     // Borrow a read-only component snapshot for this call. The original owns no
     // state in this type; virtual drag/lift helpers read only scalar fields.
     // Lift, extra gravity and all other parameters retain their native values.
     const bool limiter=local[0x30]!=0;
-    local[0x30]=0;drag/=Factor*Factor;std::memcpy(local+0x10,&drag,4);
+    const float baseLimit=nativeLimit*speedFactor;
+    if(!speedEnabled && !boost.boost && (!limiter || speed<=baseLimit)) {
+        reinterpret_cast<AeroFn>(originalAero)(aero,nullptr,dt,vehicle,output);
+        return;
+    }
+    local[0x30]=0;
+    drag/=speedFactor*speedFactor;
+    std::memcpy(local+0x10,&drag,4);
     reinterpret_cast<AeroFn>(originalAero)(local,nullptr,dt,vehicle,output);
-    if(limiter && speed>nativeLimit*Factor) {
-        const float mass=reinterpret_cast<MassFn>(image.base+layout->mass)(reinterpret_cast<void*>(body+0xd0),nullptr);
-        const float over=speed/Factor-nativeLimit;
-        const float force=10.f*mass*over*over;
+    const float speedLimit=baseLimit*(boost.boost ? boost.factor : 1.f);
+    if(boost.observe) {
+        AcquireSRWLockExclusive(&nitroLock);
+        const auto now=GetTickCount64();
+        if(nitro.driver.havok==h && nitro.observeAt && now>=nitro.observeAt && now<nitro.until) {
+            LOG("vehicle nitro: observed speed=%.1f target=%.1f km/h velocityWFinite=%d",
+                double(speed*3.6f),double(speedLimit*3.6f),int(finiteW));
+            nitro.observeAt=0;
+        }
+        ReleaseSRWLockExclusive(&nitroLock);
+    }
+    const bool overspeed=limiter && speed>speedLimit;
+    if(!boost.boost && !overspeed) return;
+    const float mass=reinterpret_cast<MassFn>(image.base+layout->mass)(reinterpret_cast<void*>(body+0xd0),nullptr);
+    const char* waiting="physics step or mass unavailable";
+    bool applied=false;
+    if(boost.boost && std::isfinite(mass) && mass>0.f && dt>=.001f && dt<=.1f) {
+        waiting="vehicle orientation unavailable";
+        float axes[8]{};
+        // Entity rows 1 and 2 are forward and up, as used by the speed hold.
+        if(Read(boost.entity+0x40,axes,sizeof axes) && std::isfinite(axes[6]) && axes[6]>.5f) {
+            const float horizontal=std::hypot(axes[0],axes[1]);
+            if(horizontal>.5f && horizontal<1.1f) {
+                const float x=axes[0]/horizontal, y=axes[1]/horizontal;
+                const float forward=velocity[0]*x+velocity[1]*y;
+                const float sideways=velocity[0]*y-velocity[1]*x;
+                const float target=std::sqrt(std::max(0.f,speedLimit*speedLimit-sideways*sideways));
+                const float longitudinal=output[0]*x+output[1]*y;
+                const float force=mass*(target-forward)/dt-longitudinal;
+                waiting=forward<-1.f ? "vehicle moving in reverse" : "no forward impulse needed";
+                if(forward>=-1.f && forward<=target && force>0.f && std::isfinite(force)
+                    && BeginBoost(boost,h,speed,speedLimit,finiteW)) {
+                    output[0]+=force*x;
+                    output[1]+=force*y;
+                    applied=true;
+                }
+            }
+        }
+    }
+    if(boost.pending && !applied) {
+        // An unspent request preserves the normal limiter until force is added.
+        NotePending(boost,waiting);
+        if(!speedEnabled) {
+            reinterpret_cast<AeroFn>(originalAero)(aero,nullptr,dt,vehicle,output);
+            return;
+        }
+    }
+    const float effectiveLimit=boost.pending && !applied ? baseLimit : speedLimit;
+    if(limiter && speed>effectiveLimit) {
+        const float over=(speed-effectiveLimit)/speedFactor;
+        // The stock quadratic limiter would brake extremely hard at twice
+        // its normal threshold. Limit only the post-nitro recovery force.
+        const float deceleration=10.f*over*over;
+        const float force=mass*(boost.entity && (!boost.pending || applied) ? std::min(deceleration,8.f) : deceleration);
         if(std::isfinite(force) && mass>=0) {
             const float scale=-force/speed;
             output[0]+=velocity[0]*scale;output[1]+=velocity[1]*scale;
-            output[3]+=velocity[3]*scale;
+            if(finiteW) output[3]+=velocity[3]*scale;
         }
     }
 }
@@ -160,4 +296,77 @@ bool Install(HMODULE module,PatchFn patch) {
 }
 bool Ready(){return ready.load(std::memory_order_acquire);}
 void SetEnabled(bool value){enabled.store(value,std::memory_order_release);}
+bool NitroEnabled(){return Ready() && nitroEnabled.load(std::memory_order_relaxed);}
+void SetNitroSettings(NitroSettings settings) {
+    settings.percent=std::clamp(settings.percent,10,100);
+    settings.burstSeconds=std::clamp(settings.burstSeconds,5,30);
+    settings.cooldownSeconds=std::clamp(settings.cooldownSeconds,0,300);
+    AcquireSRWLockExclusive(&nitroLock);
+    const auto now=GetTickCount64();
+    if(now<nitro.until) nitro.recoverUntil=now+NitroRecoveryMs;
+    nitroSettings=settings;
+    nitro.pendingUntil=nitro.until=nitro.observeAt=0;
+    nitro.notify=false;
+    nitro.gesture={};
+    if(!settings.cooldownSeconds) nitro.cooldownUntil=0;
+    if(!settings.enabled) nitroHavok.store(0,std::memory_order_release);
+    nitroEnabled.store(settings.enabled,std::memory_order_release);
+    ReleaseSRWLockExclusive(&nitroLock);
+}
+
+NitroInputResult NitroInput(bool drivable,bool brake,float stickY) {
+    if(!NitroEnabled()) return {};
+    const auto now=GetTickCount64();
+    const auto driver=vehicle_player::CurrentDriver();
+    bool requested=false;
+    AcquireSRWLockExclusive(&nitroLock);
+    if(!nitroSettings.enabled) {
+        ReleaseSRWLockExclusive(&nitroLock);
+        return {};
+    }
+    const bool same=driver.havok && driver.serial==nitro.driver.serial && driver.havok==nitro.driver.havok;
+    if(nitro.pendingUntil && (now>=nitro.pendingUntil || !drivable || brake || !same)) {
+        const char* reason=brake ? "brake pressed" : (!drivable || !same) ? "driver context changed"
+            : (nitro.waiting ? nitro.waiting : "no eligible physics step");
+        LOG("vehicle nitro: request ended without boost (%s), no cooldown",reason);
+        nitro.pendingUntil=0;
+    }
+    if(!drivable || brake || !same) {
+        if(now<nitro.until) {
+            nitro.cooldownUntil=now+1000u*nitroSettings.cooldownSeconds;
+            nitro.recoverUntil=now+NitroRecoveryMs;
+        }
+        nitro.until=0;
+    }
+    if(!same) nitroHavok.store(0,std::memory_order_release);
+    if(drivable && driver.havok) nitro.inputAt=now;
+    const bool trigger=nitro.gesture.Update(now,drivable && !brake && driver.havok,stickY,nitroSettings.mode);
+    if(trigger && !nitro.pendingUntil) {
+        if(now>=nitro.cooldownUntil) {
+            nitro.driver=driver;
+            nitro.pendingUntil=now+fc2vr::nitro::RequestMs;
+            nitro.waiting=nullptr;
+            nitroHavok.store(driver.havok,std::memory_order_release);
+            requested=true;
+            LOG("vehicle nitro: request gesture=%u entity=%p",unsigned(nitroSettings.mode),reinterpret_cast<void*>(driver.entity));
+        } else {
+            LOG("vehicle nitro: gesture during cooldown, %u s left",
+                unsigned((nitro.cooldownUntil-now+999)/1000));
+        }
+    }
+    const NitroInputResult result{nitro.notify && same && drivable && !brake,
+        nitro.pendingUntil!=0 && nitro.waiting==nullptr};
+    nitro.notify=false;
+    ReleaseSRWLockExclusive(&nitroLock);
+    if(requested) {
+        arms::VehicleHealthSample health;
+        if(arms::ReadVehicleHealth(driver.entity,health)) {
+            LOG("vehicle nitro: request health entity=%p hp=%.1f/%.1f status=%d",
+                reinterpret_cast<void*>(driver.entity),double(health.current),double(health.maximum),health.status);
+        } else {
+            LOG("vehicle nitro: request health unavailable entity=%p",reinterpret_cast<void*>(driver.entity));
+        }
+    }
+    return result;
+}
 }

@@ -206,6 +206,7 @@ struct Frame {
     fc2vr::tracking::Vec3 supportSpan{};
     bool supportSpanValid=false;
     bool scopeReleased = false;  // presentation clearance after a scoped foregrip release
+    bool mapRightHeld = false, mapLeftHeld = false; // visual map poses only
     bool handSynth = false;       // v234: the right hand's pose is held on the weapon (two-handed grip, right or both controllers untracked)
     bool leftSynth = false;       // v234: the left hand's pose is held on the weapon (two-handed grip, left controller untracked)
     float lSqueeze = 0, rSqueeze = 0, lTrigger = 0, rTrigger = 0;
@@ -438,6 +439,8 @@ bool RequestSelectedRepair(uint64_t expected=0);
 fc2vr::tracking::Vec3 VehicleRepairReach();
 void SetVehicleRepairVisualReady(bool ready);
 bool ReadVehicleRepairVisual(RepairVisual& visual);
+struct VehicleHealthSample { float current=0, maximum=0; int status=0; };
+bool ReadVehicleHealth(uintptr_t entity, VehicleHealthSample& sample); // native game thread
 void* LocalPawnIdentity(); // borrowed identity for a guarded current-vehicle lookup on the input thread
 bool DriverSidearmAnimating(uintptr_t vehicle);
 bool ReadNotebookAlignment(fc2vr::alignment::Weapon& weapon);
@@ -452,8 +455,16 @@ bool SightFrame(float o[3], float d[3], float u[3]);
 bool MapClock(float p[3], float w[3], float h[3]);
 bool MapClockHand(float rel[9]);
 bool MapClockModel(uint8_t*& gfx, float pts[4][3]);
+struct GpsPursuitMarker { float center[3], right[3], up[3], width; bool handheld, onFoot, worldDepth; };
+bool GpsPursuitAvailable();
+bool GpsPursuitEnabled();
+void SetGpsPursuitEnabled(bool enabled);
+bool GpsPursuitDepthNeeded();
+unsigned GpsPursuitMarkers(const fc2vr::tracking::BodyPose& seat, GpsPursuitMarker* output, unsigned capacity, bool firstEye, int captureEye);
 bool DashboardGpsMatrix(const fc2vr::tracking::BodyPose& seat,float out[16]);
-bool DashboardThumb(const fc2vr::tracking::BodyPose& seat,int hand,fc2vr::tracking::Vec3& pad);
+// Valid-finger bits correspond to the thumb at index 0 and the index fingertip at index 1.
+unsigned DashboardFingertips(const fc2vr::tracking::BodyPose& seat,int hand,
+                             fc2vr::tracking::Vec3 (&tips)[2]);
 uint8_t* GpsGfx();   // v234: the GPS graphic while the map is out (world matrix at +0x170)   // v234: the held map's graphic + bottom-mid / top-mid / bottom-left / bottom-right (model space)   // v234: the same, in the left controller's aim frame (right, up, back; ref units)   // v234: held map's bottom-middle point, width and height vectors (ref frame)
 void SetFitRoomSpawn(bool requested);
 void SetFitHolster(bool requested);

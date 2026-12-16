@@ -13,7 +13,7 @@ import lzma, os, struct, sys
 root = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'launcher')
 src, dst = os.path.join(root, 'payload'), os.path.join(root, 'payload_lzma')
 os.makedirs(dst, exist_ok=True)
-for name in ['dinput8.dll', 'fc2vr_dlss_host64.exe', 'openxr_loader.dll', 'nvngx_dlss.dll', 'fc2vr.ini']:
+for name in ['dinput8.dll', 'fc2vr_dlss_host64.exe', 'openxr_loader.dll', 'nvngx_dlss.dll', 'fc2vr.ini', 'FC2JackalFixVR.asi', 'FC2JackalFix.ini']:
     p = os.path.join(src, name)
     if not os.path.exists(p):
         sys.exit('missing ' + p)

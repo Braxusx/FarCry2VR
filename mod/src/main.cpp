@@ -22,6 +22,7 @@
 #include "xr.h"
 #include "controls.h"
 #include "radio.h"
+#include "common/radio_dial.h"
 #include "arms.h"
 #include "physical_scope_draw.h"
 #include "common/physical_scope.h"
@@ -230,7 +231,8 @@ static bool NotebookSettingAvailable(notebook::Id id) {
     if(id==Id::SniperVirtualGunstock) return arms::AdsPresentationReady();
     if(id==Id::ManualCrossbowReload) return crossbow_reload::Ready();
     if(id==Id::OutpostCooldown) return outposts::Ready();
-    if(id==Id::VehicleSpeedBoost) return vehicle_speed::Ready();
+    if(id==Id::GpsAlerts) return arms::GpsPursuitAvailable();
+    if(notebook::Def(id).page==notebook::Page::Nitro || id==Id::VehicleSpeedBoost) return vehicle_speed::Ready();
     if(id==Id::VehicleDamageReduction) return vehicle_durability::Ready();
     if(id==Id::GripInteract) return arms::NotebookGripInteractAvailable();
     if(id==Id::WeaponGrip) return arms::NotebookWeaponGripAvailable();
@@ -334,8 +336,14 @@ static void ApplyPlayerVehicleSettings(const notebook::Values& value) {
     const bool durability = value[notebook::Id::VehicleDamageReduction] && vehicle_durability::Ready();
     vehicle_speed::SetEnabled(speed);
     vehicle_durability::SetEnabled(durability);
-    vehicle_player::SetTracking(speed || durability);
+    vehicle_player::SetTracking(speed || durability || vehicle_speed::NitroEnabled());
     LOG("Player vehicle settings: speed boost=%d, damage reduction=%d", int(speed), int(durability));
+}
+static void ApplyNitroSettings(const notebook::Values& value) {
+    using notebook::Id;
+    vehicle_speed::SetNitroSettings({g_cfg.enable==1 && value[Id::NitroEnabled]!=0,
+        value[Id::NitroPercent],value[Id::NitroBurst],value[Id::NitroCooldown],
+        fc2vr::nitro::Activation(value[Id::NitroGesture])});
 }
 static void InstallNotebookSettings() {
     char ini[MAX_PATH];snprintf(ini,sizeof ini,"%sfc2vr.ini",g_dir);
@@ -349,6 +357,9 @@ static void InstallNotebookSettings() {
     value[notebook::Id::GripInteract]=arms::ReadNotebookGripInteract()?1:0;
     g_cleanHud=value[notebook::Id::CleanHud]!=0;
     rescue_filter::SetEnabled(value[notebook::Id::RemoveRescueFilter]!=0);
+    arms::SetGpsPursuitEnabled(value[notebook::Id::GpsAlerts]!=0);
+    ApplyNitroSettings(value);
+    controls::SetNitroSoundVolume(value[notebook::Id::NitroSoundVolume]);
     ApplyPlayerVehicleSettings(value);
     outposts::SetEnabled(value[notebook::Id::OutpostCooldown]!=0);
     controls::SetDriverSidearmEnabled(value[notebook::Id::DriverSidearm]!=0);
@@ -1170,6 +1181,118 @@ static void* g_capRTV0 = nullptr; static int g_capEye = 0;
 #include <string>
 #include <vector>
 static void ShowToast(const char* t);
+
+namespace cbcap { void HookCreatePS(void**); }
+
+namespace jackalfix_vr {
+using RunGame = bool (__cdecl*)(HINSTANCE,const char*);
+using Init = BOOL (__cdecl*)(unsigned,BOOL,void (__cdecl*)(void**),const void*);
+using AppendOptions = void (__cdecl*)(void*);
+using NpcFix = BOOL (__cdecl*)();
+using Rewrite = size_t (__cdecl*)(const void*,size_t,void*,size_t);
+static RunGame originalRunGame;
+static Rewrite rewrite;
+static bool requested, autoJobs, nativePhysics, deferredNpc;
+static std::atomic<unsigned> rewritten{};
+static void LoadOptions(const char* path) {
+    requested=GetPrivateProfileIntA("JackalFix","Enabled",1,path)!=0;
+    char value[16]{};
+    GetPrivateProfileStringA("VR","JobThreads","auto",value,sizeof value,path);
+    autoJobs=requested && !_stricmp(value,"auto");
+    GetPrivateProfileStringA("VR","PhysicsThreads","1",value,sizeof value,path);
+    nativePhysics=requested && !_stricmp(value,"game");
+}
+static bool EnabledUtilisation() {
+    char file[MAX_PATH]{};
+    snprintf(file,sizeof file,"%splugins\\FC2JackalFix.ini",g_dir);
+    return GetPrivateProfileIntA("Graphics","ImprovedUtilisation",1,file)!=0;
+}
+static std::wstring PluginPath(const wchar_t* name) {
+    wchar_t path[32768]{};
+    HMODULE proxy{};
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(&PluginPath),&proxy)) return {};
+    const auto count=GetModuleFileNameW(proxy,path,std::size(path));
+    if (!count || count>=std::size(path)) return {};
+    std::wstring result(path,count);
+    const auto slash=result.find_last_of(L"\\/");
+    if (slash==std::wstring::npos) return {};
+    result.resize(slash+1);
+    return result+L"plugins\\"+name;
+}
+static bool Load(bool allowNpc) {
+    if (!requested) return false;
+    const auto standalone=PluginPath(L"FC2JackalFix.asi");
+    if (!standalone.empty() && GetFileAttributesW(standalone.c_str())!=INVALID_FILE_ATTRIBUTES)
+        LOG("Jackal Fix VR: standalone ASI present; the VR loader never loads it");
+    if (GetModuleHandleW(L"FC2JackalFix.asi") || !gameaddr::Verified()) {
+        LOG("Jackal Fix VR: skipped (standalone loaded or unsupported Dunia image)");
+        return false;
+    }
+    const auto path=PluginPath(L"FC2JackalFixVR.asi");
+    const auto plugin=path.empty() ? nullptr : LoadLibraryW(path.c_str());
+    if (!plugin) {
+        LOG("Jackal Fix VR: plugin load failed (%lu)",GetLastError());
+        return false;
+    }
+    auto init=reinterpret_cast<Init>(reinterpret_cast<uintptr_t>(GetProcAddress(plugin,"FC2JackalFixVR_InitializeWithOptions")));
+    auto append=reinterpret_cast<AppendOptions>(reinterpret_cast<uintptr_t>(GetProcAddress(plugin,"FC2JackalFixVR_AppendOptions")));
+    auto npc=reinterpret_cast<NpcFix>(reinterpret_cast<uintptr_t>(GetProcAddress(plugin,"FC2JackalFixVR_NpcFix")));
+    auto shader=reinterpret_cast<Rewrite>(reinterpret_cast<uintptr_t>(GetProcAddress(plugin,"FC2JackalFixVR_ShadowReceiver")));
+    if (!init || !append || !npc || !shader) {
+        LOG("Jackal Fix VR: initialization exports missing");
+        return false;
+    }
+    rewrite=shader;
+    const void* optionsSite=notebook::OptionsBuildSite();
+    const auto cascadeSize = g_cfg.enable ? g_cfg.shadowMapSize : 0;
+    if (!init(cascadeSize,allowNpc,&cbcap::HookCreatePS,optionsSite)) {
+        rewrite=nullptr;
+        LOG("Jackal Fix VR: plugin rejected or initialization unavailable");
+        return false;
+    }
+    if (optionsSite) notebook::SetOptionsExtension(append);
+    const bool active=npc()!=FALSE;
+    LOG("Jackal Fix VR: plugin initialized; VR shadow size override=%d; NPC support hook=%d",cascadeSize,int(active));
+    return active;
+}
+static bool __cdecl StartGame(HINSTANCE instance,const char* args);
+static bool HookStartup(HMODULE dunia) {
+    const auto exe=GetModuleHandleW(nullptr);
+    const auto native=reinterpret_cast<RunGame>(reinterpret_cast<uintptr_t>(
+        GetProcAddress(dunia,"?RunGame@@YA_NPAUHINSTANCE__@@PBD@Z")));
+    if (!exe || !native) return false;
+    auto* image=reinterpret_cast<uint8_t*>(exe);
+    auto* dos=reinterpret_cast<IMAGE_DOS_HEADER*>(image);
+    if (dos->e_magic!=IMAGE_DOS_SIGNATURE || dos->e_lfanew<sizeof(*dos) || dos->e_lfanew>4096) return false;
+    const auto* nt=reinterpret_cast<const IMAGE_NT_HEADERS32*>(image+dos->e_lfanew);
+    if (nt->Signature!=IMAGE_NT_SIGNATURE || nt->OptionalHeader.Magic!=IMAGE_NT_OPTIONAL_HDR32_MAGIC) return false;
+    const auto limit=nt->OptionalHeader.SizeOfImage;
+    auto within=[limit](DWORD rva,size_t size) { return rva!=0 && rva<limit && size<=limit-rva; };
+    const auto& imports=nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    if (!within(imports.VirtualAddress,imports.Size)) return false;
+    const auto* entry=reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(image+imports.VirtualAddress);
+    for (size_t i=0;i<imports.Size/sizeof(*entry) && entry[i].Name;++i) {
+        if (!within(entry[i].Name,sizeof("Dunia.dll")) ||
+            _strnicmp(reinterpret_cast<const char*>(image+entry[i].Name),"Dunia.dll",sizeof("Dunia.dll"))) continue;
+        const auto values=entry[i].FirstThunk;
+        if (!within(values,sizeof(RunGame))) return false;
+        auto* slots=reinterpret_cast<RunGame*>(image+values);
+        for (size_t j=0;j<(limit-values)/sizeof(*slots) && slots[j];++j) {
+            if (slots[j]!=native) continue;
+            DWORD old{};
+            if (!VirtualProtect(&slots[j],sizeof(slots[j]),PAGE_READWRITE,&old)) return false;
+            originalRunGame=native;
+            InterlockedExchangePointer(reinterpret_cast<void* volatile*>(&slots[j]),reinterpret_cast<void*>(&StartGame));
+            DWORD discarded{};
+            VirtualProtect(&slots[j],sizeof(slots[j]),old,&discarded);
+            return true;
+        }
+    }
+    return false;
+}
+}
+
 namespace cbcap { void NoteBuffer(ID3D10Buffer* b); void HookCreateVS(void** vt); void Install(void** vt); void Arm(); void Present(const char* dir); void NoteBones(const float* W, const float* models, int n); }
 // v234: a CPU copy of the HUD's dynamic vertex buffer (every HUD piece's corners as screen fractions, 24-byte vertices),
 // filled from the game's own writes (ID3D10Buffer::Map / Unmap), so each HUD draw can be placed before it is drawn
@@ -1318,20 +1441,24 @@ static void NoteDraw(void* frame, ID3D10Device* dev) {
     }
 }
 namespace cbcap { void OnDraw(uint32_t kind, uint32_t a, uint32_t b, uint32_t c, uint32_t e, uint32_t f, void* rtv, int eye); }
-static void STDMETHODCALLTYPE Hook_DrawIndexed(ID3D10Device* d, UINT n, UINT s0, INT b) { if(FreecamHideNearDraw())return; cbcap::OnDraw(0x101, n, s0, (uint32_t)b, 0, 0, g_capRTV0, g_inEye ? g_capEye : 3); o_DrawIndexed(d, n, s0, b); }
-static void STDMETHODCALLTYPE Hook_Draw(ID3D10Device* d, UINT n, UINT s0) { if(FreecamHideNearDraw())return; cbcap::OnDraw(0x102, n, s0, 0, 0, 0, g_capRTV0, g_inEye ? g_capEye : 3); o_Draw(d, n, s0); }
+#include "tree_horizon_shader.h"
+#include "tree_fog_test.inl"
+static volatile LONG g_drawSkipFlag = 0;
+#include "tree_frame_capture.inl"
+static void STDMETHODCALLTYPE Hook_DrawIndexed(ID3D10Device* d, UINT n, UINT s0, INT b) { if(FreecamHideNearDraw())return; FC2VR_TREE_FOG_DRAW(d); FC2VR_TREE_FRAME_DRAW(d, "indexed", n, 1); cbcap::OnDraw(0x101, n, s0, (uint32_t)b, 0, 0, g_capRTV0, g_inEye ? g_capEye : 3); o_DrawIndexed(d, n, s0, b); }
+static void STDMETHODCALLTYPE Hook_Draw(ID3D10Device* d, UINT n, UINT s0) { if(FreecamHideNearDraw())return; FC2VR_TREE_FOG_DRAW(d); FC2VR_TREE_FRAME_DRAW(d, "draw", n, 1); cbcap::OnDraw(0x102, n, s0, 0, 0, 0, g_capRTV0, g_inEye ? g_capEye : 3); o_Draw(d, n, s0); }
 typedef void (STDMETHODCALLTYPE *DrawIdxInst_t)(ID3D10Device*, UINT, UINT, UINT, INT, UINT);
 typedef void (STDMETHODCALLTYPE *DrawInst_t)(ID3D10Device*, UINT, UINT, UINT, UINT);
 static DrawIdxInst_t o_DrawIdxInst = nullptr; static DrawInst_t o_DrawInst = nullptr;
-static void STDMETHODCALLTYPE Hook_DrawIdxInst(ID3D10Device* d, UINT a, UINT b, UINT c, INT e, UINT f) { if(FreecamHideNearDraw())return; cbcap::OnDraw(0x103, a, b, c, (uint32_t)e, f, g_capRTV0, g_inEye ? g_capEye : 3); o_DrawIdxInst(d, a, b, c, e, f); }
-static void STDMETHODCALLTYPE Hook_DrawInst(ID3D10Device* d, UINT a, UINT b, UINT c, UINT e) { if(FreecamHideNearDraw())return; o_DrawInst(d, a, b, c, e); }
+static void STDMETHODCALLTYPE Hook_DrawIdxInst(ID3D10Device* d, UINT a, UINT b, UINT c, INT e, UINT f) { if(FreecamHideNearDraw())return; FC2VR_TREE_FOG_DRAW(d); FC2VR_TREE_FRAME_DRAW(d, "indexed-instanced", a, b); cbcap::OnDraw(0x103, a, b, c, (uint32_t)e, f, g_capRTV0, g_inEye ? g_capEye : 3); o_DrawIdxInst(d, a, b, c, e, f); }
+static void STDMETHODCALLTYPE Hook_DrawInst(ID3D10Device* d, UINT a, UINT b, UINT c, UINT e) { if(FreecamHideNearDraw())return; FC2VR_TREE_FOG_DRAW(d); FC2VR_TREE_FRAME_DRAW(d, "instanced", a, b); o_DrawInst(d, a, b, c, e); }
 // Inline hooks on the runtime implementations (catch every caller, cached pointers included).
 static DrawIndexed_t t_DrawIndexed = nullptr; static Draw_t t_Draw = nullptr; static DrawIdxInst_t t_DrawIdxInst = nullptr; static DrawInst_t t_DrawInst = nullptr; static OMSetRT_t t_OMSetRT = nullptr;
 namespace cbcap { void OnDraw(uint32_t kind, uint32_t a, uint32_t b, uint32_t c, uint32_t e, uint32_t f, void* rtv, int eye); }
-static void STDMETHODCALLTYPE I_DrawIndexed(ID3D10Device* d, UINT n, UINT s0, INT b) { if(FreecamHideNearDraw())return; PwDraw(); NoteDraw(__builtin_frame_address(0), d); cbcap::OnDraw(1, n, s0, (uint32_t)b, 0, 0, g_capRTV0, g_inEye ? g_capEye : 3); t_DrawIndexed(d, n, s0, b); }
-static void STDMETHODCALLTYPE I_Draw(ID3D10Device* d, UINT n, UINT s0) { if(FreecamHideNearDraw())return; PwDraw(); NoteDraw(__builtin_frame_address(0), d); cbcap::OnDraw(2, n, s0, 0, 0, 0, g_capRTV0, g_inEye ? g_capEye : 3); t_Draw(d, n, s0); }
-static void STDMETHODCALLTYPE I_DrawIdxInst(ID3D10Device* d, UINT a, UINT b, UINT c, INT e, UINT f) { if(FreecamHideNearDraw())return; PwDraw(); NoteDraw(__builtin_frame_address(0), d); cbcap::OnDraw(3, a, b, c, (uint32_t)e, f, g_capRTV0, g_inEye ? g_capEye : 3); t_DrawIdxInst(d, a, b, c, e, f); }
-static void STDMETHODCALLTYPE I_DrawInst(ID3D10Device* d, UINT a, UINT b, UINT c, UINT e) { if(FreecamHideNearDraw())return; PwDraw(); NoteDraw(__builtin_frame_address(0), d); cbcap::OnDraw(4, a, b, c, e, 0, g_capRTV0, g_inEye ? g_capEye : 3); t_DrawInst(d, a, b, c, e); }
+static void STDMETHODCALLTYPE I_DrawIndexed(ID3D10Device* d, UINT n, UINT s0, INT b) { if(FreecamHideNearDraw())return; FC2VR_TREE_FOG_DRAW(d); FC2VR_TREE_FRAME_DRAW(d, "indexed", n, 1); PwDraw(); NoteDraw(__builtin_frame_address(0), d); cbcap::OnDraw(1, n, s0, (uint32_t)b, 0, 0, g_capRTV0, g_inEye ? g_capEye : 3); t_DrawIndexed(d, n, s0, b); }
+static void STDMETHODCALLTYPE I_Draw(ID3D10Device* d, UINT n, UINT s0) { if(FreecamHideNearDraw())return; FC2VR_TREE_FOG_DRAW(d); FC2VR_TREE_FRAME_DRAW(d, "draw", n, 1); PwDraw(); NoteDraw(__builtin_frame_address(0), d); cbcap::OnDraw(2, n, s0, 0, 0, 0, g_capRTV0, g_inEye ? g_capEye : 3); t_Draw(d, n, s0); }
+static void STDMETHODCALLTYPE I_DrawIdxInst(ID3D10Device* d, UINT a, UINT b, UINT c, INT e, UINT f) { if(FreecamHideNearDraw())return; FC2VR_TREE_FOG_DRAW(d); FC2VR_TREE_FRAME_DRAW(d, "indexed-instanced", a, b); PwDraw(); NoteDraw(__builtin_frame_address(0), d); cbcap::OnDraw(3, a, b, c, (uint32_t)e, f, g_capRTV0, g_inEye ? g_capEye : 3); t_DrawIdxInst(d, a, b, c, e, f); }
+static void STDMETHODCALLTYPE I_DrawInst(ID3D10Device* d, UINT a, UINT b, UINT c, UINT e) { if(FreecamHideNearDraw())return; FC2VR_TREE_FOG_DRAW(d); FC2VR_TREE_FRAME_DRAW(d, "instanced", a, b); PwDraw(); NoteDraw(__builtin_frame_address(0), d); cbcap::OnDraw(4, a, b, c, e, 0, g_capRTV0, g_inEye ? g_capEye : 3); t_DrawInst(d, a, b, c, e); }
 // ---- per-eye UI viewport (UiMode 1)
 typedef void (STDMETHODCALLTYPE *RSSetVP_t)(ID3D10Device*, UINT, const D3D10_VIEWPORT*);
 static RSSetVP_t o_RSSetVP = nullptr, t_RSSetVP = nullptr;
@@ -1375,6 +1502,9 @@ static inline bool UiShiftNow() { return g_uiShift && (g_cfg.uiScope == 1 || g_u
 static void ScanDrawSlots();
 namespace cbcap { void NoteVP(const D3D10_VIEWPORT* vp, UINT n); void NoteRT(ID3D10RenderTargetView* rtv); }
 static void STDMETHODCALLTYPE I_RSSetVP(ID3D10Device* d, UINT n, const D3D10_VIEWPORT* vp) {
+#if defined(FC2VR_TREE_FRAME_CAPTURE)
+    if (tree_frame_capture::diagnosticDraw) { t_RSSetVP(d, n, vp); return; }
+#endif
     ScanDrawSlots();
     g_freecamNearPass=g_inEye && (freecam::Active() || g_physicalScopePass) && n==1 && vp && vp->Width==UINT(g_eyeSize[0])
         && vp->Height==UINT(g_eyeSize[1]) && vp->MaxDepth>0.f && vp->MaxDepth<.999f;
@@ -1411,6 +1541,9 @@ static void NoteEyeBind(ID3D10View* v, bool depth) {
     t->Release();
 }
 static void STDMETHODCALLTYPE I_OMSetRT(ID3D10Device* d, UINT n, ID3D10RenderTargetView* const* rtv, ID3D10DepthStencilView* dsv) {
+#if defined(FC2VR_TREE_FRAME_CAPTURE)
+    if (tree_frame_capture::diagnosticDraw) { t_OMSetRT(d, n, rtv, dsv); return; }
+#endif
     g_capRTV0 = (rtv && n) ? (void*)rtv[0] : nullptr;
     cbcap::NoteRT((rtv && n) ? rtv[0] : nullptr);
     ScanDrawSlots();
@@ -1499,7 +1632,6 @@ static void PatchCachedPointers(uint8_t* drv) {
 // ---- dynamic draw-variant hooks. The D3D10-on-11 runtime rewrites the draw slots of the device's per-instance
 // vtable as pipeline state changes, so every variant that appears there gets its own inline thunk.
 static int g_drawPolicy(uintptr_t* sp, int slot);
-static volatile LONG g_drawSkipFlag = 0;
 static bool DrawCleanupPending();
 namespace cbcap { bool CaptureActive(); }
 #include "draw_dispatch.inl"
@@ -1527,6 +1659,49 @@ static void __cdecl FreecamDispatch(uintptr_t* sp,int slot) {
     } else if constexpr(Motion) IndexedMotionThunk(sp,slot);
     else OnDrawThunk(sp,slot);
 }
+#if defined(FC2VR_TREE_FRAME_CAPTURE)
+using DrawVariantDispatch = void (__cdecl*)(uintptr_t*, int);
+
+// D3D10-on-11 can replace its per-instance draw vtable slots. When that native
+// path is used, capture around its trampoline rather than the initial methods.
+static void __cdecl CaptureDrawVariant(uintptr_t* args, int slot, uintptr_t original, DrawVariantDispatch dispatch) {
+    if (tree_frame_capture::diagnosticDraw) { g_drawSkipFlag = 0; return; }
+    if (!tree_frame_capture::active.load(std::memory_order_relaxed)) {
+        dispatch(args, slot);
+        return;
+    }
+    auto* device = reinterpret_cast<ID3D10Device*>(args[1]);
+    const char* kind = slot == 8 ? "variant-indexed" : slot == 9 ? "variant-draw" :
+                       slot == 14 ? "variant-indexed-instanced" : "variant-instanced";
+    tree_frame_capture::Draw capture(device, kind, UINT(args[2]), slot >= 14 ? UINT(args[3]) : 1);
+    dispatch(args, slot);
+    if (g_drawSkipFlag) return;
+    capture.Probe([&] {
+        switch (slot) {
+        case 8: device->DrawIndexed(UINT(args[2]), UINT(args[3]), INT(args[4])); break;
+        case 9: device->Draw(UINT(args[2]), UINT(args[3])); break;
+        case 14: device->DrawIndexedInstanced(UINT(args[2]), UINT(args[3]), UINT(args[4]), INT(args[5]), UINT(args[6])); break;
+        case 15: device->DrawInstanced(UINT(args[2]), UINT(args[3]), UINT(args[4]), UINT(args[5])); break;
+        }
+    });
+    switch (slot) {
+    case 8:
+        reinterpret_cast<DrawIndexed_t>(original)(device, UINT(args[2]), UINT(args[3]), INT(args[4]));
+        break;
+    case 9:
+        reinterpret_cast<Draw_t>(original)(device, UINT(args[2]), UINT(args[3]));
+        break;
+    case 14:
+        reinterpret_cast<DrawIdxInst_t>(original)(device, UINT(args[2]), UINT(args[3]),
+            UINT(args[4]), INT(args[5]), UINT(args[6]));
+        break;
+    case 15:
+        reinterpret_cast<DrawInst_t>(original)(device, UINT(args[2]), UINT(args[3]), UINT(args[4]), UINT(args[5]));
+        break;
+    }
+    g_drawSkipFlag = 1;
+}
+#endif
 static void HookDrawVariant(uintptr_t fn, int slot) {
     for (int i = 0; i < g_nVariants; ++i) if (g_variants[i].fn == fn) return;
     for (int i = 0; i < g_nBad; ++i) if (g_badVariants[i] == fn) return;
@@ -1547,14 +1722,23 @@ static void HookDrawVariant(uintptr_t fn, int slot) {
     t[k++] = 0x60;                                   // pushad
     t[k++] = 0x9C;                                   // pushfd
     const bool motion = slot == 8 && dlss_skin::Enabled();
-    t[k++] = 0x6A; t[k++] = (uint8_t)slot;           // push slot
-    t[k++] = 0x8D; t[k++] = 0x44; t[k++] = 0x24; t[k++] = 40;   // original return address
-    t[k++] = 0x50;                                   // push eax
     auto dispatch = motion ? uintptr_t(&IndexedMotionThunk) : uintptr_t(&OnDrawThunk);
     if(freecam::Enabled())
         dispatch = motion ? uintptr_t(&FreecamDispatch<true>) : uintptr_t(&FreecamDispatch<false>);
+#if defined(FC2VR_TREE_FRAME_CAPTURE)
+    // Push the normal handler and trampoline after the 36 bytes of saved registers.
+    t[k++] = 0x68; *(uint32_t*)(t + k) = uint32_t(dispatch); k += 4;
+    t[k++] = 0x68; *(uint32_t*)(t + k) = uintptr_t(tr); k += 4;
+    dispatch = uintptr_t(&CaptureDrawVariant);
+    constexpr uint8_t stackOffset = 48, stackCleanup = 16;
+#else
+    constexpr uint8_t stackOffset = 40, stackCleanup = 8;
+#endif
+    t[k++] = 0x6A; t[k++] = (uint8_t)slot;           // push slot
+    t[k++] = 0x8D; t[k++] = 0x44; t[k++] = 0x24; t[k++] = stackOffset;
+    t[k++] = 0x50;                                   // push original stack pointer
     t[k++] = 0xE8; *(int32_t*)(t + k) = (int32_t)(dispatch - ((uintptr_t)t + k + 4)); k += 4;
-    t[k++] = 0x83; t[k++] = 0xC4; t[k++] = 8;
+    t[k++] = 0x83; t[k++] = 0xC4; t[k++] = stackCleanup;
     t[k++] = 0x9D;                                   // popfd
     t[k++] = 0x61;                                   // popad
     t[k++] = 0x83; t[k++] = 0x3D; *(uint32_t*)(t + k) = (uint32_t)(uintptr_t)&g_drawSkipFlag; k += 4; t[k++] = 0x00;   // cmp dword [flag],0
@@ -1953,7 +2137,8 @@ static void STDMETHODCALLTYPE I_VSSetCB(ID3D10Device* d, UINT start, UINT n, ID3
     if (On()) { EnterCriticalSection(&cs); uint32_t h[2 + 16] = { start, n }; for (UINT i = 0; i < n && i < 16; ++i) h[2 + i] = (uint32_t)(uintptr_t)(b ? b[i] : nullptr); Put('S', h, 8 + 4 * (n < 16 ? n : 16)); LeaveCriticalSection(&cs); }
     t_VSSetCB(d, start, n, b);
 }
-static void STDMETHODCALLTYPE I_VSSetShader(ID3D10Device* d, ID3D10VertexShader* vs) { curVS = vs; if (dlss_skin::Enabled()) dlss_skin::BindVertex(vs); grass_facing::Bound(curVS,0,16,cb); t_VSSetShader(d, vs); }
+static void STDMETHODCALLTYPE I_VSSetShader(ID3D10Device* d, ID3D10VertexShader* vs) { curVS = vs;
+    if (dlss_skin::Enabled()) dlss_skin::BindVertex(vs); grass_facing::Bound(curVS,0,16,cb); t_VSSetShader(d, vs); }
 static void BufData(ID3D10Buffer* b, const void* data,char kind='B') {
     D3D10_BUFFER_DESC bd; b->GetDesc(&bd); if (!(bd.BindFlags & D3D10_BIND_CONSTANT_BUFFER) || bd.ByteWidth > 65536) return;
     uint32_t h[2] = { (uint32_t)(uintptr_t)b, bd.ByteWidth }; EnterCriticalSection(&cs); Put(kind, h, 8, data, bd.ByteWidth); LeaveCriticalSection(&cs);
@@ -1997,7 +2182,28 @@ static void STDMETHODCALLTYPE I_Unmap(ID3D10Buffer* b) {
     t_Unmap(b);
 }
 static HRESULT STDMETHODCALLTYPE H_CreateVS(ID3D10Device* d, const void* code, SIZE_T n, ID3D10VertexShader** out_) {
-    HRESULT hr = o_CreateVS(d, code, n, out_);
+    HRESULT hr = E_FAIL;
+    const auto patched = tree_horizon_shader::MatchDepthHorizon(code, n);
+    if (!patched.empty()) {
+        const auto length = patched.size() * sizeof(uint32_t);
+        hr = o_CreateVS(d, patched.data(), length, out_);
+        if (SUCCEEDED(hr)) {
+            code = patched.data();
+            n = length;
+            static volatile LONG count = 0;
+            LOG("tree horizon: matched depth curvature in shadowed trunk vertex shader %ld",
+                InterlockedIncrement(&count));
+        } else {
+            LOG("tree horizon: revised trunk shader rejected (0x%08lX), using stock", static_cast<unsigned long>(hr));
+        }
+    }
+    if (FAILED(hr)) hr = o_CreateVS(d, code, n, out_);
+#if defined(FC2VR_TREE_FRAME_CAPTURE)
+    if (SUCCEEDED(hr) && out_) tree_frame_capture::Register(*out_, code, n);
+#endif
+#if defined(FC2VR_TREE_FOG_TEST)
+    if (SUCCEEDED(hr) && out_ && *out_ && code) tree_fog_test::RegisterVertex(d, *out_, code, n, o_CreateVS);
+#endif
     if(SUCCEEDED(hr) && out_ && *out_ && code)grass_facing::ShaderCreated(*out_,code,n);
     if (SUCCEEDED(hr) && out_ && *out_) dlss_skin::RegisterVertex(d, *out_, code, n);
     if (SUCCEEDED(hr) && out_ && *out_ && code && n < 262144) { if (!vsInit) { InitializeCriticalSection(&vsCs); vsInit = true; } EnterCriticalSection(&vsCs); vsCodes.push_back({ *out_, std::string((const char*)code, n) }); LeaveCriticalSection(&vsCs); }
@@ -2017,6 +2223,9 @@ void NoteRT(ID3D10RenderTargetView* rtv) {   // 'T': view, its texture, width, h
 typedef void (STDMETHODCALLTYPE *RSSetSc_t)(ID3D10Device*, UINT, const D3D10_RECT*);
 static RSSetSc_t t_RSSetSc;
 static void STDMETHODCALLTYPE I_RSSetSc(ID3D10Device* d, UINT n, const D3D10_RECT* r) {   // 'R': scissor rect
+#if defined(FC2VR_TREE_FRAME_CAPTURE)
+    if (tree_frame_capture::diagnosticDraw) { t_RSSetSc(d, n, r); return; }
+#endif
     if (On() && n && r) { int32_t h[4] = { r[0].left, r[0].top, r[0].right, r[0].bottom }; EnterCriticalSection(&cs); Put('R', h, 16); LeaveCriticalSection(&cs); }
     t_RSSetSc(d, n, r);
 }
@@ -2038,13 +2247,41 @@ void HookCreateVS(void** vt) { DWORD o; VirtualProtect(&vt[79], 4, PAGE_EXECUTE_
 using CreatePS = HRESULT (STDMETHODCALLTYPE*)(ID3D10Device*, const void*, SIZE_T, ID3D10PixelShader**);
 static CreatePS originalCreatePS = nullptr;
 static HRESULT STDMETHODCALLTYPE HookCreatePixel(ID3D10Device* d, const void* code, SIZE_T n, ID3D10PixelShader** out) {
+    if (jackalfix_vr::rewrite && code && n>=32 && n<=1024u*1024u) {
+        thread_local std::vector<unsigned char> output;
+        output.resize(2*n+65536);
+        const auto size=jackalfix_vr::rewrite(code,n,output.data(),output.size());
+        if (size && size<=output.size()) {
+            const HRESULT patched=originalCreatePS(d,output.data(),size,out);
+            if (SUCCEEDED(patched)) {
+#if defined(FC2VR_TREE_FRAME_CAPTURE)
+                if (out) tree_frame_capture::Register(*out, output.data(), size);
+#endif
+                if (out && *out) dlss_skin::RegisterPixel(d,*out,output.data(),size);
+#if defined(FC2VR_TREE_FOG_TEST)
+                if (out && *out) tree_fog_test::RegisterPixel(d, *out, output.data(), size, originalCreatePS);
+#endif
+                LOG("Jackal Fix VR: rewritten DX10 shadow receivers=%u",++jackalfix_vr::rewritten);
+                return patched;
+            }
+            LOG("Jackal Fix VR: rewritten shader rejected, using original");
+        }
+    }
     const HRESULT hr = originalCreatePS(d, code, n, out);
+#if defined(FC2VR_TREE_FRAME_CAPTURE)
+    if (SUCCEEDED(hr) && out) tree_frame_capture::Register(*out, code, n);
+#endif
+#if defined(FC2VR_TREE_FOG_TEST)
+    if (SUCCEEDED(hr) && out && *out) tree_fog_test::RegisterPixel(d, *out, code, n, originalCreatePS);
+#endif
     if (SUCCEEDED(hr) && out && *out) dlss_skin::RegisterPixel(d, *out, code, n);
     return hr;
 }
 void HookCreatePS(void** vt) {
     DWORD old = 0;
-    if (!dlss_skin::Enabled() || !VirtualProtect(&vt[82], 4, PAGE_EXECUTE_READWRITE, &old)) return;
+    if (vt[82]==reinterpret_cast<void*>(&HookCreatePixel)) return;
+    if ((!dlss_skin::Enabled() && !jackalfix_vr::rewrite) ||
+        !VirtualProtect(&vt[82],4,PAGE_EXECUTE_READWRITE,&old)) return;
     originalCreatePS = reinterpret_cast<CreatePS>(vt[82]);
     vt[82] = reinterpret_cast<void*>(&HookCreatePixel);
     VirtualProtect(&vt[82], 4, old, &old);
@@ -2164,6 +2401,15 @@ static void InstallFramePacing() {
     LOG("frame pacing mappings (gog-pacing-1): update=%08x timer=%08x", (unsigned)update, (unsigned)timer);
 }
 static void HookStateCounters(void** vt);
+#if defined(FC2VR_TREE_FRAME_CAPTURE)
+using ClearTreeDepth_t = void (STDMETHODCALLTYPE*)(ID3D10Device*, ID3D10DepthStencilView*, UINT, FLOAT, UINT8);
+static ClearTreeDepth_t t_ClearTreeDepth = nullptr;
+static void STDMETHODCALLTYPE I_ClearTreeDepth(ID3D10Device* d, ID3D10DepthStencilView* v,
+                                                UINT flags, FLOAT value, UINT8 stencil) {
+    t_ClearTreeDepth(d, v, flags, value, stencil);
+    tree_frame_capture::NoteDepthClear(d, v, flags, value, stencil);
+}
+#endif
 static void InstallInlineDrawHooks() {
     static bool done = false; if (done) return; done = true;
     InlineHookImpl((void*)o_DrawIndexed, (void*)&I_DrawIndexed, (void**)&t_DrawIndexed, "DrawIndexed");
@@ -2172,6 +2418,10 @@ static void InstallInlineDrawHooks() {
     InlineHookImpl((void*)o_DrawInst, (void*)&I_DrawInst, (void**)&t_DrawInst, "DrawInstanced");
     InlineHookImpl((void*)o_OMSetRT, (void*)&I_OMSetRT, (void**)&t_OMSetRT, "OMSetRenderTargets");
     if (o_RSSetVP) InlineHookImpl((void*)o_RSSetVP, (void*)&I_RSSetVP, (void**)&t_RSSetVP, "RSSetViewports");
+#if defined(FC2VR_TREE_FRAME_CAPTURE)
+    if (g_vtDev) InlineHookImpl((*(void***)g_vtDev)[36], (void*)&I_ClearTreeDepth,
+                               (void**)&t_ClearTreeDepth, "ClearDepthStencilView (tree capture)");
+#endif
     if (g_vtDev) cbcap::Install(*(void***)g_vtDev);
     if (g_vtDev && g_cfg.profile) HookStateCounters(*(void***)g_vtDev);
     arms::SetBoneSink(&cbcap::NoteBones);
@@ -2386,7 +2636,7 @@ static int __fastcall Hook_IdealThreads(void* self, void* edx, const char* name)
     int n = o_IdealThreads(self, edx, name);
     if (g_cfg.npcFixJobThreads && g_sceneSchedulerReturn && name && !strcmp(name,fc2vr::scene_jobs::GeneralName)
         && reinterpret_cast<uintptr_t>(__builtin_return_address(0))==g_sceneSchedulerReturn) {
-        if (!g_stereoOcclusionInstalled) {
+        if (!g_stereoOcclusionInstalled && !(jackalfix_vr::autoJobs && jackalfix_vr::EnabledUtilisation())) {
             g_sceneJobWorkers.store(1,std::memory_order_relaxed);
             LOG("thread count %s: %d -> 1 (NPC fix)",name,n);
             return 1;
@@ -2397,14 +2647,33 @@ static int __fastcall Hook_IdealThreads(void* self, void* edx, const char* name)
         DWORD_PTR processMask=0,systemMask=0;
         if (GetProcessAffinityMask(GetCurrentProcess(),&processMask,&systemMask) && processMask)
             available=unsigned(__builtin_popcountll(processMask));
-        const unsigned workers=available>4 ? 4 : (std::max)(1u,available/2);
+        const unsigned workers=g_stereoOcclusionInstalled ? (available>4 ? 4 : (std::max)(1u,available/2)) :
+            static_cast<unsigned>((std::max)(n,std::clamp(static_cast<int>(available)-2,1,6)));
         g_sceneJobWorkers.store(workers,std::memory_order_relaxed);
         LOG("stereo occlusion: native scheduler created with %u general workers",workers);
         return static_cast<int>(workers);
     }
     // the physics threads are what the bouncing-NPC fix needs limited; the job threads run the scene culling (shadow
     // cascades, visibility) - with one job thread the render thread ends up doing most of it itself (NpcFixJobThreads)
-    if (name && (!strcmp(name, "PHYSIC_THREADS") || (g_cfg.npcFixJobThreads && !strcmp(name, "JOB_THREADS")))) { LOG("thread count %s: %d -> 1 (NPC fix)", name, n); return 1; }
+    if (name && !strcmp(name,"PHYSIC_THREADS")) {
+        const auto selected=jackalfix_vr::nativePhysics ? n : 1;
+        LOG("thread count %s: %d -> %d",name,n,selected);
+        return selected;
+    }
+    if (name && !strcmp(name,"JOB_THREADS") && jackalfix_vr::autoJobs && jackalfix_vr::EnabledUtilisation()) {
+        DWORD_PTR process{}, system{};
+        SYSTEM_INFO fallback{};
+        GetSystemInfo(&fallback);
+        const int available=GetProcessAffinityMask(GetCurrentProcess(),&process,&system) && process ?
+            __builtin_popcountll(process) : static_cast<int>(fallback.dwNumberOfProcessors);
+        const int selected=(std::max)(n,std::clamp(available-2,1,6));
+        LOG("thread count %s: %d -> %d (Jackal Fix policy)",name,n,selected);
+        return selected;
+    }
+    if (name && g_cfg.npcFixJobThreads && !strcmp(name,"JOB_THREADS")) {
+        LOG("thread count %s: %d -> 1 (legacy policy)",name,n);
+        return 1;
+    }
     if (name && !strcmp(name, "JOB_THREADS")) LOG("thread count %s: %d (left to the game)", name, n);
     return n;
 }
@@ -3234,8 +3503,8 @@ static void InstallHudHook() {
     static const uint8_t pro[5] = { 0x83, 0xEC, 0x7C, 0x53, 0x55 };   // sub esp,7Ch; push ebx; push ebp
     LOG("HUD setup hook %d", PatchJmpN(A(0x1080BB30), pro, 5, (void*)&Hook_HudSetup, (void**)&o_HudSetup));
 }
-static void InstallNpcFix() {
-    if (g_cfg.fixBouncingNpcs) {
+static void InstallLegacyNpcFix() {
+    if (g_cfg.fixBouncingNpcs && gameaddr::Verified()) {
         uint8_t* p = (uint8_t*)A(0x10493CB2);
         static const uint8_t expect[7] = { 0x80, 0xBB, 0xC2, 0x00, 0x00, 0x00, 0x00 };   // cmp byte [ebx+0C2h],0
         if (memcmp(p, expect, 7) == 0) {
@@ -3244,7 +3513,32 @@ static void InstallNpcFix() {
             LOG("NPC fix: rigid-body character controller only for archetypes with bUpdateRotation (animals)");
         } else LOG("NPC fix: unexpected bytes at 0x10493CB2, not applied");
     }
-    if (g_cfg.npcFixThreads) {
+}
+namespace jackalfix_vr {
+static bool __cdecl StartGame(HINSTANCE instance,const char* args) {
+    static std::once_flag once;
+    std::call_once(once,[] {
+        if (!g_cfg.enable) {
+            Load(false);
+            return;
+        }
+        char path[MAX_PATH];
+        snprintf(path,sizeof path,"%sfc2vr.ini",g_dir);
+        char choiceText[16]{};
+        GetPrivateProfileStringA("VR","FixBouncingNpcs","auto",choiceText,sizeof choiceText,path);
+        const int choice=!strcmp(choiceText,"1") ? 1 : (!strcmp(choiceText,"0") ? 0 : -1);
+        g_cfg.fixBouncingNpcs=choice!=0;
+        const bool jackal=Load(choice!=1);
+        if (choice!=0 && !jackal) InstallLegacyNpcFix();
+        if (jackal) LOG("NPC fix: Jackal Fix support check owns rigid characters");
+        else if (choice==0) LOG("NPC fix: legacy patch disabled in fc2vr.ini");
+    });
+    return originalRunGame(instance,args);
+}
+}
+static void InstallNpcFix() {
+    if (!jackalfix_vr::deferredNpc) InstallLegacyNpcFix();
+    if (g_cfg.npcFixThreads || jackalfix_vr::autoJobs || jackalfix_vr::nativePhysics) {
         g_sceneSchedulerReturn=VerifySceneSchedulerReturn();
         static const uint8_t pro[5] = { 0x83, 0xEC, 0x24, 0x53, 0x56 };   // sub esp,24h; push ebx; push esi
         bool ok = PatchJmpN(A(0x102B3E80), pro, 5, (void*)&Hook_IdealThreads, (void**)&o_IdealThreads);
@@ -3476,6 +3770,7 @@ static void* g_eyeDepth = nullptr;           // engine depth target object
 static ID3D10Texture2D* g_eyeDepthTex = nullptr;   // its D3D10 texture (DLSS reads depth from it)
 static ID3D10Texture2D* g_eyeLinTex = nullptr;     // the engine's linear depth target (metres), found by the census
 #include "reload_round_draw.inl"
+static V3 Cross(V3 a, V3 b);
 #include "wrist_ammo.inl"
 #include "fit_room_walls.inl"
 static int g_eyePos[2] = { 0, 0 };
@@ -3636,6 +3931,27 @@ static bool EnsureXr() {
 }
 
 static void Hotkeys(const XrPosef* head) {
+#if defined(FC2VR_TREE_FRAME_CAPTURE)
+    static bool captureHeld = false;
+    const bool captureKey = (GetAsyncKeyState(VK_F12) & 0x8000)
+        && (GetAsyncKeyState(VK_CONTROL) & 0x8000) && (GetAsyncKeyState(VK_MENU) & 0x8000)
+        && !(GetAsyncKeyState(VK_SHIFT) & 0x8000);
+    if (captureKey && !captureHeld) {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(GetForegroundWindow(), &pid);
+        if (pid == GetCurrentProcessId()) tree_frame_capture::Arm();
+    }
+    captureHeld = captureKey;
+#endif
+#if defined(FC2VR_TREE_FOG_TEST)
+    static bool treeShadowKeyHeld = false;
+    const bool treeShadowKey = (DevKey(VK_F12) & 0x8000)
+        && (GetAsyncKeyState(VK_CONTROL) & 0x8000) && (GetAsyncKeyState(VK_MENU) & 0x8000)
+        && !(GetAsyncKeyState(VK_SHIFT) & 0x8000);
+    if (treeShadowKey && !treeShadowKeyHeld)
+        ShowToast(tree_fog_test::ToggleShadows() ? "Tree sun shadows: BYPASSED" : "Tree sun shadows: STOCK");
+    treeShadowKeyHeld = treeShadowKey;
+#endif
     static bool prevR = false, prevT = false;
     bool r = (GetAsyncKeyState(g_cfg.recenterKey) & 0x8000) != 0;
     bool t = (GetAsyncKeyState(g_cfg.toggleKey) & 0x8000) != 0;
@@ -3648,7 +3964,7 @@ static void Hotkeys(const XrPosef* head) {
       if (f4 && !prevF4 && !sh && !(GetAsyncKeyState(VK_CONTROL) & 0x8000)) { bool on = arms::ClavFix(true); LOG("shoulder fix %d (F4)", on); ShowToast(on ? "Shoulder fix: ON" : "Shoulder fix: OFF (old arms)"); }
 
       prevF4 = f4; }
-    { static bool p7 = false; static float keep = 0.2f; bool k7 = (DevKey(VK_F7) & 0x8000) && (GetAsyncKeyState(VK_CONTROL) & 0x8000); if (k7 && !p7) {   // matched scene -> previous -> latest -> off
+    { static bool p7 = false; static float keep = 0.2f; bool k7 = (DevKey(VK_F7) & 0x8000) && (GetAsyncKeyState(VK_CONTROL) & 0x8000) && !(GetAsyncKeyState(VK_MENU) & 0x8000); if (k7 && !p7) {   // matched scene -> previous -> latest -> off
         if (g_cfg.vehicleViewSmooth > 0 && g_cfg.vehicleViewMatchNative) { g_cfg.vehicleViewMatchNative=0; g_cfg.vehicleViewPrev=1; }
         else if (g_cfg.vehicleViewSmooth > 0 && g_cfg.vehicleViewPrev) g_cfg.vehicleViewPrev = 0;
         else if (g_cfg.vehicleViewSmooth > 0) { keep = g_cfg.vehicleViewSmooth; g_cfg.vehicleViewSmooth = 0; }
@@ -3672,7 +3988,7 @@ static void Hotkeys(const XrPosef* head) {
     { static bool prevF3 = false; bool f3 = (DevKey(VK_F3) & 0x8000) != 0; if (f3 && !prevF3) { g_fovMode = (g_fovMode + 1) % 3; static const char* nm[3] = { "headset frustums", "symmetric", "symmetric + overscan" }; LOG("eye frustum mode %d: %s", g_fovMode, nm[g_fovMode]); } prevF3 = f3; }
     { static bool prevF5 = false; bool f5 = (DevKey(VK_F5) & 0x8000) != 0; if (f5 && !prevF5) { g_cfg.uiScope = (g_cfg.uiScope + 1) % 4; LOG("UI scope %d", g_cfg.uiScope); } prevF5 = f5; }
     { static bool prevF6 = false; bool f6 = (DevKey(VK_F6) & 0x8000) != 0; if (f6 && !prevF6 && !(GetAsyncKeyState(VK_CONTROL) & 0x8000)) { g_cullMode = (g_cullMode + 1) % 4; static const char* cn[4] = { "wide VR camera", "wide planes + flat FOV/projection, wide water reflection (default)", "game's own camera", "wide planes/projection + flat FOV (water-safe)" }; LOG("cull mode %d: %s", g_cullMode, cn[g_cullMode]);ObserveNotebookSetting(notebook::Id::CullMode,float(g_cullMode)); } prevF6 = f6; }
-    { static bool prevF7 = false; bool f7 = (DevKey(VK_F7) & 0x8000) != 0; if (f7 && !prevF7) dlssfc2::ArmCapture(); if (f7 && !prevF7 && g_capState == 0) { g_capState = 1; LOG("capture armed"); } prevF7 = f7; }
+    { static bool prevF7 = false; bool f7 = (DevKey(VK_F7) & 0x8000) != 0 && !(GetAsyncKeyState(VK_MENU) & 0x8000); if (f7 && !prevF7) dlssfc2::ArmCapture(); if (f7 && !prevF7 && g_capState == 0) { g_capState = 1; LOG("capture armed"); } prevF7 = f7; }
     // test cheats (temporary): the game's own GodMode / UnlimitedAmmo switches in its game config
     // ([0x10FDECC4] = CGameConfig, DefaultGameConfig.xml: +0x94 GodMode, +0x98 UnlimitedAmmo; read by the game as dwords)
     {
@@ -4272,7 +4588,7 @@ static wrist_ammo::Panel RadioVolumePanel(const PoseFrame& frame,bool active,
                                           wrist_ammo::Panel& buttonPanel,wrist_ammo::Panel& togglePanel,wrist_ammo::Panel& titlePanel) {
     static bool expanded=true;
     constexpr int displayButton=3;
-    static int owner=-1;
+    static int owner=-1, sliderTip=0;
     static float startY,startVolume;
     static int heldButton[2]={-1,-1};
     float m[16];
@@ -4287,12 +4603,13 @@ static wrist_ammo::Panel RadioVolumePanel(const PoseFrame& frame,bool active,
     if(!seat.valid)seat=poses.Select(g_cfg.vehicleViewPrev!=0);
     if(!seat.valid || NowMs()-seat.timeMs>150 || !arms::DashboardGpsMatrix(seat,m)){
         owner=-1;
+        heldButton[0]=heldButton[1]=-1;
         return {};
     }
-    for(float v:m)if(!std::isfinite(v)){owner=-1;return {};}
+    for(float v:m)if(!std::isfinite(v)){owner=-1;heldButton[0]=heldButton[1]=-1;return {};}
     V3 x{m[0],m[1],m[2]},y{m[4],m[5],m[6]},z{m[8],m[9],m[10]};
     float scale=sqrtf(Dot(y,y));
-    if(scale<.01f || scale>10.f || Dot(x,x)<.0001f || Dot(z,z)<.0001f){owner=-1;return {};}
+    if(scale<.01f || scale>10.f || Dot(x,x)<.0001f || Dot(z,z)<.0001f){owner=-1;heldButton[0]=heldButton[1]=-1;return {};}
     // Keep the casing height. Align the panel center with the antenna centerline.
     V3 right=Norm(x),up=Norm(y),normal=Norm(z);
     float height=.142766f*scale,width=height*.25f;
@@ -4320,8 +4637,9 @@ static wrist_ammo::Panel RadioVolumePanel(const PoseFrame& frame,bool active,
             heldButton[h]=-1;
             continue;
         }
-        V3 thumb{};
-        if(!arms::DashboardThumb(seat,h,thumb)){
+        V3 tips[2]{};
+        const unsigned valid=arms::DashboardFingertips(seat,h,tips);
+        if(!valid){
             if(owner==h)owner=-1;
             heldButton[h]=-1;
             continue;
@@ -4332,21 +4650,31 @@ static wrist_ammo::Panel RadioVolumePanel(const PoseFrame& frame,bool active,
             if(now-last[h]>=900) {
                 last[h]=now;
                 const auto position=[&](V3 v) {return frame.LocalPosition(frame.game.ReferencePosition(v));};
-                const auto tip=position(thumb),power=position(buttonsCenter+up*(height*(.5f-RadioButtonY(1)/256.f)));
+                const auto thumb=position(tips[0]),index=position(tips[1]);
+                const auto power=position(buttonsCenter+up*(height*(.5f-RadioButtonY(1)/256.f)));
                 const auto toggle=position(toggleCenter);
                 const auto slider=position(center+up*(height*(.5f-(209.f-189.f*radio::Volume())/256.f)));
-                LOG("radio dashboard: role=%d thumb %.4f %.4f %.4f power %.4f %.4f %.4f slider %.4f %.4f %.4f toggle %.4f %.4f %.4f",
-                    h,tip.x,tip.y,tip.z,power.x,power.y,power.z,slider.x,slider.y,slider.z,toggle.x,toggle.y,toggle.z);
+                LOG("radio dashboard: role=%d tips=%u thumb %.4f %.4f %.4f index %.4f %.4f %.4f power %.4f %.4f %.4f slider %.4f %.4f %.4f toggle %.4f %.4f %.4f",
+                    h,valid,thumb.x,thumb.y,thumb.z,index.x,index.y,index.z,
+                    power.x,power.y,power.z,slider.x,slider.y,slider.z,toggle.x,toggle.y,toggle.z);
             }
         }
-        const float contact=.021f*frame.worldScale;
-        const float release=.025f*frame.worldScale;
+        const float contact=fc2vr::radio::DashboardContact*frame.worldScale;
+        const float release=fc2vr::radio::DashboardRelease*frame.worldScale;
+        const auto closestTip=[&](V3 target,float& distance) {
+            const V3 thumb=tips[0]-target,index=tips[1]-target;
+            const float squared[]={Dot(thumb,thumb),Dot(index,index)};
+            const int tip=fc2vr::radio::NearestDashboardTip(valid,squared);
+            distance=tip>=0 ? squared[tip] : INFINITY;
+            return tip;
+        };
         if(owner!=h) {
-            const V3 local=thumb-buttonsCenter;
             const auto distanceToButton=[&](int button) {
-                const V3 d=button==displayButton ? thumb-toggleCenter :
-                    local-up*(height*(.5f-RadioButtonY(button)/256.f));
-                return Dot(d,d);
+                const V3 target=button==displayButton ? toggleCenter :
+                    buttonsCenter+up*(height*(.5f-RadioButtonY(button)/256.f));
+                float distance=0;
+                closestTip(target,distance);
+                return distance;
             };
             const int held=heldButton[h];
             if(held>=0 && distanceToButton(held)<=release*release)continue;
@@ -4373,24 +4701,27 @@ static wrist_ammo::Panel RadioVolumePanel(const PoseFrame& frame,bool active,
             if(heldButton[h]>=0)continue;
         }
         if(!expanded)continue;
-        const V3 delta=thumb-center;
-        const float vertical=Dot(delta,up);
         if(owner==h) {
-            const float side=Dot(delta,right),depth=Dot(delta,normal);
-            if(side*side+depth*depth>release*release
+            // Keep the finger that grabbed the slider until it leaves the rail.
+            const V3 delta=tips[sliderTip]-center;
+            const float vertical=Dot(delta,up),side=Dot(delta,right),depth=Dot(delta,normal);
+            if(!(valid&(1u<<sliderTip)) || side*side+depth*depth>release*release
                || fabsf(vertical)>height*.5f+release) {
                 owner=-1;
                 continue;
             }
         } else {
             const float buttonY=height*(.5f-(209.f-189.f*radio::Volume())/256.f);
-            const V3 toButton=delta-up*buttonY;
-            if(Dot(toButton,toButton)>contact*contact)continue;
+            float distance=0;
+            const int tip=closestTip(center+up*buttonY,distance);
+            if(tip<0 || distance>contact*contact)continue;
             owner=h;
-            startY=vertical;
+            sliderTip=tip;
+            startY=Dot(tips[tip]-center,up);
             startVolume=radio::Volume();
-            DLOG("radio slider: thumb contact hand=%d volume=%.2f",h,startVolume);
+            DLOG("radio slider: %s contact hand=%d volume=%.2f",tip?"index":"thumb",h,startVolume);
         }
+        const float vertical=Dot(tips[sliderTip]-center,up);
         radio::SetVolume(startVolume+(vertical-startY)/(height*.74f));
         break;
     }
@@ -4594,6 +4925,7 @@ static void DrawClock(int hh, int mm) {
         int inside = i / W >= box.top && i / W < box.bottom && i % W >= box.left && i % W < box.right; int bg = inside ? 150 : 0; int aa = a > bg ? a : bg;
         out[i] = ((uint32_t)aa << 24) | ((uint32_t)(0x48 * a / 255) << 16) | ((uint32_t)(0xAA * a / 255) << 8) | (uint32_t)(0xFD * a / 255);
     }
+    wrist_ammo::mapClock.Update(out);
     xr::SetClockImage(out);
 }
 // v234 test 48: the view follows the DRAWN body update (CameraOnBodyClock=2, one game step behind the newest); a world
@@ -4642,7 +4974,62 @@ static void DrawHealth(float ratio, int segs, int syr) {
         for (int x = x0; x < x1; ++x) { put(x, by0, 255, 255, 255, 140); put(x, by1 - 1, 255, 255, 255, 140); }
         for (int y = by0; y < by1; ++y) { put(x0, y, 255, 255, 255, 140); put(x1 - 1, y, 255, 255, 255, 140); }
     }
+    wrist_ammo::mapHealth.Update(out);
     xr::SetHealthImage(out);
+}
+// Reuse the map attachment and artwork for both eyes. The normal route
+// puts these panels into the eye color buffer with the native scene depth.
+static wrist_ammo::MapPanels MapStatusPanels(const PoseFrame& frame,const xr::FrameViews& fv,bool compositor=false) {
+    wrist_ammo::MapPanels panels;
+    float cp[3], cw[3], ch[3]; int hh=0, mm=0;
+    if (arms::MapClock(cp, cw, ch)) {
+        const bool clockOn=g_cfg.mapClock && arms::GameTimeOfDay(hh,mm);
+        const int clockKey=hh*60+mm+(g_cfg.mapClock24?1440:0);
+        static int drawn=-1;if(clockOn && drawn!=clockKey) { drawn=clockKey;DrawClock(hh,mm); }
+        V3 p0 = frame.LocalPosition({ cp[0], cp[1], cp[2] });
+        V3 xw = frame.LocalPosition({ cp[0] + cw[0], cp[1] + cw[1], cp[2] + cw[2] }) - p0;
+        V3 yh = frame.LocalPosition({ cp[0] + ch[0], cp[1] + ch[1], cp[2] + ch[2] }) - p0;
+        // v234 test 47: the map's world matrix as it is drawn now, converted with this frame (the same one the eye
+        // cameras are posed with) - the game-thread conversion drifted while walking with the stick
+        uint8_t* mg = nullptr; float mp[4][3];
+        if (arms::MapClockModel(mg, mp) && mg && !IsBadReadPtr(mg + 0x170, 64)) {
+            float Mc[16]; memcpy(Mc, mg + 0x170, 64); const float* M = Mc;
+            if (!arms::PresentationMapWorld(mg,Mc)) DrawnBodyFix(Mc);
+            auto loc = [&](const float* m) { V3 w{ m[0] * M[0] + m[1] * M[4] + m[2] * M[8] + M[12], m[0] * M[1] + m[1] * M[5] + m[2] * M[9] + M[13], m[0] * M[2] + m[1] * M[6] + m[2] * M[10] + M[14] };
+                return frame.LocalPosition(frame.game.ReferencePosition(w)); };
+            p0 = loc(mp[0]); xw = loc(mp[3]) - loc(mp[2]); yh = loc(mp[1]) - p0;
+        }
+        V3 xq = Norm(xw), yq = Norm(yh - xq * Dot(yh, xq)), zq = Cross(xq, yq);
+        V3 mid = (ToV3(fv.views[0].pose.position) + ToV3(fv.views[1].pose.position)) * 0.5f;
+        if (Dot(zq, mid - p0) < 0) { xq = xq * -1.0f; zq = zq * -1.0f; }   // the face toward you (text not mirrored)
+        // the clock on the left and the health + syrettes panel on the right, side by side, centred under the map,
+        // their top edges on the map's bottom edge
+        const bool hpOn = g_cfg.mapHealth && g_hudObj && !IsBadReadPtr(g_hudObj + 0x288, 0x24);
+        const float cwid = clockOn ? g_cfg.mapClockWidth : 0.0f, hwid = hpOn ? g_cfg.mapHealthWidth : 0.0f, gap = hpOn && clockOn ? g_cfg.mapPanelGap : 0.0f;
+        const float total = cwid + gap + hwid;
+        const float hgt = cwid * (float)xr::ClockH / (float)xr::ClockW;
+        V3 p = p0 + xq * (-total * 0.5f + cwid * 0.5f) - yq * (hgt * 0.5f - g_cfg.mapClockUp) + zq * 0.002f;
+        XrPosef kp; kp.orientation = QuatFromBasis(xq, yq, zq); kp.position = { p.x, p.y, p.z };
+        if(clockOn) {
+            panels.clock={frame.WorldPosition(p),frame.WorldDirection(xq),frame.WorldDirection(yq),cwid*frame.worldScale};
+            if(compositor) xr::SetClockLayer(kp,cwid);
+        }
+        if (hpOn) {
+            float raw = *(float*)(g_hudObj + 0x288); int segs = *(int*)(g_hudObj + 0x290), syr = *(int*)(g_hudObj + 0x2A8);
+            static float maxHp = 1500.0f; if (raw > maxHp) maxHp = raw;   // the player's health runs 0-1500 (5 segments of 300)
+            static float dRaw = -1; static int dSyr = -1, dSegs = -1;
+            if (raw != dRaw || syr != dSyr || segs != dSegs) {
+                static int nl = 0; if (nl++ < 12) LOG("HUD: health %.0f (%d segments), syrettes %d", raw, segs, syr);
+                dRaw = raw; dSyr = syr; dSegs = segs; DrawHealth(raw / maxHp, segs, syr);
+            }
+            const float hh = hwid * (float)xr::HealthH / (float)xr::HealthW;
+            V3 q = p0 + xq * (total * 0.5f - hwid * 0.5f) - yq * (hh * 0.5f - g_cfg.mapClockUp) + zq * 0.002f;
+            XrPosef hp; hp.orientation = kp.orientation; hp.position = { q.x, q.y, q.z };
+            panels.health={frame.WorldPosition(q),frame.WorldDirection(xq),frame.WorldDirection(yq),hwid*frame.worldScale};
+            if(compositor) xr::SetHealthLayer(hp,hwid);
+        }
+    }
+    return panels;
 }
 // short on-screen notes (DLSS mode), shown on the menu layer for a moment
 static char g_toast[128] = ""; static double g_toastUntil = 0; static bool g_toastNew = false; static XrPosef g_toastPose{};
@@ -5071,6 +5458,7 @@ static void VehicleTrace(const PoseFrame& frame, int phase) {
 #include "weapon_test_menu.inl"
 #include "vr_tutorial.inl"
 #include "dealer_legend.inl"
+#include "common/map_hand_pose.h"
 static void SubmitArmsFrame(const xr::FrameViews& fv, uint8_t* rc, const PoseFrame& frame) {
     const float s = frame.worldScale;
     if (!g_handFitActive) TurnMenu();
@@ -5222,9 +5610,42 @@ static void SubmitArmsFrame(const xr::FrameViews& fv, uint8_t* rc, const PoseFra
             }
             if (af.handSynth) af.handValid = true;
         }
+        af.map=controls::MapPresentation();
+        const bool handheldMap=af.map && onFootHands && !controls::VehicleMode()
+            && !controls::MonocularOut() && !controls::CinematicControls() && !g_handFitActive;
+        static fc2vr::presentation::MapHandPoseHold<XrPosef> mapPose[2];
+        const fc2vr::presentation::MapHandContext mapContext{
+            fv.spaceGeneration,af.roomEpoch,af.bodyOwner.skeleton,af.bodyOwner.graphics,af.leftHanded};
+        const auto holdMapPose=[&](int side,xr::HandState& hand,bool tracked) {
+            const auto* cached=mapPose[side].Update(handheldMap,mapContext,
+                tracked && af.headAuthority && hand.gripValid && hand.aimValid
+                    && fc2vr::authority::FinitePosition(hand.grip) && fc2vr::authority::FiniteOrientation(hand.grip)
+                    && fc2vr::authority::FinitePosition(hand.aim) && fc2vr::authority::FiniteOrientation(hand.aim),
+                {hand.grip,hand.aim,hand.questTouch,hand.usingRuntimePalm,hand.fittedPalm});
+            if(!cached || !fv.HasTrackedHead() || !af.source.focused) return false;
+            hand.grip=cached->grip;
+            hand.aim=cached->aim;
+            hand.questTouch=cached->questTouch;
+            hand.usingRuntimePalm=cached->runtimePalm;
+            hand.fittedPalm=cached->fittedPalm;
+            return true;
+        };
+        af.mapRightHeld=holdMapPose(1,rh,af.handAuthority && !af.handSynth);
+        af.mapLeftHeld=holdMapPose(0,lh,af.leftAuthority && !af.leftSynth);
+        if(af.mapRightHeld) {
+            af.questTouch[1]=rh.questTouch;
+            af.runtimePalm[1]=rh.usingRuntimePalm;
+            af.fittedPalm[1]=rh.fittedPalm;
+            af.handValid=false;
+        }
+        static bool mapRightHeldLast=false;
+        if(af.mapRightHeld!=mapRightHeldLast) {
+            LOG("map right hand: %s",af.mapRightHeld ? "holding the last tracked GPS pose" : "visual pose hold ended");
+            mapRightHeldLast=af.mapRightHeld;
+        }
         const float* Wr = &F<float>(rc, cam::World);
         put(af.camRows[0], Norm({ Wr[0], Wr[1], Wr[2] })); put(af.camRows[1], Norm({ Wr[4], Wr[5], Wr[6] })); put(af.camRows[2], Norm({ Wr[8], Wr[9], Wr[10] }));
-        if (af.handValid) {
+        if (af.handValid || af.mapRightHeld) {
             put(af.aimO, frame.ReferencePosition(ToV3(rh.aim.position)));
             put(af.aimR, frame.ReferenceDirection(QRot(rh.aim.orientation, { 1, 0, 0 })));
             put(af.aimU, frame.ReferenceDirection(QRot(rh.aim.orientation, { 0, 1, 0 })));
@@ -5234,15 +5655,14 @@ static void SubmitArmsFrame(const xr::FrameViews& fv, uint8_t* rc, const PoseFra
         af.questTouch[0] = lh.questTouch;
         af.runtimePalm[0]=lh.usingRuntimePalm;
         af.fittedPalm[0]=lh.fittedPalm;
-        af.leftValid = lh.aimValid && lh.gripValid;
+        af.leftValid = lh.aimValid && lh.gripValid && !af.mapLeftHeld;
         af.pumpTracked[0]=lh.poseAuthority && lh.gripEvidence.Tracked() && lh.aimEvidence.Tracked() && !af.leftSynth;
         af.pumpTracked[1]=rh.poseAuthority && rh.gripEvidence.Tracked() && rh.aimEvidence.Tracked() && !af.handSynth;
         af.lSqueeze = (af.leftAuthority || af.leftSynth) ? lh.squeeze : 0; af.rSqueeze = (af.handAuthority || af.handSynth) ? rh.squeeze : 0;
         af.lTrigger = af.leftAuthority ? lh.trigger : 0;
         af.rTrigger = af.handAuthority ? rh.trigger : 0;
-        af.map = controls::MapPresentation();
         af.phone = controls::PhoneOut() && !af.map && !af.weapon;
-        if (af.leftValid) {
+        if (af.leftValid || af.mapLeftHeld) {
             put(af.laimO, frame.ReferencePosition(ToV3(lh.aim.position)));
             put(af.laimR, frame.ReferenceDirection(QRot(lh.aim.orientation, { 1, 0, 0 })));
             put(af.laimU, frame.ReferenceDirection(QRot(lh.aim.orientation, { 0, 1, 0 })));
@@ -5409,7 +5829,12 @@ static void ApplyNotebookRenderSettings() {
     if(has(Id::SniperVirtualGunstock)) arms::SetSniperGunstockEnabled(value[Id::SniperVirtualGunstock]!=0);
     if(has(Id::ManualCrossbowReload)) crossbow_reload::SetEnabled(value[Id::ManualCrossbowReload]!=0);
     if(has(Id::OutpostCooldown)) outposts::SetEnabled(value[Id::OutpostCooldown]!=0);
-    if(has(Id::VehicleSpeedBoost) || has(Id::VehicleDamageReduction)) ApplyPlayerVehicleSettings(value);
+    if(has(Id::GpsAlerts)) arms::SetGpsPursuitEnabled(value[Id::GpsAlerts]!=0);
+    if(has(Id::NitroSoundVolume)) controls::SetNitroSoundVolume(value[Id::NitroSoundVolume]);
+    const bool nitroChanged=bool(changed&(notebook::PageMask(notebook::Page::Nitro)&~notebook::Bit(Id::NitroSoundVolume)));
+    if(nitroChanged) ApplyNitroSettings(value);
+    if(has(Id::VehicleSpeedBoost) || has(Id::VehicleDamageReduction) || nitroChanged)
+        ApplyPlayerVehicleSettings(value);
     if(has(Id::DesktopMirror)) g_cfg.desktopMirror=value[Id::DesktopMirror];
     if(has(Id::CullMode)) {g_cfg.cullMode=g_cullMode=value[Id::CullMode];g_reflWide=false;}
     if(has(Id::QuestAlignment)) {
@@ -6344,9 +6769,26 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
         if(!volumeActive)RadioVolumePanel(frame,false,radioButtonsPanel,radioTogglePanel,radioTitlePanel);
         const bool wristVisible=wristPanel.width>0 || grenadePanel.width>0;
         const bool fitRoom=g_fitWorld.load()==FitWorld::Ready;
-        const bool needsGearDepth=findBoltDepth || reloadPropCount>0 || wristVisible || volumeActive || fitRoom || physicalWeapon;
+        arms::GpsPursuitMarker gpsMarkers[16];
+        unsigned gpsCount=0;
+        const bool gpsActive=drawWristHud && arms::GpsPursuitDepthNeeded();
+        static bool gpsCaptureKeyDown=false;
+        const bool gpsCaptureKey=(GetAsyncKeyState(VK_F7)&0x8000)
+            && (GetAsyncKeyState(VK_CONTROL)&0x8000) && (GetAsyncKeyState(VK_MENU)&0x8000);
+        bool gpsCapturePressed=false;
+        if(gpsCaptureKey && !gpsCaptureKeyDown) {
+            DWORD foregroundPid=0;
+            GetWindowThreadProcessId(GetForegroundWindow(),&foregroundPid);
+            gpsCapturePressed=foregroundPid==GetCurrentProcessId();
+        }
+        gpsCaptureKeyDown=gpsCaptureKey;
+        const bool gpsCapture=(gpsCapturePressed || g_capState==2)
+            && (controls::MapPresentation() || controls::VehicleMode()==1);
+        const bool mapStatusActive=drawWristHud && g_cfg.hideStatusHud && (g_cfg.mapClock || g_cfg.mapHealth)
+            && controls::MapOpen() && !controls::MonocularOut();
+        const bool needsGearDepth=mapStatusActive || findBoltDepth || reloadPropCount>0 || wristVisible || volumeActive || fitRoom || physicalWeapon || gpsActive;
         if(needsGearDepth && afw::Wanted())afw::Invalidate();
-        bool afwOn = afw::Wanted() && g_eyeTex && g_eyeLinTex && !g_scopeFrame && !g_upscale && !needsGearDepth && !flying;
+        bool afwOn = afw::Wanted() && g_eyeTex && g_eyeLinTex && !g_scopeFrame && !g_upscale && !needsGearDepth && !gpsCapture && !flying;
         bool afwSkip[2] = { false, false }; double afwTarget[2][16];
         if (afwOn) {
             static V3 lastCam{}; static bool haveCam = false;
@@ -6429,6 +6871,9 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
                 {
                     visibility_reuse::EyeScope visibilityScope(reuseVisibility, e);
                     binocular_occlusion::EyeScope occlusionScope(cc,eyeOrigins[0],eyeOrigins[1],e,binocularWorld);
+#if defined(FC2VR_TREE_FRAME_CAPTURE)
+                    tree_frame_capture::Eye treeCapture(e,g_dev10,g_eyeTan,g_eyeSize[0],g_eyeSize[1]);
+#endif
                     o_RenderViewport(self, edx, a1, a2, a3, (uint32_t)(uintptr_t)g_eyePos, (uint32_t)(uintptr_t)g_eyeSize,
                                      a6, a7, a8, a9, (uint32_t)(uintptr_t)g_eyeRT, (uint32_t)(uintptr_t)g_eyeDepth, a12, a13);
                 }
@@ -6476,7 +6921,29 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
                     && fit_room_walls::Draw(v,rtan[e],g_fitRoomCenter,frame,F<float>(rc,cam::Far)))
                     xr::FitRoomEyeReady(fv.displayTime,e);
                 if(e==0 && volumeActive)volumePanel=RadioVolumePanel(frame,true,radioButtonsPanel,radioTogglePanel,radioTitlePanel);
-                if(wristVisible || radioTogglePanel.width>0) wrist_ammo::Draw(wristPanel,grenadePanel,volumePanel,radioButtonsPanel,radioTogglePanel,radioTitlePanel,&F<float>(rc,cam::ViewProj),pos,dir,F<float>(rc,cam::Far));
+                if(gpsActive) {
+                    fc2vr::tracking::BodyPose seat{};
+                    if(controls::VehicleMode()==1) {
+                        const auto poses=arms::ReadBodyPoses();
+                        seat=poses.MatchCamera(frame.nativeOrigin,NowMs());
+                        if(!seat.valid) seat=poses.Select(g_cfg.vehicleViewPrev!=0);
+                    }
+                    gpsCount=arms::GpsPursuitMarkers(seat,gpsMarkers,16,e==g_uiPrimary,gpsCapture ? e : -1);
+                }
+                const auto captureGpsEye=[&](const char* stage) {
+                    char name[64];
+                    snprintf(name,sizeof name,"cap_gps_f%u_%c_%s.bmp",g_frame,e ? 'R' : 'L',stage);
+                    SaveTexBmp(g_eyeTex,name,1);
+                };
+                if(gpsCapture) {
+                    captureGpsEye("before");
+                    LOG("GPS pursuit: capture frame=%u eye=%d tracking=%d markers=%u",g_frame,e,gpsActive,gpsCount);
+                }
+                const auto mapStatus=mapStatusActive && g_eyeLinTex ? MapStatusPanels(frame,fv) : wrist_ammo::MapPanels{};
+                if(wristVisible || radioTogglePanel.width>0 || gpsCount || mapStatus.Visible())
+                    wrist_ammo::Draw(wristPanel,grenadePanel,volumePanel,radioButtonsPanel,radioTogglePanel,radioTitlePanel,
+                        mapStatus,gpsMarkers,gpsCount,&F<float>(rc,cam::ViewProj),pos,dir,F<float>(rc,cam::Far),e);
+                if(gpsCapture) captureGpsEye("after");
                 if(reloadPropCount)reload_round_draw::Draw(eyeProps,reloadPropCount,&F<float>(rc,cam::ViewProj),
                     pos,dir,F<float>(rc,cam::Far),g_reloadSun,g_frame);
                 if (afwOn) { float gr[2][6]; GripsGame(frame, gr); afw::Store(g_dev10, e, g_eyeTex, g_eyeLinTex, vpCur, F<float>(rc, cam::Near), F<float>(rc, cam::Far), g_frame, gr); }
@@ -6611,53 +7078,9 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
                 }
             }
         }
-        // v234: clock under the map - its top edge on the map's bottom edge, centred, turned and moved with the map
-        if (!g_cleanHud && poseReady && g_cfg.hideStatusHud && (g_cfg.mapClock || g_cfg.mapHealth) && controls::MapOpen() && !controls::MonocularOut()) {
-            float cp[3], cw[3], ch[3]; int hh=0, mm=0;
-            if (arms::MapClock(cp, cw, ch)) {
-                const bool clockOn=g_cfg.mapClock && arms::GameTimeOfDay(hh,mm);
-                const int clockKey=hh*60+mm+(g_cfg.mapClock24?1440:0);
-                static int drawn=-1;if(clockOn && drawn!=clockKey) { drawn=clockKey;DrawClock(hh,mm); }
-                V3 p0 = frame.LocalPosition({ cp[0], cp[1], cp[2] });
-                V3 xw = frame.LocalPosition({ cp[0] + cw[0], cp[1] + cw[1], cp[2] + cw[2] }) - p0;
-                V3 yh = frame.LocalPosition({ cp[0] + ch[0], cp[1] + ch[1], cp[2] + ch[2] }) - p0;
-                // v234 test 47: the map's world matrix as it is drawn now, converted with this frame (the same one the eye
-                // cameras are posed with) - the game-thread conversion drifted while walking with the stick
-                uint8_t* mg = nullptr; float mp[4][3];
-                if (arms::MapClockModel(mg, mp) && mg && !IsBadReadPtr(mg + 0x170, 64)) {
-                    float Mc[16]; memcpy(Mc, mg + 0x170, 64); const float* M = Mc;
-                    if (!arms::PresentationMapWorld(mg,Mc)) DrawnBodyFix(Mc);
-                    auto loc = [&](const float* m) { V3 w{ m[0] * M[0] + m[1] * M[4] + m[2] * M[8] + M[12], m[0] * M[1] + m[1] * M[5] + m[2] * M[9] + M[13], m[0] * M[2] + m[1] * M[6] + m[2] * M[10] + M[14] };
-                        return frame.LocalPosition(frame.game.ReferencePosition(w)); };
-                    p0 = loc(mp[0]); xw = loc(mp[3]) - loc(mp[2]); yh = loc(mp[1]) - p0;
-                }
-                V3 xq = Norm(xw), yq = Norm(yh - xq * Dot(yh, xq)), zq = Cross(xq, yq);
-                V3 mid = (ToV3(fv.views[0].pose.position) + ToV3(fv.views[1].pose.position)) * 0.5f;
-                if (Dot(zq, mid - p0) < 0) { xq = xq * -1.0f; zq = zq * -1.0f; }   // the face toward you (text not mirrored)
-                // the clock on the left and the health + syrettes panel on the right, side by side, centred under the map,
-                // their top edges on the map's bottom edge
-                const bool hpOn = g_cfg.mapHealth && g_hudObj && !IsBadReadPtr(g_hudObj + 0x288, 0x24);
-                const float cwid = clockOn ? g_cfg.mapClockWidth : 0.0f, hwid = hpOn ? g_cfg.mapHealthWidth : 0.0f, gap = hpOn && clockOn ? g_cfg.mapPanelGap : 0.0f;
-                const float total = cwid + gap + hwid;
-                const float hgt = cwid * (float)xr::ClockH / (float)xr::ClockW;
-                V3 p = p0 + xq * (-total * 0.5f + cwid * 0.5f) - yq * (hgt * 0.5f - g_cfg.mapClockUp) + zq * 0.002f;
-                XrPosef kp; kp.orientation = QuatFromBasis(xq, yq, zq); kp.position = { p.x, p.y, p.z };
-                if(clockOn) xr::SetClockLayer(kp, cwid);
-                if (hpOn) {
-                    float raw = *(float*)(g_hudObj + 0x288); int segs = *(int*)(g_hudObj + 0x290), syr = *(int*)(g_hudObj + 0x2A8);
-                    static float maxHp = 1500.0f; if (raw > maxHp) maxHp = raw;   // the player's health runs 0-1500 (5 segments of 300)
-                    static float dRaw = -1; static int dSyr = -1, dSegs = -1;
-                    if (raw != dRaw || syr != dSyr || segs != dSegs) {
-                        static int nl = 0; if (nl++ < 12) LOG("HUD: health %.0f (%d segments), syrettes %d", raw, segs, syr);
-                        dRaw = raw; dSyr = syr; dSegs = segs; DrawHealth(raw / maxHp, segs, syr);
-                    }
-                    const float hh = hwid * (float)xr::HealthH / (float)xr::HealthW;
-                    V3 q = p0 + xq * (total * 0.5f - hwid * 0.5f) - yq * (hh * 0.5f - g_cfg.mapClockUp) + zq * 0.002f;
-                    XrPosef hp; hp.orientation = kp.orientation; hp.position = { q.x, q.y, q.z };
-                    xr::SetHealthLayer(hp, hwid);
-                }
-            }
-        }
+        if (!g_eyeLinTex && !g_cleanHud && poseReady && g_cfg.hideStatusHud
+            && (g_cfg.mapClock || g_cfg.mapHealth) && controls::MapOpen() && !controls::MonocularOut())
+            MapStatusPanels(frame,fv,true);
         {   // throwing arc (grip + trigger): drawn into both eyes
             static float ap[64][3]; bool land = false, aok = false; float an[3];
             int n = !flying && poseReady ? arms::GetThrowArc(ap, 64, land, an, aok) : 0;
@@ -7244,7 +7667,11 @@ static void Install() {
     g_base = (uintptr_t)dunia;
     LOG("Dunia.dll base %08x", (unsigned)g_base);
     if (gameaddr::Detect() == gameaddr::GOG) LOG("GOG build: engine addresses translated from the Steam map");
-    if (!g_cfg.enable) { LOG("disabled by config"); return; }
+    if (!g_cfg.enable) {
+        const bool ready = jackalfix_vr::requested && gameaddr::Verified() && jackalfix_vr::HookStartup(dunia);
+        LOG("VR disabled by config; Jackal Fix flat loader %s", ready ? "ready" : "unavailable");
+        return;
+    }
     // The ordinary input factory is selected unless the player opts in and
     // this particular engine can restore its AI profile after the capture.
     freecam::Config capture;
@@ -7282,6 +7709,9 @@ static void Install() {
         g_stereoOcclusionInstalled=binocular_occlusion::Install();
         LOG("stereo occlusion: %s primary-world hooks installed=%d",gameaddr::Name(),int(g_stereoOcclusionInstalled));
     }
+    jackalfix_vr::deferredNpc=jackalfix_vr::requested && gameaddr::Verified() && jackalfix_vr::HookStartup(dunia);
+    if (jackalfix_vr::requested) LOG("Jackal Fix VR: pre-RunGame loader %s",
+        jackalfix_vr::deferredNpc ? "ready" : "unavailable");
     InstallNpcFix(); InstallReflFix(); InstallShadowShare(); InstallAmmoHook(); InstallHudHook(); InstallTutorialTextHook();
     {
         controls::Config cc;
@@ -7488,13 +7918,13 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved) {
                                 "LogHolsterZones", "DumpSkeleton", "PhoneDiag", "AutoVehicleTrace", "ShadowTestController", "AfwDebug"}) {
             if (GetPrivateProfileIntA("VR", key, 0, ip) != 0) { sessionLog = true; break; }
         }
-        if (sessionLog) {
+        if (sessionLog || GetPrivateProfileIntA("JackalFix","Enabled",1,ip)!=0) {
             char lp[MAX_PATH], pp[MAX_PATH];
             snprintf(lp, MAX_PATH, "%sfc2vr.log", g_dir);
             snprintf(pp, MAX_PATH, "%sfc2vr_prev.log", g_dir);
             MoveFileExA(lp, pp, MOVEFILE_REPLACE_EXISTING);
             g_log = fopen(lp, "w");
-            LOG("FC2VR loaded (" FC2VR_VERSION "; build " __DATE__ " " __TIME__ ", module=%s)", modulePath);
+            LOG("FC2VR loaded (" FC2VR_VERSION "; build " FC2VR_BUILD_ID ", module=%s)", modulePath);
             LogVA("startup");
         }
         // Record the address space of the process that loaded the VR mod.
@@ -7578,12 +8008,12 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved) {
         }
         { LARGE_INTEGER f; QueryPerformanceFrequency(&f); g_qpcToMs = 1000.0 / (double)f.QuadPart; }
         diag::Startup(ip);
-        LoadConfig(); g_cullMode = g_cfg.cullMode; g_fovMode = g_cfg.symmetricFov ? ((g_cfg.overscanH > 0 || g_cfg.overscanV > 0) ? 2 : 1) : 0;
+        LoadConfig(); jackalfix_vr::LoadOptions(ip); g_cullMode = g_cfg.cullMode; g_fovMode = g_cfg.symmetricFov ? ((g_cfg.overscanH > 0 || g_cfg.overscanV > 0) ? 2 : 1) : 0;
         LOG("tracking frame height-direction-1: HeightOffset=%.4f (positions only; directions untranslated)", g_cfg.heightOffset);
         // Windows display scaling makes this DPI-unaware game see a small virtual desktop. Its 1920x1080 window
         // then cannot fit, the size check fails every frame and fires the window-resized event each frame, which
         // (among other things) rebuilds all tree render data (~6 ms/frame). Declaring DPI awareness fixes the cause.
-        if (g_cfg.dpiAware) {
+        if (g_cfg.enable && g_cfg.dpiAware) {
             typedef BOOL (WINAPI *SetCtx_t)(HANDLE);
             HMODULE u32 = LoadLibraryA("user32.dll");
             SetCtx_t setCtx = u32 ? (SetCtx_t)GetProcAddress(u32, "SetProcessDpiAwarenessContext") : nullptr;

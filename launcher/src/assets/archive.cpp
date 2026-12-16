@@ -55,8 +55,8 @@ Archive::Archive(const std::filesystem::path& game) {
         if (!fat.read(reinterpret_cast<char*>(index.data()), index.size() * 16)) continue;
         auto storage = std::filesystem::path(base.wstring() + L".dat");
         for (auto [id, meta, size, where] : index) {
-            // The driver recipe always starts from the original worlds graph.
-            if (id == 0xa95221c9u && !retailWorlds)
+            // These recipes use the original worlds graph and flamethrower sound bank.
+            if ((id == 0xa95221c9u || id == 0x4b461eb4u) && !retailWorlds)
                 continue;
             if (!wanted.count(id) || entries.count(id))
                 continue;
@@ -104,7 +104,7 @@ const Bytes& Archive::Get(const std::string& name) {
 Files Generate(const std::filesystem::path& root, std::vector<std::string>& warnings) {
     Archive archive(root);
     Files files;
-    for (auto generate : {MakePoses, MakeProps, MakeSounds, MakeCrossbowBolt, MakeCrossbowGrip, MakeCrossbowShaft}) {
+    for (auto generate : {MakePoses, MakeProps, MakeSounds, MakeNitroSound, MakeCrossbowBolt, MakeCrossbowGrip, MakeCrossbowShaft}) {
         try {
             generate(archive, files);
         } catch (const std::runtime_error& e) {

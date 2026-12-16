@@ -17,6 +17,8 @@
 #include <shlobj.h>
 #include <shobjidl.h>
 #include <d3d11.h>
+#include <wincodec.h>
+#include <wrl/client.h>
 #include <thread>
 #include <future>
 #include <cmath>
@@ -32,12 +34,63 @@ using namespace fc2;
 // ---------------------------------------------------------------- D3D
 static ID3D11Device* g_dev = nullptr; static ID3D11DeviceContext* g_ctx = nullptr;
 static IDXGISwapChain* g_swap = nullptr; static ID3D11RenderTargetView* g_rtv = nullptr;
+static Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> g_banner;
+static float g_bannerAspect = 1.0f;
 static UINT g_resizeW = 0, g_resizeH = 0;
 static float g_scale = 1.0f; static bool g_fontsDirty = true;
 static ULONGLONG g_graphicsRetryAt = 0;
 static int g_framesPending = 3;
 static bool g_targetPinned=false;
 static Game g_targetGame;
+
+static HRESULT LoadBanner() {
+    using Microsoft::WRL::ComPtr;
+    const HINSTANCE application = GetModuleHandleW(nullptr);
+    const HRSRC resource = FindResourceW(application, MAKEINTRESOURCEW(IDR_LAUNCHER_ART), L"LAUNCHER_ART");
+    if (!resource) return HRESULT_FROM_WIN32(GetLastError());
+    const DWORD length = SizeofResource(application, resource);
+    auto* bytes = static_cast<BYTE*>(LockResource(LoadResource(application, resource)));
+    if (!bytes || !length) return E_FAIL;
+
+    ComPtr<IWICImagingFactory> factory;
+    ComPtr<IWICStream> stream;
+    ComPtr<IWICBitmapDecoder> decoder;
+    ComPtr<IWICBitmapFrameDecode> frame;
+    ComPtr<IWICFormatConverter> rgba;
+    HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
+    if (SUCCEEDED(hr)) hr = factory->CreateStream(&stream);
+    if (SUCCEEDED(hr)) hr = stream->InitializeFromMemory(bytes, length);
+    if (SUCCEEDED(hr)) hr = factory->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnLoad, &decoder);
+    if (SUCCEEDED(hr)) hr = decoder->GetFrame(0, &frame);
+    if (SUCCEEDED(hr)) hr = factory->CreateFormatConverter(&rgba);
+    if (SUCCEEDED(hr)) hr = rgba->Initialize(frame.Get(), GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone,
+        nullptr, 0.0, WICBitmapPaletteTypeCustom);
+    UINT width = 0, height = 0;
+    if (SUCCEEDED(hr)) hr = rgba->GetSize(&width, &height);
+    if (FAILED(hr)) return hr;
+    if (!width || !height || width > 4096 || height > 4096) return E_INVALIDARG;
+    const UINT pitch = width * 4;
+    std::vector<BYTE> pixels(pitch * height);
+    hr = rgba->CopyPixels(nullptr, pitch, static_cast<UINT>(pixels.size()), pixels.data());
+    if (FAILED(hr)) return hr;
+
+    D3D11_TEXTURE2D_DESC info{};
+    info.Width = width;
+    info.Height = height;
+    info.MipLevels = 1;
+    info.ArraySize = 1;
+    info.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    info.SampleDesc.Count = 1;
+    info.Usage = D3D11_USAGE_IMMUTABLE;
+    info.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    const D3D11_SUBRESOURCE_DATA image{pixels.data(), pitch, 0};
+    ComPtr<ID3D11Texture2D> texture;
+    hr = g_dev->CreateTexture2D(&info, &image, &texture);
+    if (FAILED(hr)) return hr;
+    hr = g_dev->CreateShaderResourceView(texture.Get(), nullptr, &g_banner);
+    if (SUCCEEDED(hr)) g_bannerAspect = static_cast<float>(width) / height;
+    return hr;
+}
 
 static HRESULT CreateRT() {
     ID3D11Texture2D* buffer = nullptr;
@@ -61,6 +114,7 @@ static void ReleaseGraphics() {
     const bool deviceAvailable = g_dev && SUCCEEDED(g_dev->GetDeviceRemovedReason());
     if (ImGui::GetIO().BackendRendererUserData) ImGui_ImplDX11_Shutdown();
     if (deviceAvailable && g_ctx) g_ctx->ClearState();
+    g_banner.Reset();
     if (g_rtv) { g_rtv->Release(); g_rtv = nullptr; }
     if (g_swap) { g_swap->Release(); g_swap = nullptr; }
     if (g_ctx) {
@@ -86,6 +140,9 @@ static bool PrepareGraphics(HWND hwnd) {
         HRESULT hr = CreateDevice(hwnd);
         if (FAILED(hr)) return RetryGraphics("create device", hr);
         if (!ImGui_ImplDX11_Init(g_dev, g_ctx)) return RetryGraphics("initialize renderer", E_FAIL);
+        const HRESULT banner = LoadBanner();
+        if (FAILED(banner))
+            Log("Launcher artwork unavailable (0x%08lx)", static_cast<unsigned long>(banner));
         // The new swap chain already uses the current client size.
         g_resizeW = g_resizeH = 0;
     }
@@ -421,7 +478,7 @@ static const char* StoreName(Store s) { return s == StoreSteam ? "Steam" : s == 
 static void StatusLine(char kind, const char* text) { theme::Mark(kind); ImGui::TextWrapped("%s", text); }
 
 static void PageOverviewDraw(HWND hwnd) {
-    theme::PageHeader("Overview", "Install the VR mod into Far Cry 2 with one click, and remove it just as easily.");
+    theme::PageHeader("Overview", nullptr);
     const auto available=g_app.game.valid
         ? updates::Available(g_app.state.installedVersion,kModVersion,g_app.github.release) : std::string{};
     if (!available.empty()) {
@@ -481,13 +538,29 @@ static void PageOverviewDraw(HWND hwnd) {
         if (s.foreignDinput) StatusLine('!', s.backupPresent
             ? "An older dinput8.dll backup already exists. Install saves the current DLL as a separate .fc2vr-modified copy. Uninstall restores the older backup."
             : "Another mod's dinput8.dll is in the bin folder. Installing keeps it as a backup and puts it back on uninstall.");
+        const auto standalone=g_app.game.bin+L"\\plugins\\FC2JackalFix.asi";
+        if (GetFileAttributesW(standalone.c_str())!=INVALID_FILE_ATTRIBUTES) {
+            StatusLine('!',"Standalone Jackal Fix is present. Use the VR edition only.");
+            if (theme::Button("Move standalone Jackal Fix to _disabled",false,!g_app.busy && !g_app.running)
+                && MessageBoxW(hwnd,L"Move the standalone FC2JackalFix.asi into plugins\\_disabled?",
+                    L"Standalone Jackal Fix",MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)==IDYES) {
+                const auto disabled=g_app.game.bin+L"\\plugins\\_disabled";
+                CreateDirectoryW(disabled.c_str(),nullptr);
+                if (!MoveFileExW(standalone.c_str(),(disabled+L"\\FC2JackalFix.asi").c_str(),MOVEFILE_WRITE_THROUGH))
+                    StatusLine('x',"Could not move the plugin. Check for an existing disabled copy or a running game.");
+            }
+        }
         if (s.needsElevation) StatusLine('!', "The game folder needs administrator rights to change; Windows will ask once.");
         if (g_app.running) StatusLine('!', "Far Cry 2 is running. Close it to install or remove the mod.");
         ImGui::Dummy(ImVec2(1, 4));
         bool can = !g_app.busy && !g_app.running && !s.unreadableDinput;
         const std::string current = s.installedVersion.empty() ? kModVersion : s.installedVersion;
         if (theme::Button(hasInstall ? "Reinstall" : "Install VR mod", !hasInstall && available.empty(), can)) {
-            g_app.confirmUninstall = false; StartOp("install", false, current);
+            if (!s.foreignDinput || MessageBoxW(hwnd,L"Replace and back up the current dinput8.dll?",
+                L"Far Cry 2 VR install",MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)==IDYES) {
+                g_app.confirmUninstall=false;
+                StartOp("install",false,current);
+            }
         }
         if (available.empty()) {
             ImGui::SameLine();
@@ -675,6 +748,7 @@ static void PageHelpDraw() {
     ImGui::SameLine();
     if (theme::Button("Open launcher log")) { std::wstring p = PrefsDir() + L"\\launcher.log"; ShellExecuteW(nullptr, L"open", p.c_str(), nullptr, nullptr, SW_SHOWNORMAL); }
     theme::Section("Credits");
+    theme::Wrapped("Jackal Fix (MIT) by Joshhhuaaa and TGP482. Credits include Boggalog, scubrah, FoxAhead, ThirteenAG and miru. The plugin uses safetyhook and Zydis.",theme::Faded());
     ImGui::PushFont(theme::g_fonts.head); ImGui::TextUnformatted("Far Cry VR Mod by " FC2VR_AUTHORS); ImGui::PopFont();
     ImGui::Text("Version %s", kModVersion);
     ImGui::Dummy(ImVec2(1, 6));
@@ -688,13 +762,17 @@ static void DrawUI(HWND hwnd) {
     ImGui::SetNextWindowPos(vp->Pos); ImGui::SetNextWindowSize(vp->Size);
     ImGui::Begin("##root", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoScrollbar);
     theme::Backdrop();
-    char ver[48]; snprintf(ver, sizeof ver, "Far Cry 2 VR %s", kModVersion);
-    theme::TitleBlock("FAR CRY 2 VR", "Motion-controlled virtual reality for Far Cry 2", ver);
     float footerH = 64 * g_scale, sideW = 190 * g_scale;
     float bodyH = ImGui::GetContentRegionAvail().y - footerH;
     // sidebar
     ImGui::BeginChild("##side", ImVec2(sideW, bodyH), 0, ImGuiWindowFlags_NoScrollbar);
-    ImGui::Dummy(ImVec2(1, 8 * g_scale));
+    ImGui::PushFont(theme::g_fonts.page);
+    ImGui::TextUnformatted("Far Cry 2");
+    ImGui::PopFont();
+    ImGui::PushFont(theme::g_fonts.small);
+    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(theme::Ochre()), "VR %s", kModVersion);
+    ImGui::PopFont();
+    ImGui::Dummy(ImVec2(1, 12 * g_scale));
     static const char* names[] = { "Overview", "Startup settings", "Bonus content", "Controls guide", "Launch cheats", "Help & about" };
     for (int i = 0; i < 6; ++i) if (theme::SidebarButton(names[i], g_app.page == i)) { g_app.page = (Page)i; g_app.notice.clear(); }
     // status under the navigation
@@ -713,7 +791,12 @@ static void DrawUI(HWND hwnd) {
     ImGui::BeginChild("##page", ImVec2(pw, bodyH), ImGuiChildFlags_AlwaysUseWindowPadding);
     if (g_app.busy) { theme::PageHeader("Please wait", nullptr); ImGui::TextUnformatted(g_app.busyText.c_str()); float t = (float)ImGui::GetTime(); ImVec2 c = ImGui::GetCursorScreenPos(); float r = 12 * g_scale; ImGui::GetWindowDrawList()->PathArcTo(ImVec2(c.x + r, c.y + r + 6), r, t * 5, t * 5 + 4.2f, 24); ImGui::GetWindowDrawList()->PathStroke(theme::Ochre(), 0, 3 * g_scale); g_framesPending = 2; }
     else switch (g_app.page) {
-        case PageOverview: PageOverviewDraw(hwnd); break;
+        case PageOverview:
+            if (g_banner)
+                theme::ArtworkBanner(static_cast<ImTextureID>(reinterpret_cast<uintptr_t>(g_banner.Get())),
+                    g_bannerAspect, bodyH * 0.54f);
+            PageOverviewDraw(hwnd);
+            break;
         case PageSettings: PageSettingsDraw(); break;
         case PageOptional: PageOptionalDraw(); break;
         case PageBindings: PageBindingsDraw(); break;

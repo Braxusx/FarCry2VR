@@ -51,4 +51,5 @@ void MakeCrossbowGrip(Archive& archive, Files& files);
 void MakeCrossbowShaft(Archive& archive, Files& files);
 void MakeCrossbowBolt(Archive& archive, Files& files);
 void MakeSounds(Archive& archive, Files& files);
+void MakeNitroSound(Archive& archive, Files& files);
 } // namespace fc2::assets

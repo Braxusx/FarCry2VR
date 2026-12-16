@@ -22,6 +22,6 @@ done
 $CXX -std=c++17 -O2 -Wall -Wno-unused-function -DUNICODE -D_UNICODE -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 -DNOMINMAX -I $IM -I $IM/backends -I src \
   -ffp-contract=off src/assets/*.cpp build/obj/lzokay.o src/app.cpp src/bindings.cpp src/game.cpp src/updates.cpp src/release_info.cpp src/theme.cpp src/zip.cpp src/sysreport.cpp build/obj/LzmaDec.o build/obj/imgui*.o build/obj/launcher.res \
   -s -mwindows -municode -static -static-libgcc -static-libstdc++ \
-  -ld3d11 -ldxgi -ld3dcompiler -ldwmapi -lshcore -lole32 -loleaut32 -luuid -lshell32 -ladvapi32 -lgdi32 -luser32 -lpowrprof -lversion -lbcrypt -lwinhttp \
+  -ld3d11 -ldxgi -ld3dcompiler -ldwmapi -lshcore -lole32 -loleaut32 -luuid -lshell32 -ladvapi32 -lgdi32 -luser32 -lpowrprof -lversion -lbcrypt -lwinhttp -lwindowscodecs \
   -o build/FarCry2VR-Launcher.exe
 ls -la build/FarCry2VR-Launcher.exe

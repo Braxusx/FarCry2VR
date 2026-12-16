@@ -152,7 +152,12 @@ struct Handler {
     Action action = Action::Open;
     binding::Action bindingAction=binding::Action::Count;
 };
-struct Control { Id id{}; void* native = nullptr; };
+struct Control {
+    Id id{};
+    void* native = nullptr;
+    int labelRow = -1;
+    int displayedValue = -1;
+};
 struct PageState {
     Page kind = Page::Root;
     void* object = nullptr;
@@ -368,6 +373,24 @@ bool SetRowLabel(PageState& state,int index,const wchar_t* label) {
     At<short>(row,0x1c)=At<short>(row,0x1e)=At<short>(row,0x20)=-1;
     return true;
 }
+void RefreshNitroSliderLabels(PageState& state) {
+    if (state.kind != Page::Nitro) return;
+    for (size_t i = 0; i < state.count; ++i) {
+        Control& slider = state.controls[i];
+        if (slider.labelRow < 0) continue;
+        int value = 0;
+        if (!GetValue(slider.native, value) || value == slider.displayedValue) continue;
+        wchar_t label[40]{};
+        switch (slider.id) {
+        case Id::NitroPercent: std::swprintf(label, std::size(label), L"Speed increase  +%d%%", value); break;
+        case Id::NitroBurst: std::swprintf(label, std::size(label), L"Burst duration  %d s", value); break;
+        case Id::NitroCooldown: std::swprintf(label, std::size(label), L"Cooldown  %d s", value); break;
+        case Id::NitroSoundVolume: std::swprintf(label, std::size(label), L"Sound volume  %d%%", value); break;
+        default: continue;
+        }
+        if (SetRowLabel(state, slider.labelRow, label)) slider.displayedValue = value;
+    }
+}
 void BindingLabel(const PageState& state,size_t i,wchar_t (&label)[72]) {
     using I=binding::Input;
     const auto id=kBindingIds[i];
@@ -428,6 +451,7 @@ void SeedControls(PageState& state, const Values& values) {
         else if (def.kind == Kind::Choice) SetValue(control.native, static_cast<unsigned>(value));
         else SetValue(control.native, value);
     }
+    RefreshNitroSliderLabels(state);
 }
 bool ReadControls(PageState& state, Values& values) {
     if(state.kind==Page::Bindings) {
@@ -546,6 +570,15 @@ bool AddControl(PageState& state, const Definition& def) {
                   static_cast<unsigned>(row + 1));
     constexpr const char* labels = "SETTING_LABEL_LIST";
     void* control = nullptr;
+    int labelRow = -1;
+    if (slider && state.kind == Page::Nitro) {
+        if (auto* list = At<void*>(state.object, 0x0c)) {
+            auto** first = At<void**>(list, 0x94);
+            auto** end = At<void**>(list, 0x98);
+            if (first && end >= first) labelRow = static_cast<int>(end - first);
+            else if (!first && !end) labelRow = 0;
+        }
+    }
     if (slider) {
         control = Native<SliderFn>(0x00ca4da0)(state.object, def.label, labels, slot,
                                             def.minimum, def.maximum, 1, nullptr);
@@ -559,7 +592,7 @@ bool AddControl(PageState& state, const Definition& def) {
             unsigned(def.maximum + 1), def.choices, kChoiceValues, 1, nullptr);
     }
     if (!(slider ? BoundSlider(control) : BoundValue(control))) return false;
-    state.controls[state.count++] = {def.id, control};
+    state.controls[state.count++] = {def.id, control, labelRow};
     state.visibleMask |= Bit(def.id);
     return true;
 }
@@ -740,6 +773,7 @@ void __thiscall Update(void* page, float deltaTime) {
     }
     At<uint8_t>(page, 0x1b8) = 0;
     Native<UpdateFn>(0x00107eb0)(page, deltaTime);
+    if (state && state->rowsValid && !state->pendingPage) RefreshNitroSliderLabels(*state);
     if(state && state->resumeFitPage) {
         // The stock single-player pause page builds PAUSE_RESUME as its first
         // row. Dispatch that action after the notebook's A handler has returned.
@@ -824,7 +858,7 @@ bool EnsurePages(void* options) {
         At<uint32_t>(page, 0x3c) = static_cast<uint32_t>(length);
         At<uint32_t>(page, 0x40) = 15;
         At<void*>(page, 0x140) = At<void*>(options, 0x140);
-        At<void*>(page, 0xec) = i == 0 ? options : Root().object;
+        At<void*>(page, 0xec) = DirectOptionsPage(state.kind) ? options : Root().object;
         At<void**>(page, 0) = g_vtable;
         Native<PageFn>(0x001086b0)(page);
         if (!At<void*>(page, 0x14) || !At<void*>(page, 0x08) || !At<void*>(page, 0x0c) ||
@@ -909,12 +943,12 @@ unsigned __thiscall ActivateHandler(Handler* handler, unsigned) {
 
 // One process-lived handler per native Options instance. Pointer reuse by a new
 // game state must not suppress its entry, so no "seen Options addresses" set.
-struct OptionsHandler { void** table; void* options; };
+struct OptionsHandler { void** table; void* options; Page target; };
 unsigned __thiscall OptionsNoOp(OptionsHandler*, unsigned) { return 0; }
-static void BindRoot(void* menu,void* parent) {
+static void BindOptionsPages(void* menu,void* parent) {
     for(auto& state:g_pages) {
         At<void*>(state.object,0x140)=menu;
-        At<void*>(state.object,0xec)=state.kind==Page::Root?parent:Root().object;
+        At<void*>(state.object,0xec)=DirectOptionsPage(state.kind)?parent:Root().object;
         state.pendingPage=nullptr;
         state.rowsValid=false;
     }
@@ -931,7 +965,7 @@ static void OfferSetup(void* menu) {
         || std::memcmp(static_cast<uint8_t*>(page)+0x2c,title,sizeof title)!=0) return;
     if(!g_setup.Start(true,g_callbacks.setupVersion())) return;
     g_setupHand=g_callbacks.read()[Id::WeaponHand];
-    BindRoot(menu,page);
+    BindOptionsPages(menu,page);
     At<void*>(menu,0x3c)=Root().object;
     LOG("notebook: opening first-run play setup from title");
     g_originalSwitch(menu);
@@ -944,24 +978,32 @@ static void __fastcall ShowForSetup(void* menu,void*) {
     g_originalShow(menu);
     OfferSetup(menu);
 }
-unsigned __thiscall OpenRoot(OptionsHandler* handler, unsigned) {
+unsigned __thiscall OpenOptionsPage(OptionsHandler* handler, unsigned) {
     if (!g_ready || !handler->options) return 0;
     void* menu = At<void*>(handler->options, 0x140);
     if (!menu) return 0;
     g_setup.Close();
-    BindRoot(menu,handler->options);
-    At<void*>(menu,0x3c)=Root().object;
+    BindOptionsPages(menu,handler->options);
+    At<void*>(menu,0x3c)=g_pages[size_t(handler->target)].object;
     Native<PageFn>(0x001cf2b0)(menu);
     return 0;
 }
 void* g_optionsHandlerTable[8] = {
-    reinterpret_cast<void*>(&OptionsNoOp), reinterpret_cast<void*>(&OpenRoot),
+    reinterpret_cast<void*>(&OptionsNoOp), reinterpret_cast<void*>(&OpenOptionsPage),
     reinterpret_cast<void*>(&OptionsNoOp), reinterpret_cast<void*>(&OptionsNoOp),
     reinterpret_cast<void*>(&OptionsNoOp), reinterpret_cast<void*>(&OptionsNoOp),
     reinterpret_cast<void*>(&OptionsNoOp), reinterpret_cast<void*>(&OptionsNoOp),
 };
+void (__cdecl* g_optionsExtension)(void*);
+
+bool HasAvailableSettings(Page page) {
+    for(const Definition& def:kDefinitions)
+        if(def.page==page && g_callbacks.available(def.id)) return true;
+    return false;
+}
 void __fastcall OptionsSetup(void* options, void*) {
     g_originalOptions(options);
+    if (g_optionsExtension) g_optionsExtension(options);
     if (g_captureReady) {
         const auto owner = reinterpret_cast<uintptr_t>(At<void*>(options, 0x140));
         AcquireSRWLockExclusive(&g_captureLock);
@@ -970,10 +1012,15 @@ void __fastcall OptionsSetup(void* options, void*) {
         LOG("capture-menu-109: notebook owner %p registered=%d", reinterpret_cast<void*>(owner), added);
     }
     if (!notebook_package::Load() || !EnsurePages(options)) return;
-    auto* handler = new (std::nothrow) OptionsHandler{g_optionsHandlerTable, options};
-    if (!handler) return;
-    Native<AddButtonFn>(0x00ca2920)(options, L"VR Settings", 1, handler);
-    LOG("notebook: VR Settings added to native Options page %p", options);
+    const auto addPage=[&](Page target) {
+        auto* handler=new (std::nothrow) OptionsHandler{g_optionsHandlerTable,options,target};
+        if(!handler) return;
+        Native<AddButtonFn>(0x00ca2920)(options,PageTitle(target),1,handler);
+        LOG("notebook: %s added to native Options page %p",PageName(target),options);
+    };
+    addPage(Page::Root);
+    for(const Page page:kDirectOptionsPages)
+        if(HasAvailableSettings(page)) addPage(page);
 }
 
 uint32_t VisibleMenuOwner();
@@ -1061,6 +1108,14 @@ void __fastcall MenuDestroy(void* menu, void*) {
 }
 
 } // namespace
+
+const void* OptionsBuildSite() {
+    return g_installed ? reinterpret_cast<const void*>(g_base + gameaddr::LocalRva(kOptionsRva)) : nullptr;
+}
+
+void SetOptionsExtension(void (__cdecl* append)(void*)) {
+    g_optionsExtension = append;
+}
 
 bool Install(uintptr_t duniaBase, PatchFn patch, Callbacks callbacks) {
     if (g_installed) return true;

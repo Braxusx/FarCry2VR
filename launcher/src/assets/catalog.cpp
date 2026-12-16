@@ -3,6 +3,7 @@
 namespace fc2::assets {
 // Retail archive member identities, after decompression.
 const std::vector<Source> Sources = {
+    {"00448e4f.spk", 0x4b461eb4u, 27144, "6ef0b37dd1de575f00da9f465c6e5f2b81d3ad19162e2365d255111a90c412f3"},
     {"crossbow_metal_state01_m.xbt", 0xebb27f92u, 43940, "5560534bc411f324cff638974076185e7a49da82e8d5d40f03aee1f2410ee074"},
     {"dirtrust_03_d.xbt", 0x292d5993u, 43916, "e87297be06aaf937aeb569cb18c96e2037305c15fd494c922da650eedf58f13b"},
     {"infra_bridges_metal_s.xbt", 0x6cfec6b1u, 43864, "c68bba4eddd86d5fa1e3d18d2087c1cf3edd6b03fbcfe697fdf51b41ecc8d913"},
@@ -109,10 +110,11 @@ const std::vector<Source> Sources = {
     {"warren_avatar.xbg", 0x1519f107u, 450602, "03869560016fb1f4458f773de187803c94418ff56059748bca427e57bc4a34ba"},
 };
 
-const AssetFile Outputs[21] = {
+const AssetFile Outputs[22] = {
     {"fc2vr_crossbow_shaft.bin", 1048588, "740ff9033509b980f1e5506db3038a40baf0290b405e918d2b5e36c14718ec1a", ""},
     {"fc2vr_native_crossbow_grip.bin", 2068, "0ff7ff9eddbdce513afd793ead195e3a81e65ae46003ab050010d294cceabc8a", ""},
     {"fc2vr_crossbow_bolt.bin", 679792, "37f08a838780aaa7c5d94dcfa6139c2577f7d6a607334e13f5230257e00f0227", "8a2093cdc962abd4a89e6cce9a8a25e314bc30cbe063670e6304404271ac0e43"},
+    {"fc2vr_nitro_start.wav", 106858, "5d5127318d7496fd835de6cd96c27f2381931993b119f82ea8b804423b7c9ebd", ""},
     {"fc2vr_mag_insert.wav", 25644, "fc7e2bad00f369e24b530504bcc2dadc49da3757e97a1ecad25fb1964a0dbcf9",  "fc7e2bad00f369e24b530504bcc2dadc49da3757e97a1ecad25fb1964a0dbcf9"},
     {"fc2vr_native_charging_grips.bin", 8236, "73530f60c27088edbdc306fd01f7d84d7af257e001dcf4bf149acdd92535eb76",  "956bcfc3a0a4a50a7ab279b33406e60e0da08c6d5ac57452ba2b641f10df3550"},
     {"fc2vr_native_charging_grips_extended.bin", 15432, "ebc6dff9675db2a654688bdd10f6de185f1e6f43cb25c3959508161efd168206",  "423647c746ca3f2b8029802d6d444478d4737783cba14e2bd0fb8435b0daceb3"},

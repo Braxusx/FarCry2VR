@@ -31,7 +31,6 @@ void LoadFonts(float s) {
     g_fonts.head = load(fc, 17.0f);
     g_fonts.side = load(fc, 19.0f);
     g_fonts.page = load(fs, 30.0f);
-    g_fonts.title = load(fs, 44.0f);
     (void)fbb;
     io.FontDefault = g_fonts.body;
 }
@@ -58,28 +57,10 @@ void Backdrop() {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     ImVec2 p = ImGui::GetWindowPos(), sz = ImGui::GetWindowSize();
     float W = sz.x, H = sz.y;
-    // dusk sky: warm at the top right, dark earth at the bottom
-    dl->AddRectFilledMultiColor(p, ImVec2(p.x + W, p.y + H * 0.62f), IM_COL32(58, 34, 22, 255), IM_COL32(96, 52, 26, 255), IM_COL32(44, 28, 20, 255), IM_COL32(30, 22, 17, 255));
-    dl->AddRectFilledMultiColor(ImVec2(p.x, p.y + H * 0.62f), ImVec2(p.x + W, p.y + H), IM_COL32(30, 22, 17, 255), IM_COL32(44, 28, 20, 255), IM_COL32(18, 13, 10, 255), IM_COL32(18, 13, 10, 255));
-    // low sun with glow, right side
-    ImVec2 sun(p.x + W * 0.80f, p.y + H * 0.56f); float R = H * 0.13f;
-    for (int i = 10; i >= 1; --i) dl->AddCircleFilled(sun, R * (1.0f + i * 0.28f), IM_COL32(230, 120, 40, 7 + i), 64);
-    dl->AddCircleFilled(sun, R, IM_COL32(236, 150, 62, 70), 64);
-    // horizon and the acacia silhouette
-    float hy = p.y + H * 0.66f;
-    dl->AddRectFilled(ImVec2(p.x, hy), ImVec2(p.x + W, p.y + H), IM_COL32(16, 11, 8, 150));
-    ImU32 k = IM_COL32(14, 9, 6, 200);
-    float tx = p.x + W * 0.70f, s = H / 700.0f;
-    dl->AddQuadFilled(ImVec2(tx - 7 * s, hy), ImVec2(tx + 7 * s, hy), ImVec2(tx + 4 * s, hy - 120 * s), ImVec2(tx - 3 * s, hy - 120 * s), k);
-    dl->AddLine(ImVec2(tx, hy - 100 * s), ImVec2(tx - 60 * s, hy - 160 * s), k, 9 * s);
-    dl->AddLine(ImVec2(tx + 2 * s, hy - 104 * s), ImVec2(tx + 70 * s, hy - 165 * s), k, 9 * s);
-    dl->AddLine(ImVec2(tx, hy - 110 * s), ImVec2(tx + 8 * s, hy - 168 * s), k, 7 * s);
-    unsigned seed = 7;
-    for (int i = 0; i < 70; ++i) {
-        float x = tx - 140 * s + Rand(seed) * 280 * s, y = hy - 170 * s + Rand(seed) * 22 * s + std::fabs(x - tx) * 0.05f;
-        float rx = (24 + Rand(seed) * 34) * s, ry = (6 + Rand(seed) * 7) * s;
-        dl->AddEllipseFilled(ImVec2(x, y), ImVec2(rx, ry), k, 0, 20);
-    }
+    dl->AddRectFilledMultiColor(p, ImVec2(p.x + W, p.y + H),
+        IM_COL32(32, 24, 20, 255), IM_COL32(53, 32, 21, 255),
+        IM_COL32(23, 17, 13, 255), IM_COL32(17, 13, 11, 255));
+    const float s = H / 700.0f;
     // faint topographic map contours across the page
     for (int c = 0; c < 9; ++c) {
         float base = p.y + H * (0.08f + c * 0.105f), ph = c * 1.7f;
@@ -88,7 +69,7 @@ void Backdrop() {
         dl->AddPolyline(pts, 64, IM_COL32(210, 170, 120, 14), 0, 1.2f * s);
     }
     // dust specks and a vignette
-    seed = 99;
+    unsigned seed = 99;
     for (int i = 0; i < 260; ++i) { ImVec2 q(p.x + Rand(seed) * W, p.y + Rand(seed) * H); dl->AddRectFilled(q, ImVec2(q.x + 1.5f * s, q.y + 1.5f * s), IM_COL32(230, 200, 150, 10 + (int)(Rand(seed) * 18))); }
     float v = 90 * s;
     dl->AddRectFilledMultiColor(p, ImVec2(p.x + v, p.y + H), IM_COL32(0, 0, 0, 120), 0, 0, IM_COL32(0, 0, 0, 120));
@@ -113,107 +94,28 @@ void PaintStrip(ImVec2 a, ImVec2 b, ImU32 col, unsigned seed) {
     for (int i = 0; i < 6; ++i) { float y = a.y + h * (0.2f + Rand(seed) * 0.6f); float x0 = a.x + w * Rand(seed) * 0.3f, x1 = b.x - w * Rand(seed) * 0.3f; dl->AddLine(ImVec2(x0, y), ImVec2(x1, y), dark, 1.0f); }
 }
 
-// an acacia (umbrella thorn) silhouette standing on (x, y): forked trunk, a flat wide crown of layered tufts
-// tufted flat crown centred (x, cy), half width cw
-static void Crown(ImDrawList* dl, float x, float cy, float cw, float s, ImU32 k, unsigned& seed, int tufts) {
-    for (int i = 0; i < tufts; ++i) {
-        float u = Rand(seed) * 2 - 1, dome = 1 - u * u;
-        float px = x + u * cw, py = cy - dome * 6 * s - Rand(seed) * 4 * s;
-        float rx = (7 + Rand(seed) * 11) * s * (1.05f - std::fabs(u) * 0.3f) * (cw / (66 * s) * 0.5f + 0.5f), ry = (3.0f + Rand(seed) * 3.0f) * s;
-        dl->AddEllipseFilled(ImVec2(px, py), ImVec2(rx, ry), k, 0, 16);
-    }
-    for (int i = 0; i < tufts * 3 / 4; ++i) {   // twig fringe along the top
-        float u = Rand(seed) * 2 - 1, px = x + u * cw * 0.95f, py = cy - (1 - u * u) * 7 * s - 5 * s;
-        dl->AddLine(ImVec2(px, py), ImVec2(px + (Rand(seed) - 0.5f) * 5 * s, py - (2 + Rand(seed) * 4) * s), k, 0.9f * s);
-    }
+void ArtworkBanner(ImTextureID texture, float imageAspect, float maxHeight) {
+    const float width = ImGui::GetContentRegionAvail().x;
+    const float height = ImMin(width * 0.37f, maxHeight);
+    if (!texture || width <= 0 || height <= 0) return;
+
+    const ImVec2 top = ImGui::GetCursorScreenPos();
+    const ImVec2 bottom(top.x + width, top.y + height);
+    const float aspect = width / height;
+    const float cropX = ImMin(1.0f, aspect / imageAspect);
+    const float cropY = ImMin(1.0f, imageAspect / aspect);
+    // Anchor the crop at the top to keep the artwork's logo and face in view.
+    const ImVec2 uvMin((1.0f - cropX) * 0.5f, 0);
+    const ImVec2 uvMax((1.0f + cropX) * 0.5f, cropY);
+    auto* draw = ImGui::GetWindowDrawList();
+    draw->AddImage(texture, top, bottom, uvMin, uvMax);
+    draw->AddRectFilledMultiColor(ImVec2(top.x, top.y + height * 0.55f), bottom,
+        IM_COL32(16, 11, 8, 0), IM_COL32(16, 11, 8, 0),
+        IM_COL32(16, 11, 8, 200), IM_COL32(16, 11, 8, 200));
+    draw->AddLine(ImVec2(top.x, bottom.y), bottom, IM_COL32(175, 119, 66, 135));
+    ImGui::Dummy(ImVec2(width, height));
 }
-// an acacia silhouette standing on (x, y). style 0: the wide umbrella thorn (one flat crown on a short bent trunk);
-// style 1: a taller tree, trunk forking low into two leaning stems, each with its own flat crown at a different height
-static void Acacia(ImDrawList* dl, float x, float y, float s, ImU32 k, unsigned seed, float lean, int style) {
-    float th = 3.0f * s;
-    if (style == 0) {
-        float h = 44 * s;
-        ImVec2 mid(x + lean * 4 * s, y - h * 0.5f), top(x + lean * 10 * s, y - h);
-        dl->AddQuadFilled(ImVec2(x - th, y), ImVec2(x + th, y), ImVec2(mid.x + th * 0.8f, mid.y), ImVec2(mid.x - th * 0.8f, mid.y), k);
-        dl->AddQuadFilled(ImVec2(mid.x - th * 0.8f, mid.y), ImVec2(mid.x + th * 0.8f, mid.y), ImVec2(top.x + th * 0.5f, top.y), ImVec2(top.x - th * 0.5f, top.y), k);
-        float cy = y - h - 10 * s, cw = 66 * s, ox = lean * 10 * s;
-        dl->AddLine(top, ImVec2(x + ox - cw * 0.62f, cy - 1 * s), k, 2.2f * s);
-        dl->AddLine(top, ImVec2(x + ox + cw * 0.62f, cy - 2 * s), k, 2.2f * s);
-        dl->AddLine(ImVec2(top.x, top.y + 5 * s), ImVec2(x + ox - cw * 0.20f, cy - 3 * s), k, 1.6f * s);
-        dl->AddLine(ImVec2(top.x, top.y + 3 * s), ImVec2(x + ox + cw * 0.25f, cy - 3 * s), k, 1.6f * s);
-        dl->AddLine(ImVec2(x - th * 0.2f + lean * 2 * s, y - h * 0.42f), ImVec2(x + ox - cw * 0.42f, y - h * 0.78f), k, 1.4f * s);
-        Crown(dl, x + ox, cy, cw, s, k, seed, 44);
-    } else {
-        float fh = 22 * s;                                         // the fork
-        ImVec2 fork(x + lean * 3 * s, y - fh);
-        dl->AddQuadFilled(ImVec2(x - th * 1.1f, y), ImVec2(x + th * 1.1f, y), ImVec2(fork.x + th * 0.9f, fork.y), ImVec2(fork.x - th * 0.9f, fork.y), k);
-        ImVec2 lt(x - 26 * s + lean * 6 * s, y - 62 * s), rt(x + 25 * s + lean * 12 * s, y - 48 * s);   // stem tops
-        dl->AddQuadFilled(ImVec2(fork.x - th * 0.9f, fork.y), ImVec2(fork.x + th * 0.2f, fork.y), ImVec2(lt.x + th * 0.4f, lt.y), ImVec2(lt.x - th * 0.4f, lt.y), k);
-        dl->AddQuadFilled(ImVec2(fork.x - th * 0.2f, fork.y), ImVec2(fork.x + th * 0.9f, fork.y), ImVec2(rt.x + th * 0.4f, rt.y), ImVec2(rt.x - th * 0.4f, rt.y), k);
-        float lcy = lt.y - 6 * s, rcy = rt.y - 5 * s, lcw = 40 * s, rcw = 34 * s;
-        dl->AddLine(lt, ImVec2(lt.x - lcw * 0.6f, lcy), k, 1.8f * s); dl->AddLine(lt, ImVec2(lt.x + lcw * 0.55f, lcy), k, 1.8f * s);
-        dl->AddLine(rt, ImVec2(rt.x - rcw * 0.5f, rcy), k, 1.6f * s); dl->AddLine(rt, ImVec2(rt.x + rcw * 0.6f, rcy), k, 1.6f * s);
-        dl->AddLine(ImVec2(fork.x + th * 0.5f, fork.y - 8 * s), ImVec2(x + 30 * s, y - 32 * s), k, 1.3f * s);   // a bare side branch
-        Crown(dl, lt.x, lcy, lcw, s, k, seed, 30);
-        Crown(dl, rt.x, rcy, rcw, s, k, seed, 26);
-    }
-}
-// v223: a small savanna in the header between the title and the version: two groups of trees, the low sun between them
-static void HeaderSavanna(ImDrawList* dl, float x0, float x1, float yTop, float yBase) {
-    float w = x1 - x0, hgt = yBase - yTop;
-    if (w < 200 || hgt < 40) return;
-    float s = hgt / 110.0f * 1.3f;                                    // 30% bigger (v224)
-    if (s * 560 > w) s = w / 560.0f;
-    float cx = (x0 + x1) * 0.5f;
-    { float half = 280 * s; if (cx - half > x0) x0 = cx - half; if (cx + half < x1) x1 = cx + half; w = x1 - x0; }
-    ImVec2 sun(cx, yBase - 18 * s);                                   // the low sun in the middle
-    for (int i = 6; i >= 1; --i) dl->AddCircleFilled(sun, 16 * s * (1 + i * 0.35f), IM_COL32(232, 128, 44, 6 + i * 2), 40);
-    dl->AddCircleFilled(sun, 16 * s, IM_COL32(240, 160, 70, 90), 40);
-    ImU32 k = IM_COL32(16, 10, 7, 225), farK = IM_COL32(40, 26, 17, 170);
-    // ground: a soft ridge, fading out at both ends, with grass tufts
-    ImVec2 pts[64];
-    for (int i = 0; i < 64; ++i) { float t = i / 63.0f; pts[i] = ImVec2(x0 + t * w, yBase - std::sin(t * 3.14159f) * 4 * s + std::sin(t * 23) * 1.0f * s); }
-    for (int i = 0; i < 63; ++i) {
-        float t = i / 62.0f, a = std::sin(t * 3.14159f);
-        dl->AddQuadFilled(pts[i], pts[i + 1], ImVec2(pts[i + 1].x, yBase + 4 * s), ImVec2(pts[i].x, yBase + 4 * s), IM_COL32(16, 10, 7, (int)(225 * a)));
-    }
-    unsigned seed = 31;
-    for (int i = 0; i < 34; ++i) { float t = 0.08f + Rand(seed) * 0.84f, gx = x0 + t * w, gy = yBase - std::sin(t * 3.14159f) * 4 * s;
-        dl->AddLine(ImVec2(gx, gy), ImVec2(gx + (Rand(seed) - 0.5f) * 4 * s, gy - (3 + Rand(seed) * 5) * s), k, 1.0f * s); }
-    // left group: the wide umbrella thorns
-    Acacia(dl, cx - 225 * s, yBase - 1 * s, 0.38f * s, farK, 9, -0.2f, 0);
-    Acacia(dl, cx - 135 * s, yBase - 3 * s, 0.95f * s, k, 17, -0.25f, 0);
-    Acacia(dl, cx - 60 * s, yBase - 3 * s, 0.55f * s, k, 23, 0.3f, 0);
-    // right group: the tall forked trees
-    Acacia(dl, cx + 70 * s, yBase - 3 * s, 0.62f * s, k, 41, -0.2f, 1);
-    Acacia(dl, cx + 150 * s, yBase - 3 * s, 0.95f * s, k, 47, 0.25f, 1);
-    Acacia(dl, cx + 230 * s, yBase - 1 * s, 0.40f * s, farK, 53, 0.1f, 1);
-}
-void TitleBlock(const char* title, const char* subtitle, const char* version) {
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    ImVec2 c = ImGui::GetCursorScreenPos();
-    ImGui::PushFont(g_fonts.title);
-    dl->AddText(ImVec2(c.x + 3, c.y + 3), IM_COL32(0, 0, 0, 160), title);
-    dl->AddText(c, Sand(), title);
-    float th = ImGui::GetTextLineHeight();
-    ImGui::PopFont();
-    ImGui::PushFont(g_fonts.body);
-    dl->AddText(ImVec2(c.x + 2, c.y + th + 2), Faded(), subtitle);
-    float bh = ImGui::GetTextLineHeight();
-    ImGui::PopFont();
-    ImGui::PushFont(g_fonts.small);
-    ImVec2 vs = ImGui::CalcTextSize(version);
-    dl->AddText(ImVec2(c.x + ImGui::GetContentRegionAvail().x - vs.x, c.y + 6), Faded(), version);
-    ImGui::PopFont();
-    {   // the savanna between the title text and the version
-        ImGui::PushFont(g_fonts.title); float tw = ImGui::CalcTextSize(title).x; ImGui::PopFont();
-        ImGui::PushFont(g_fonts.body); float sw = ImGui::CalcTextSize(subtitle).x; ImGui::PopFont();
-        float gap = 40 * (th / 60.0f);
-        float x0 = c.x + (tw > sw ? tw : sw) + gap, x1 = c.x + ImGui::GetContentRegionAvail().x - vs.x - gap;
-        HeaderSavanna(dl, x0, x1, c.y + 2, c.y + th + bh);
-    }
-    ImGui::Dummy(ImVec2(10, th + bh + 8));
-}
+
 bool SidebarButton(const char* label, bool selected) {
     ImGui::PushFont(g_fonts.side);
     ImVec2 c = ImGui::GetCursorScreenPos(); float w = ImGui::GetContentRegionAvail().x, h = ImGui::GetTextLineHeight() * 1.9f;

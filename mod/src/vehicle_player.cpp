@@ -212,6 +212,11 @@ bool MatchesWheeledImpl(uintptr_t impl) {
     Lease sample{};
     return impl && Snapshot(sample) && sample.state.owner.impl==impl && Validate(sample) && StillCurrent(sample);
 }
+DrivingLease CurrentDriver() {
+    Lease sample{};
+    if(!Snapshot(sample)) return {};
+    return {sample.state.owner.havok,sample.state.owner.entity,sample.serial};
+}
 bool IsPublishedHavok(uintptr_t havok){return havok && havok==publishedHavok.load(std::memory_order_acquire);}
 bool MatchesVehiclePhysics(uintptr_t component) {
     return MatchesVehiclePhysics(component,nullptr);

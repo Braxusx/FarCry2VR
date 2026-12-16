@@ -28,3 +28,42 @@ The standalone executable includes the MIT license as a Windows resource.
 [Source](https://github.com/AxioDL/lzokay/tree/db2df1fcbebc2ed06c10f727f72567d40f06a2be) · [License](launcher/third_party/lzokay/LICENSE)
 
 Far Cry® 2 is a trademark of Ubisoft Entertainment. This is an unofficial fan mod.
+
+## FC2 Jackal Fix VR
+
+FC2 Jackal Fix is by Joshhhuaaa and TGP482. Thanks to Boggalog, scubrah,
+FoxAhead (Far Cry 2 Multi Fixer), ThirteenAG (Hooking.Patterns, injector and
+IniReader), and miru (small-object shadows). The source is pinned to
+[e0012c2](https://github.com/TGP482/FC2-JackalFix/tree/e0012c2).
+The ASI also uses safetyhook and Zydis. Their MIT notices and
+the notices for the included helper libraries are in the vendored tree.
+
+- [Jackal Fix MIT license](third_party/FC2-JackalFix/license)
+- [safetyhook MIT license](third_party/FC2-JackalFix/external/injector/safetyhook/LICENSE)
+- [Zydis MIT license](third_party/FC2-JackalFix/external/injector/zydis/LICENSE)
+- [Hooking.Patterns license](third_party/FC2-JackalFix/external/hooking/LICENSE.md)
+- [injector license](third_party/FC2-JackalFix/external/injector/LICENSE)
+- [IniReader license](third_party/FC2-JackalFix/external/inireader/LICENSE)
+- [mINI license](third_party/FC2-JackalFix/external/inireader/mINI/LICENSE)
+- [FileWatch license notice](third_party/FC2-JackalFix/source/includes/FileWatch.hpp)
+MIT License
+
+Copyright (c) 2026 Joshhhuaaa, TGP482
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

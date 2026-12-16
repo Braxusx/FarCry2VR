@@ -1,3 +1,4 @@
+#include "common/gps_pursuit_layout.h"
 #include <atomic>
 #include <functional>
 #include <bitset>
@@ -297,6 +298,13 @@ static void BeginBoltCasing(void*,void*,int);
 static void AfterFire(void*,void*,int);
 }
 static void PumpFeedback();
+static bool MapHandHoldIsCurrent(const Frame& f) {
+    const auto now=GetTickCount64();
+    return f.map && !f.twoHand && f.headValid && f.source.focused && f.source.sequence
+        && now>=f.source.receivedMs && now-f.source.receivedMs<=fc2vr::authority::MaxAgeMs
+        && controls::MapPresentation() && !controls::MonocularOut() && !controls::VehicleMode()
+        && !controls::MenuControls() && !controls::LoadingControls() && !controls::CinematicControls();
+}
 static float PresentationBodyYaw(const Frame& frame);
 void SubmitFrame(const Frame& f) {
     if (!g_csInit) return;
@@ -1854,6 +1862,7 @@ namespace special_reload { static const fc2vr::presentation::NativePistolPose* P
 static bool BoatFreeLeft(const Frame& f);
 namespace late { static inline void UpdateHandSkin(Bone*,Bone*,int,const Frame&,const M4&,const M4*,const std::bitset<512>&); }
 static void RememberPresentation(uint8_t* skel,uint8_t* gfx,Bone* bones,int n,const M4& root,const float* origin,const Frame& frame,uint64_t bodySequence,const fc2vr::presentation::SupportHold& support,const unjam_contact::Applied& contact,bool rightWristPinned,const fc2vr::tracking::Vec3 (&bendHints)[2],const fc2vr::tracking::NativeViewSample& native);
+static void ApplyPaperMapGrip(const uint8_t* skel,Bone* bones,int n,M4* world,const Frame& f);
 static void ApplyThrowableFingers(Bone* bones,int n,M4* world,const Frame& frame);
 static void ApplyManualReloadFingers(Bone* bones,int n,M4* world,const Frame& frame);
 static bool ManualChargingWrist(const Frame& frame,const Bone* bones,int count,int hand,const M4& right,const float* localOrigin,M4& left,float& blend,bool& trigger);
@@ -2255,6 +2264,13 @@ static void Apply(uint8_t* skel) {
             forward[axis]+=g_perm[1][row]*camW.m[row][axis];
         PoseMountedGunner(bones,n,cam,gfx,W,Winv,Read3(forward));
     }
+    // A controller profile event can reset action authority while both the
+    // head and the stored map poses are usable. Keep this local to the solve.
+    const bool keepMapHands=(f.mapRightHeld || f.mapLeftHeld) && f.roomEpoch==roomEpoch && MapHandHoldIsCurrent(f);
+    f.mapRightHeld=keepMapHands && f.mapRightHeld;
+    f.mapLeftHeld=keepMapHands && f.mapLeftHeld;
+    f.handValid=f.handValid || f.mapRightHeld;
+    f.leftValid=f.leftValid || f.mapLeftHeld;
     if (!f.handValid) { InterlockedIncrement(&g_pd.noHand); return; }
     const bool swimming=Swimming();
     const bool monocularFreeLeft=f.map && controls::MonocularOut() && !f.phone;
@@ -2530,6 +2546,7 @@ static void Apply(uint8_t* skel) {
         }
         g_dgForeStep = stepMax;
     }
+    const bool mapArms=KeepMapArmPose(skel,bones,n,f,C,Cinv,Bw,Banim);
     // v213 monocular: its offset relative to the game's animated right hand, once its raise animation has settled
     if (g_monoAt && !g_monoRelValid && g_monoBone >= 0 && g_monoBone < n && g_monoSince && GetTickCount64() - g_monoSince > 700) {
         int b = g_monoBone; M4 O, Bb, ih;
@@ -2977,9 +2994,9 @@ static void Apply(uint8_t* skel) {
     // The native on-foot run clip rotates the GPS wrist relative to the
     // camera. Keep its standing grip in controller space. Grip translation,
     // map angle settings and the native GPS attachment are applied below.
-    if (f.map && controls::LocalMapControls() && !controls::MonocularOut()
+    if (f.map && (controls::LocalMapControls() || f.mapRightHeld) && !controls::MonocularOut()
         && !controls::VehicleMode() && !controls::LoadingControls() && !controls::MenuControls()
-        && f.handAuthority && !f.handSynth) {
+        && ((f.handAuthority && !f.handSynth) || f.mapRightHeld)) {
         static constexpr M4 gpsIdleWrist = {{
             {-0.610528f, 0.497103f, -0.616559f, 0},
             {-0.590003f, 0.233868f, 0.772789f, 0},
@@ -2987,7 +3004,12 @@ static void Apply(uint8_t* skel) {
             {0, 0, 0, 1}
         }};
         M4 inverse;
-        if (Inv(Bw[rh],inverse)) Map=Mul(Mul(inverse,gpsIdleWrist),Am);
+        if (Inv(Bw[rh],inverse)) {
+            Map=Mul(Mul(inverse,gpsIdleWrist),Am);
+            static std::atomic<bool> loggedHeldWrist{false};
+            if(f.mapRightHeld && !loggedHeldWrist.exchange(true))
+                LOG("map right hand: fixed GPS wrist basis applied to held pose");
+        }
     }
     // A long offset from the right wrist amplifies even a small native walk
     // animation. Use the wrist from the same sample as the monocular's mount.
@@ -3473,6 +3495,7 @@ static void Apply(uint8_t* skel) {
                 M4 mapL;
                 const bool haveMapL=MapLeftHold(bones,Mul(handAnim,Cinv),
                     leftHoldsMap && controls::MapControls() && !controls::PhoneOut() && !ReloadActive(),mapL);
+                if(mapArms)handAnim=Banim[hand];
                 const auto leftHold=fc2vr::presentation::SelectLeftHold(leftHoldsMap,grabbing,
                     g_relHave,haveFreeL,haveMapL);
                 const bool freePose=leftHold==fc2vr::presentation::LeftHold::Free;
@@ -3621,12 +3644,12 @@ static void Apply(uint8_t* skel) {
                 && f.lSqueeze<.35f && !ManualAmmoHandBusy() && !controls::PhysicalThrowClaimed(0)
                 && (!g_curWeapon || (g_onHandSince && GetTickCount64()-g_onHandSince>1000));
             M4 oldFore=Bw[fore];
-            const bool settledFore=stableFree && KeepFreeLeftForearm(bones,n,hand,fore,Bw,captureFree);
+            const bool settledFore=!mapArms && stableFree && KeepFreeLeftForearm(bones,n,hand,fore,Bw,captureFree);
             if(settledFore) {
                 M4 inverse;
                 if(Inv(oldFore,inverse)) for(int i=0;i<n && i<512;++i)
                     if(g_armMask[i] && i!=hand && bones[i].parent==fore) Bw[i]=Mul(Mul(Bw[i],inverse),Bw[fore]);
-            } else if (!controls::NormalControls() && g_haveForeRel[side] && (side || leftFree)) {
+            } else if (!mapArms && !controls::NormalControls() && g_haveForeRel[side] && (side || leftFree)) {
                 M4 iaf; bool okf = Inv(Banim[fore], iaf);
                 Bw[fore] = Mul(g_foreRel[side], Bw[hand]);
                 if (okf) for (int i = 0; i < n && i < 512; ++i)
@@ -3768,7 +3791,7 @@ static void Apply(uint8_t* skel) {
                     M4 rel = Mul(Banim[clav], icw); float q[4]; MatQuat(rel, q);
                     float scl[3]; for (int c = 0; c < 3; ++c) scl[c] = sqrtf(rel.m[c][0] * rel.m[c][0] + rel.m[c][1] * rel.m[c][1] + rel.m[c][2] * rel.m[c][2]);
                     double tn = QpcSec(); float dt = lt[side] > 0 ? (float)(tn - lt[side]) : 1.0f; lt[side] = tn;
-                    if (!have[side] || dt > 0.25f) { memcpy(sq[side], q, 16); have[side] = true; }
+                    if (mapArms || !have[side] || dt > 0.25f) { memcpy(sq[side], q, 16); have[side] = true; }
                     else { float o[4]; QuatNlerp(sq[side], q, 1.0f - expf(-dt / g_c.clavSmooth), o); memcpy(sq[side], o, 16); }
                     memcpy(sc[side], scl, 12);
                     M4 r = QuatMat(sq[side]); for (int c = 0; c < 3; ++c) for (int j = 0; j < 3; ++j) r.m[c][j] *= sc[side][c];
@@ -4012,6 +4035,7 @@ static void Apply(uint8_t* skel) {
     if(bowRight && MatchRightFingers(bowRight,bones,n,rh,rightFingers))ApplyRightFingers(bowRight,Bw,rh,rightFingers);
     else if(mortarPinned)ApplyRightFingers(mortarGrip,Bw,rh,rightFingers);
     else ApplyRepairFingers(Bw,rh,rightFingers);
+    ApplyPaperMapGrip(skel,bones,n,Bw,f);
     // write back (model space)
     for (int i = 0; i < n && i < 512; ++i) {
         if(nativeWheel[i]) continue; // byte-exact native model, including opaque fourth-column values
@@ -5571,9 +5595,11 @@ struct MapGripPlane {
     fc2vr::presentation::Matrix reflection{};
     const uint8_t* owner=nullptr;
     DWORD tick=0;
+    fc2vr::tracking::Vec3 lowerLeft{},width{},height{};
 };
 static MapGripPlane mapGrip[2]; // g_cs; native attachment offset and screen plane in wrist space
-static MapGripPlane MapScreenPlane(uint8_t* entity,int wrist,fc2vr::tracking::Vec3 centre,fc2vr::tracking::Vec3 width) {
+static MapGripPlane MapScreenPlane(uint8_t* entity,int wrist,fc2vr::tracking::Vec3 centre,
+                                  fc2vr::tracking::Vec3 width,fc2vr::tracking::Vec3 height={}) {
     using namespace fc2vr::tracking;
     using namespace fc2vr::presentation;
     if(!entity || IsBadReadPtr(entity+0x78,4)) return {};
@@ -5587,7 +5613,57 @@ static MapGripPlane MapScreenPlane(uint8_t* entity,int wrist,fc2vr::tracking::Ve
     const auto c=Read3(centreInWrist),w=Read3(widthInWrist);
     const float length=std::sqrt(DotProduct(w,w));
     if(!detail::Finite(c) || !std::isfinite(length) || length<.01f || DotProduct(c,c)>1.f) return {};
-    return {GripReflection(c,Scale(w,1.f/length)),g_playerEntR,GetTickCount()};
+    float h[3],heightInWrist[3];Put3(h,height);XformDir(offset,h,heightInWrist);
+    const auto edgeHeight=Read3(heightInWrist);
+    const auto lowerLeft=Subtract(c,Scale(Add(w,edgeHeight),.5f));
+    return {GripReflection(c,Scale(w,1.f/length)),g_playerEntR,GetTickCount(),lowerLeft,w,edgeHeight};
+}
+
+static void ApplyPaperMapGrip(const uint8_t* skel,Bone* bones,int n,M4* world,const Frame& f) {
+    using namespace fc2vr::presentation;
+    struct Pose {
+        const uint8_t* skeleton=nullptr;
+        const Bone* bones=nullptr;
+        const uint8_t* player=nullptr;
+        int count=0,wrist=-1;
+        int fingers[15]{};
+        FingerPose grip{};
+        bool ready=false;
+    };
+    static Pose pose;
+    if(!f.map || f.phone || controls::MonocularOut() || controls::VehicleMode()
+        || controls::LoadingControls() || controls::MenuControls()) {
+        pose.ready=false;
+        return;
+    }
+    if(!f.leftValid)return;
+    const auto* player=g_playerEntR;
+    const int wrist=g_slot[20];
+    if(!pose.ready || pose.skeleton!=skel || pose.bones!=bones || pose.count!=n
+        || pose.player!=player || pose.wrist!=wrist) {
+        pose.ready=false;
+        if(!controls::LocalMapControls())return;
+        Lock(); const auto paper=mapGrip[0]; Unlock();
+        if(!player || paper.owner!=player || GetTickCount()-paper.tick>=200
+            || !MatchPlayerFingers(bones,n,wrist,0,pose.fingers))return;
+        M4 inverse;
+        if(!Inv(MountBone(bones[wrist]),inverse))return;
+        FingerPose native;
+        for(unsigned i=0;i<native.size();++i) {
+            const auto local=Mul(MountBone(bones[pose.fingers[i]]),inverse);
+            memcpy(native[i].data(),local.m,64);
+        }
+        if(!PaperMapGrip(native,paper.lowerLeft,paper.width,paper.height,pose.grip))return;
+        pose.skeleton=skel;pose.bones=bones;pose.player=player;pose.count=n;pose.wrist=wrist;
+        pose.ready=true;
+        LOG("paper map: held left edge grip set on %d finger bones",int(pose.grip.size()));
+    }
+    // The final tracked wrist also carries the map attachment. Commit the
+    // same local joints after the locomotion and free-hand pose passes.
+    for(unsigned i=0;i<pose.grip.size();++i) {
+        M4 local;memcpy(local.m,pose.grip[i].data(),64);
+        world[pose.fingers[i]]=Mul(local,world[wrist]);
+    }
 }
 static void ClearMapPanels() {
     // Only the game owner writes these ticks. Most frames have no map out.
@@ -5651,11 +5727,12 @@ static void MapClockUpdate(const Frame& f, uint8_t* pd, const std::function<void
     float ul[3], dl[3], dr[3];
     if (!bonePos(*(uint32_t*)(st + 0xB8), ul) || !bonePos(*(uint32_t*)(st + 0xC0), dl) || !bonePos(*(uint32_t*)(st + 0xC4), dr)) {
         static int nl = 0; if (nl++ < 3) LOG("map clock: map corner bones not found (%d bones)", n); return; }
-    if(f.leftHanded && !controls::MonocularOut() && controls::LocalMapControls() && !controls::VehicleMode()) {
+    if(!controls::MonocularOut() && controls::LocalMapControls() && !controls::VehicleMode()) {
         using namespace fc2vr::tracking;
-        auto paper=MapScreenPlane(ent,g_slot[20],Scale(Add(Read3(ul),Read3(dr)),.5f),Subtract(Read3(dr),Read3(dl)));
+        const auto paper=MapScreenPlane(ent,g_slot[20],Scale(Add(Read3(ul),Read3(dr)),.5f),
+            Subtract(Read3(dr),Read3(dl)),Subtract(Read3(ul),Read3(dl)));
         MapGripPlane gps;
-        auto* gg=GpsGfx();
+        auto* gg=f.leftHanded ? GpsGfx() : nullptr;
         if(gg && gpsEntity) {
             auto* gpsSk=((Sk_t)(*(void***)gg)[0x78/4])(gg,nullptr);
             if(gpsSk && !IsBadReadPtr(gpsSk+0x20,16) && *(int*)(gpsSk+0x2C)==9) {
@@ -6229,6 +6306,7 @@ static uintptr_t dashboardSeatGraphics;
 static uint64_t dashboardVehicle;
 static DWORD dashboardSettled;
 static DWORD dashboardTick;
+static uint8_t* dashboardGpsGraphics; // g_cs
 static void SampleDashboardGps(uint8_t* pawn,uint8_t* pd) {
     if(!gameaddr::Verified())return;
     auto pointer=[](uint8_t* base, unsigned offset)->uint8_t* {
@@ -6246,6 +6324,7 @@ static void SampleDashboardGps(uint8_t* pawn,uint8_t* pd) {
     const uint64_t id=vehicle && !IsBadReadPtr(vehicle,sizeof *vehicle) ? (uint64_t(vehicle->idHi)<<32)|vehicle->idLo : 0;
     const DWORD now=GetTickCount();
     Lock();
+    dashboardGpsGraphics=gfx;
     if(id!=dashboardVehicle || uintptr_t(seat)!=dashboardSeatGraphics) {
         dashboardVehicle=id;
         dashboardSeatGraphics=uintptr_t(seat);
@@ -6284,30 +6363,40 @@ bool DashboardGpsMatrix(const fc2vr::tracking::BodyPose& seat,float out[16]) {
     return ok;
 }
 static bool MirrorDashboardPad(const Bone* bones,int count,int role,fc2vr::tracking::Vec3& pad);
-bool DashboardThumb(const fc2vr::tracking::BodyPose& seat,int hand,
-                    fc2vr::tracking::Vec3& pad) {
-    if(unsigned(hand)>=2 || !seat.valid || seat.graphics!=uintptr_t(g_playerGfx) || seat.skeleton!=uintptr_t(g_playerSkel))return false;
+unsigned DashboardFingertips(const fc2vr::tracking::BodyPose& seat,int hand,
+                             fc2vr::tracking::Vec3 (&tips)[2]) {
+    if(unsigned(hand)>=2 || !seat.valid || seat.graphics!=uintptr_t(g_playerGfx) || seat.skeleton!=uintptr_t(g_playerSkel))return 0;
     const auto* skeleton=reinterpret_cast<const uint8_t*>(seat.skeleton);
-    if(IsBadReadPtr(skeleton+0x20,16))return false;
+    if(IsBadReadPtr(skeleton+0x20,16))return 0;
     const int count=*(const int*)(skeleton+0x2C);
     const auto* bones=*(const Bone*const*)(skeleton+0x20);
-    if(!bones || count<=0 || count>512 || IsBadReadPtr(bones,count*sizeof(Bone)))return false;
-    constexpr uint32_t distal[]={0xc75fceb2,0xa35d5751};
-    constexpr uint32_t middle[]={0xb058fe24,0xd45a67c7};
-    for(int i=0;i<count;++i) {
+    if(!bones || count<=0 || count>512 || IsBadReadPtr(bones,count*sizeof(Bone)))return 0;
+
+    using namespace fc2vr::tracking;
+    const auto& hashes=fc2vr::presentation::PlayerFingerHashes;
+    constexpr int distal[]={14,2};
+    const bool mirrored=fc2vr::handedness::LeftHanded();
+    const auto& m=seat.root;
+    unsigned valid=0;
+    for(int i=0;i<count && valid!=3;++i) {
         const int parent=bones[i].parent;
-        if(bones[i].hash!=distal[hand] || parent<0 || parent>=count || bones[parent].hash!=middle[hand])continue;
-        using namespace fc2vr::tracking;
-        const Vec3 joint=Read3(bones[i].model+12);
-        Vec3 local=Add(joint,Scale(Subtract(joint,Read3(bones[parent].model+12)),.45f));
-        if(fc2vr::handedness::LeftHanded() && !MirrorDashboardPad(bones,count,hand,local)) return false;
-        const auto& m=seat.root;
-        pad={local.x*m[0]+local.y*m[4]+local.z*m[8]+m[12],
-             local.x*m[1]+local.y*m[5]+local.z*m[9]+m[13],
-             local.x*m[2]+local.y*m[6]+local.z*m[10]+m[14]};
-        return std::isfinite(pad.x) && std::isfinite(pad.y) && std::isfinite(pad.z);
+        if(parent<0 || parent>=count)continue;
+        for(unsigned tip=0;tip<std::size(distal);++tip) {
+            if((valid&(1u<<tip)) || bones[i].hash!=hashes[distal[tip]][hand]
+               || bones[parent].hash!=hashes[distal[tip]-1][hand]) continue;
+            const Vec3 joint=Read3(bones[i].model+12);
+            Vec3 local=Add(joint,Scale(Subtract(joint,Read3(bones[parent].model+12)),.45f));
+            if(mirrored && !MirrorDashboardPad(bones,count,hand,local)) continue;
+            const Vec3 point{local.x*m[0]+local.y*m[4]+local.z*m[8]+m[12],
+                             local.x*m[1]+local.y*m[5]+local.z*m[9]+m[13],
+                             local.x*m[2]+local.y*m[6]+local.z*m[10]+m[14]};
+            if(std::isfinite(point.x) && std::isfinite(point.y) && std::isfinite(point.z)) {
+                tips[tip]=point;
+                valid|=1u<<tip;
+            }
+        }
     }
-    return false;
+    return valid;
 }
 static void HandInteract(uint8_t* pawn, uint8_t* pd) {
     static bool blockedBefore=false;
@@ -8513,7 +8602,7 @@ static bool PhysicalScopeEligible(uintptr_t weapon,uintptr_t graphics) {
     Unlock();return ok;
 }
 #include "arms_late.inl"
-// Match the free thumb pad to the same wrist and reflection plane that produced the visible glove.
+// Match the fingertips to the wrist and reflection plane that produced the visible glove.
 static bool MirrorDashboardPad(const Bone* bones,int count,int role,fc2vr::tracking::Vec3& pad) {
     using namespace fc2vr::tracking;
     Lock();
@@ -8530,8 +8619,18 @@ static bool MirrorDashboardPad(const Bone* bones,int count,int role,fc2vr::track
     return valid;
 }
 // ---------------------------------------------------------------- install
+#if defined(FC2VR_PURSUIT_TRACE)
+#include "arms_pursuit_trace.inl"
+#endif
+#include "arms_gps_pursuit.inl"
+
 void Install(uintptr_t base, const Config& c, PatchFn patch) {
     g_base = base; g_c = c;
+#if defined(FC2VR_PURSUIT_TRACE)
+    pursuit_trace::Install(patch);
+#else
+    gps_pursuit::Install(patch);
+#endif
     LOG("parity-115: shared GOG/Steam notebook, presentation, interaction and motion profiles");
     InterlockedExchange(&g_notebookGripValue,c.gripInteract!=0);
     InterlockedExchange(&g_notebookGripRequest,-1);

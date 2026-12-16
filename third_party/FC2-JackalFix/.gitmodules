@@ -1,0 +1,18 @@
+[submodule "external/hooking"]
+	path = external/hooking
+	url = https://github.com/ThirteenAG/Hooking.Patterns
+[submodule "external/inireader"]
+	path = external/inireader
+	url = https://github.com/ThirteenAG/IniReader
+[submodule "external/injector"]
+	path = external/injector
+	url = https://github.com/ThirteenAG/injector
+[submodule "external/imgui"]
+	path = external/imgui
+	url = https://github.com/ocornut/imgui
+[submodule "external/SDL"]
+	path = external/SDL
+	url = https://github.com/libsdl-org/SDL
+[submodule "external/smaa"]
+	path = external/smaa
+	url = https://github.com/iryoku/smaa

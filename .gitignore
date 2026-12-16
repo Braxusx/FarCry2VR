@@ -7,3 +7,29 @@ launcher/payload/*.exe
 *.o
 *.res
 __pycache__/
+
+/launcher/payload/FC2JackalFixVR.asi
+
+# NVIDIA DLSS runtime and NGX SDK: release payload only, never in git
+**/nvngx_*.dll
+**/nvsdk_ngx*
+**/NGX/
+**/DLSS_SDK/
+# Game audio and other Ubisoft-derived assets
+*.wav
+*.ogg
+*.sbao
+*.spk
+*.fat
+*.dat
+# Local test output
+*.log
+**/captures/
+**/CloudCaptureReview/
+**/DeployBackups/
+**/Final Build*/
+# Build outputs
+*.asi
+mod/build_msvc/
+third_party/FC2-JackalFix/bin/
+third_party/FC2-JackalFix/build/

@@ -3,6 +3,18 @@
 #include <cstdint>
 // Vehicle radio input, kept free of game and Windows code so it can be tested on its own.
 namespace fc2vr::radio {
+constexpr float DashboardContact = .021f;
+constexpr float DashboardRelease = .025f;
+
+// Ignore unavailable fingertips. A tie prefers the thumb, the original input.
+inline int NearestDashboardTip(unsigned valid, const float (&distanceSquared)[2]) {
+    int nearest=-1;
+    for(int tip=0;tip<2;++tip)
+        if((valid&(1u<<tip)) && std::isfinite(distanceSquared[tip])
+           && (nearest<0 || distanceSquared[tip]<distanceSquared[nearest])) nearest=tip;
+    return nearest;
+}
+
 
 // A station step is a deliberate hold of the right stick straight up or straight down.
 // Entering needs |y| >= 0.8 with |x| <= 0.2 (about 14 degrees either side of vertical, and

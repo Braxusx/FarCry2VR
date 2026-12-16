@@ -29,7 +29,7 @@ struct World {
     Source source{};
     uint64_t handle=0;
     Matrix raw{},wristLocal{};
-    Vec3 fraction{};
+    Vec3 fraction{},gpsSeat{};
     int side=1;
     bool nested=false, wristBoundOnly=false;
     ReloadAmmoPresentation shell{};
@@ -194,16 +194,20 @@ static bool PresentationOwnerMatches(const Source& s) {
     return !render.bonePubRoot && !render.bonePubSequence;
 }
 static bool Compatible(const Source& s, bool hudLayer=false) {
+    const auto now=GetTickCount64();
+    const bool sameMap=s.frame.map && render.map;
+    const bool heldLeft=sameMap && (s.frame.mapLeftHeld || render.mapLeftHeld);
+    const bool heldRight=sameMap && (s.frame.mapRightHeld || render.mapRightHeld);
     if(freecam::Active() || !(eye || (hudLayer && ready)) || !render.valid || !PresentationOwnerMatches(s)
         || s.frame.roomEpoch!=render.roomEpoch || s.frame.boatDriver!=render.boatDriver
-        || !fc2vr::authority::Fresh(s.frame.source,render.source,GetTickCount64(),0)) return false;
+        || !fc2vr::authority::Fresh(s.frame.source,render.source,now,heldLeft ? -1 : 0)) return false;
     if(s.frame.boatDriver)
         return BoatFreeLeft(s.frame) && BoatFreeLeft(render) && s.frame.runtimePalm[0]==render.runtimePalm[0];
     return s.frame.weapon==render.weapon
         && s.frame.runtimePalm[0]==render.runtimePalm[0] && s.frame.runtimePalm[1]==render.runtimePalm[1]
-        && s.frame.twoHand==render.twoHand && s.frame.map==render.map && s.frame.phone==render.phone && s.frame.leftValid && render.leftValid
+        && s.frame.twoHand==render.twoHand && s.frame.map==render.map && s.frame.phone==render.phone && s.frame.leftValid && (render.leftValid || render.mapLeftHeld)
         && s.frame.headValid && render.headValid && !s.frame.bonePubSeat
-        && fc2vr::authority::Fresh(s.frame.source,render.source,GetTickCount64(),1);
+        && (heldRight || fc2vr::authority::Fresh(s.frame.source,render.source,now,1));
 }
 static bool CompatibleChest(const Source& s) {
     return eye && render.valid && PresentationOwnerMatches(s)
@@ -678,6 +682,7 @@ static void __fastcall Publish(uint8_t* gfx,void* edx) {
     if(!worldMatches&&!weaponParts)return;
     AttachmentSource nested{};
     if(!direct && !MapChildAttachment(ent,hand,nested,loadedRound))return;
+    const auto gpsSeat=(!direct && map && !loadedRound) ? HandheldMarkerSeat(nested,world) : Vec3{};
     auto parts=*(uint8_t***)(gfx+0x30);const unsigned count=*(unsigned*)(gfx+0x34);
     if(!parts || !count || count>32 || IsBadReadPtr(parts,count*4)) return;
     Lock();const Source* match=nullptr;const Source* support=nullptr;bool ambiguous=false;int side=-1;
@@ -787,7 +792,7 @@ static void __fastcall Publish(uint8_t* gfx,void* edx) {
             auto& w=(direct||loadedRound) ? worlds[worldNext++%Resources] : markerWorlds[markerWorldNext++%MarkerResources];
             w.wristBoundOnly=!ordinary&&!detached;
             w.source=w.wristBoundOnly || (detached&&!launcherRound&&!mortarRound)?*support:*match;
-            w.handle=handle;w.raw=raw;w.fraction=fraction;
+            w.handle=handle;w.raw=raw;w.fraction=fraction;w.gpsSeat=gpsSeat;
             w.holsterGraphics=holster?gfx:nullptr;
             if(holster) {
                 const auto& chest=match->chestWorld;
@@ -924,6 +929,9 @@ static void PresentWorld(uint8_t* resource,const uint64_t* handle,unsigned slot)
                     } else {
                         auto relative=fromWrist?Multiply(match->wristLocal,match->source.handWorld[1])
                             :match->shell.active?match->source.handWorld[0]:raw;
+                        relative[12]+=match->gpsSeat.x;
+                        relative[13]+=match->gpsSeat.y;
+                        relative[14]+=match->gpsSeat.z;
                         if(match->holsterGraphics) {
                             relative[12]+=match->holsterShift.x;relative[13]+=match->holsterShift.y;relative[14]+=match->holsterShift.z;
                         }
@@ -1291,8 +1299,11 @@ void PreparePresentation(bool enabled) {
     // proves the independent local rig, source freshness and native provenance
     // in PresentationOwnerMatches/Compatible before applying any correction.
     const bool boat=BoatFreeLeft(f);
-    late::ready=f.valid && f.leftValid && f.headValid && f.leftAuthority && f.headAuthority && f.bonePubValid
-        && (boat || (f.handValid && f.handAuthority && !f.bonePubSeat && late::ModeAllowed(f)));
+    const bool keepMapHands=(f.mapRightHeld || f.mapLeftHeld) && MapHandHoldIsCurrent(f);
+    const bool leftReady=(f.leftValid && f.leftAuthority) || (keepMapHands && f.mapLeftHeld);
+    const bool rightReady=(f.handValid && f.handAuthority) || (keepMapHands && f.mapRightHeld);
+    late::ready=f.valid && leftReady && f.headValid && f.headAuthority && f.bonePubValid
+        && (boat || (!f.bonePubSeat && late::ModeAllowed(f) && rightReady));
     if(late::ready && !boat && !reloadBlocksShot)late::recoilDraw=SampleDrawRecoil(f);
     static ULONGLONG last=0;const auto now=GetTickCount64();
     if(now-last>5000) { last=now;LOG("interaction-21 late presentation: ready=%d twoHand=%d map=%d phone=%d worker=%ld/%ld skin=%ld supported=%ld mapSkin=%ld phoneSkin=%ld gadgetDraws=%ld worldSources=%ld/%ld worldDraws=%ld left=%ld right=%ld overlaySources=%ld/%ld overlayLeft=%ld overlayRight=%ld markerSources=%ld markerDraws=%ld screenDepth=%ld boatLeft=%ld",late::ready,f.twoHand,f.map,f.phone,
@@ -1304,8 +1315,17 @@ void PreparePresentation(bool enabled) {
         }
     }
 }
-void BeginPresentationEye() { late::eye=late::ready; }
-void EndPresentationEye() { late::eye=false; }
+void BeginPresentationEye() {
+    late::eye=late::ready;
+    late::collectingEyeMapScreen=controls::MapPresentation() && !controls::VehicleMode()
+        && !controls::MonocularOut() && !controls::PhoneOut();
+    if(late::collectingEyeMapScreen || GpsPursuitEnabled())
+        for(auto& screen:late::eyeMapScreens) screen={};
+}
+void EndPresentationEye() {
+    late::eye=false;
+    late::collectingEyeMapScreen=false;
+}
 static void InstallPresentation(PatchFn patch) {
     if(!gameaddr::Verified() || !g_c.weaponInHand) return;
     const uint8_t pro6[]={0x55,0x8B,0xEC,0x83,0xE4,0xF0};
