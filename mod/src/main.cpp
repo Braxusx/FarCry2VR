@@ -1251,6 +1251,24 @@ static bool Load(bool allowNpc) {
         setColorFilterQuery(+[]() -> BOOL { return arms::BrownColourFilterRemovalActive() ? TRUE : FALSE; });
         LOG("Jackal Fix VR: live brown colour filter priority registered");
     }
+    using ColorFilterTrace = void (__cdecl*)(BOOL, float, float, float);
+    using SetColorFilterTrace = void (__cdecl*)(ColorFilterTrace);
+    const auto setColorFilterTrace = reinterpret_cast<SetColorFilterTrace>(
+        reinterpret_cast<uintptr_t>(GetProcAddress(plugin, "FC2JackalFixVR_SetColorFilterTrace")));
+    if (g_cfg.enable && setColorFilterTrace) {
+        setColorFilterTrace(+[](BOOL overrideActive, float prior, float saved, float effective) {
+            struct Sample { bool seen = false; BOOL overrideActive = FALSE; float saved = 0; };
+            static thread_local Sample previous[3];
+            const int eye = g_renderEye == 0 || g_renderEye == 1 ? g_renderEye : -1;
+            auto& sample = previous[eye + 1];
+            if (sample.seen && sample.overrideActive == overrideActive && sample.saved == saved) return;
+            sample = {true, overrideActive, saved};
+            static std::atomic<unsigned> count{0};
+            if (count.fetch_add(1, std::memory_order_relaxed) < 48)
+                LOG("colour trace: adaptive bloom eye=%d override=%d prior=%.3f saved=%.3f effective=%.3f",
+                    eye, int(overrideActive), prior, saved, effective);
+        });
+    }
     rewrite=shader;
     const void* optionsSite=notebook::OptionsBuildSite();
     const auto cascadeSize = g_cfg.enable ? g_cfg.shadowMapSize : 0;

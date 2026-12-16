@@ -114,19 +114,38 @@ BOOL APIENTRY DllMain(HMODULE, DWORD, LPVOID)
 edit("source/dllmain.cpp", entry)
 
 def saturation_vr(text):
+    text = replace("import settings;", "import settings;\nimport logging;")(text)
     text = replace("static std::atomic<float> fSaturation{ 0.5f };", """static std::atomic<float> fSaturation{ 0.5f };
 using ColorFilterQuery = BOOL (__cdecl*)();
 static std::atomic<ColorFilterQuery> colorFilterQuery{ nullptr };
+using ColorFilterTrace = void (__cdecl*)(BOOL, float, float, float);
+static std::atomic<ColorFilterTrace> colorFilterTrace{ nullptr };
 
 extern "C" __declspec(dllexport) void __cdecl FC2JackalFixVR_SetColorFilterQuery(ColorFilterQuery query)
 {
     colorFilterQuery.store(query, std::memory_order_release);
+}
+
+extern "C" __declspec(dllexport) void __cdecl FC2JackalFixVR_SetColorFilterTrace(ColorFilterTrace trace)
+{
+    colorFilterTrace.store(trace, std::memory_order_release);
 }""")(text)
-    return replace(
+    text = replace(
+        "            if (!pBloom)\n                return;",
+        '            if (!pBloom)\n            {\n                LogWarn("Colour trace: adaptive bloom signature missing");\n                return;\n            }')(text)
+    text = replace(
         "                *reinterpret_cast<float*>(pSettings + nSettingsSaturation) = fSaturation.load(std::memory_order_relaxed);",
         """                const auto query = colorFilterQuery.load(std::memory_order_acquire);
-                const float saturation = query && query() ? 1.0f : fSaturation.load(std::memory_order_relaxed);
-                *reinterpret_cast<float*>(pSettings + nSettingsSaturation) = saturation;""")(text)
+                const BOOL overrideActive = query ? query() : FALSE;
+                const float saved = fSaturation.load(std::memory_order_relaxed);
+                const float effective = overrideActive ? 1.0f : saved;
+                auto& saturation = *reinterpret_cast<float*>(pSettings + nSettingsSaturation);
+                if (const auto trace = colorFilterTrace.load(std::memory_order_acquire))
+                    trace(overrideActive, saturation, saved, effective);
+                saturation = effective;""")(text)
+    return replace("            BindFloat(fSaturation, PREF_SATURATION);",
+                   '            LogInfo("Colour trace: adaptive bloom hook installed={}", static_cast<bool>(SaturationHook));\n'
+                   "            BindFloat(fSaturation, PREF_SATURATION);")(text)
 
 edit("source/graphics/saturation.ixx", saturation_vr)
 
