@@ -17,7 +17,7 @@ ui/settingspanel ui/hudfixes ui/menucursor gameplay/hudfadeout gameplay/hitindic
 input/controllerprompts input/custombinds input/gamepads input/inputdevice input/inputtoggles
 input/keylabels input/looksensitivity input/mousespeed input/vibration
 system/affinity system/focuspause system/largeaddressaware core/updatecheck core/framecapture
-graphics/consolegamma graphics/smaa graphics/shadowresolution content/jackaltapes content/bonuscontent""".split()
+graphics/consolegamma graphics/rimlighting graphics/smaa graphics/shadowresolution content/jackaltapes content/bonuscontent""".split()
 
 def edit(relative, fn):
     path = stage / relative
@@ -121,6 +121,11 @@ static std::atomic<ColorFilterQuery> colorFilterQuery{ nullptr };
 using ColorFilterTrace = void (__cdecl*)(BOOL, float, float, float);
 static std::atomic<ColorFilterTrace> colorFilterTrace{ nullptr };
 
+extern "C" __declspec(dllexport) float __cdecl FC2JackalFixVR_GetSaturation()
+{
+    return fSaturation.load(std::memory_order_relaxed);
+}
+
 extern "C" __declspec(dllexport) void __cdecl FC2JackalFixVR_SetColorFilterQuery(ColorFilterQuery query)
 {
     colorFilterQuery.store(query, std::memory_order_release);
@@ -143,9 +148,11 @@ extern "C" __declspec(dllexport) void __cdecl FC2JackalFixVR_SetColorFilterTrace
                 if (const auto trace = colorFilterTrace.load(std::memory_order_acquire))
                     trace(overrideActive, saturation, saved, effective);
                 saturation = effective;""")(text)
-    return replace("            BindFloat(fSaturation, PREF_SATURATION);",
-                   '            LogInfo("Colour trace: adaptive bloom hook installed={}", static_cast<bool>(SaturationHook));\n'
-                   "            BindFloat(fSaturation, PREF_SATURATION);")(text)
+    text = replace("            BindFloat(fSaturation, PREF_SATURATION);",
+                   '            LogInfo("Colour trace: adaptive bloom hook installed={}", static_cast<bool>(SaturationHook));')(text)
+    return replace("            // Adaptive bloom pass prologue;",
+                   "            BindFloat(fSaturation, PREF_SATURATION);\n\n"
+                   "            // Adaptive bloom pass prologue;")(text)
 
 edit("source/graphics/saturation.ixx", saturation_vr)
 
@@ -206,7 +213,8 @@ edit("source/graphics/shadowfilter.ixx", shadow)
 def menu(text):
     text = re.sub(r'    Enumeration\(L"Shadow Resolution".*?ShadowResolutionValues, ShadowResolutionLabels\),\n', "", text, flags=re.S)
     text = re.sub(r'    Range  \(L"Mouse Look Sensitivity".*?L"%\.1f"\),\n', "", text, flags=re.S)
-    return strip_lines(text, ['Boolean(L"SMAA"', 'Boolean(L"Console Gamma"', 'Boolean(L"Mouse Speed Cap"',
+    text = replace('    { PREF_RIMLIGHTING,             1   },\n', '')(text)
+    return strip_lines(text, ['Boolean(L"SMAA"', 'Boolean(L"Console Gamma"', 'Boolean(L"Rim Lighting"', 'Boolean(L"Mouse Speed Cap"',
         'BooleanFloat(L"Sprint Turn Modifier"', 'Boolean(L"Aim Toggle"', 'Boolean(L"Sprint Toggle"',
         'Boolean(L"Hit Indicators"', 'Boolean(L"Custom Binds"', 'Enumeration(L"HUD Fade Out"',
         'Enumeration(L"HUD Offsets"', 'Enumeration(L"CPU Affinity"', 'Boolean    (L"Large Address Aware"',

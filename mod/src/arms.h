@@ -233,6 +233,9 @@ inline bool TorsoAnchor(const Frame& f,fc2vr::tracking::Vec3& out) {
 typedef bool (*PatchFn)(uintptr_t target, const uint8_t* expect, size_t n, void* hook, void** tramp);
 void Install(uintptr_t base, const Config& c, PatchFn patch);
 bool BrownColourFilterRemovalActive();
+void ApplyNotebookLighting(bool removeColourFilter, bool removeRimLight);
+struct EnvironmentColourGrade { float red = 0, green = 0, blue = 0, contrast = 0; };
+EnvironmentColourGrade ReadEnvironmentColourGrade();
 void SetWeaponKey(uint32_t k);     // current weapon type id (HUD reticle element name), 0 = unknown
 void SetIniPath(const char* p);    // fc2vr.ini: saved weapon holds [Holds]
 void SubmitFrame(const Frame& f);

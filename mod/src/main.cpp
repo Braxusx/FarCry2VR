@@ -1155,6 +1155,10 @@ static bool g_freecamNearPass=false;
 static inline bool FreecamHideNearDraw();
 static ID3D10Device* g_dev10 = nullptr;
 static int g_renderEye = -1;   // eye whose scene is being rendered (-1 = none)
+static thread_local bool g_trackEyeColour = false;
+static thread_local bool g_nativeEyeColour = false;
+static thread_local bool g_fallbackEyeColour = false;
+static float (__cdecl* g_jackalSaturation)() = nullptr;
 static int g_eyeSize[2] = { 0, 0 };
 static int g_outSize[2] = { 0, 0 };   // DLSS upscaling: the shown eye size (the eyes render g_eyeSize); 0 = same size
 static bool g_upscale = false;
@@ -1257,6 +1261,7 @@ static bool Load(bool allowNpc) {
         reinterpret_cast<uintptr_t>(GetProcAddress(plugin, "FC2JackalFixVR_SetColorFilterTrace")));
     if (g_cfg.enable && setColorFilterTrace) {
         setColorFilterTrace(+[](BOOL overrideActive, float prior, float saved, float effective) {
+            if (g_trackEyeColour) g_nativeEyeColour = true;
             struct Sample { bool seen = false; BOOL overrideActive = FALSE; float saved = 0; };
             static thread_local Sample previous[3];
             const int eye = g_renderEye == 0 || g_renderEye == 1 ? g_renderEye : -1;
@@ -1278,6 +1283,9 @@ static bool Load(bool allowNpc) {
         return false;
     }
     if (optionsSite) notebook::SetOptionsExtension(append);
+    if (g_cfg.enable && setColorFilterTrace)
+        g_jackalSaturation = reinterpret_cast<decltype(g_jackalSaturation)>(
+            reinterpret_cast<uintptr_t>(GetProcAddress(plugin, "FC2JackalFixVR_GetSaturation")));
     const bool active=npc()!=FALSE;
     LOG("Jackal Fix VR: plugin initialized; VR shadow size override=%d; NPC support hook=%d",cascadeSize,int(active));
     return active;
@@ -4138,14 +4146,28 @@ static float CentreLuma(ID3D10Texture2D* t) {
 static ID3D10Texture2D* g_convTex = nullptr; static ID3D10RenderTargetView* g_convRtv = nullptr; static ID3D10ShaderResourceView* g_convSrv = nullptr; static ID3D10Texture2D* g_convSrc = nullptr;
 static ID3D10VertexShader* g_convVs = nullptr; static ID3D10PixelShader* g_convPs = nullptr; static ID3D10StateBlock* g_convSb = nullptr;
 static ID3D10DepthStencilState* g_convDss = nullptr; static ID3D10RasterizerState* g_convRs = nullptr; static ID3D10BlendState* g_convBs = nullptr; static bool g_convBad = false;
-static ID3D10Texture2D* ConvertScene(ID3D10Texture2D* src, DXGI_FORMAT outFmt) {
+static ID3D10Buffer* g_convConstants = nullptr;
+struct SceneGrade {
+    arms::EnvironmentColourGrade environment;
+    float saturation = 1, enabled = 0, unused[2]{};
+};
+static_assert(sizeof(SceneGrade) == 32);
+static ID3D10Texture2D* ConvertScene(ID3D10Texture2D* src, DXGI_FORMAT outFmt, const SceneGrade& grade = {}) {
     if (!src || g_convBad || !g_dev10) return nullptr;
     D3D10_TEXTURE2D_DESC sd; src->GetDesc(&sd);
     if (!g_convVs) {
         g_convBad = true;
         static const char k[] = "Texture2D t : register(t0);\n"
             "void vs(uint id : SV_VertexID, out float4 p : SV_Position) { float2 u = float2((id << 1) & 2, id & 2); p = float4(u * float2(2, -2) + float2(-1, 1), 0, 1); }\n"
-            "float4 ps(float4 p : SV_Position) : SV_Target { return float4(saturate(t.Load(int3(p.xy, 0)).rgb), 1); }\n";
+            "cbuffer Params : register(b0) { float4 remapContrast; float4 saturationMode; };\n"
+            "float4 ps(float4 p : SV_Position) : SV_Target {\n"
+            "  float4 c = t.Load(int3(p.xy, 0));\n"
+            "  if (saturationMode.y == 0) return float4(saturate(c.rgb), 1);\n"
+            "  float3 rgb = c.rgb * (1 + remapContrast.rgb);\n"
+            "  rgb = (rgb - 0.5) * (1 + remapContrast.a) + 0.5;\n"
+            "  float grey = dot(rgb, float3(0.2126, 0.7152, 0.0722));\n"
+            "  return float4(saturate(lerp(grey.xxx, rgb, saturationMode.x)), c.a);\n"
+            "}\n";
         HMODULE dc = LoadLibraryW(L"d3dcompiler_47.dll");
         typedef HRESULT (WINAPI* Comp_t)(const void*, SIZE_T, const char*, const void*, void*, const char*, const char*, UINT, UINT, ID3D10Blob**, ID3D10Blob**);
         Comp_t comp = dc ? (Comp_t)GetProcAddress(dc, "D3DCompile") : nullptr;
@@ -4157,6 +4179,11 @@ static ID3D10Texture2D* ConvertScene(ID3D10Texture2D* src, DXGI_FORMAT outFmt) {
         D3D10_DEPTH_STENCIL_DESC dd = {}; ok = ok && SUCCEEDED(g_dev10->CreateDepthStencilState(&dd, &g_convDss));
         D3D10_RASTERIZER_DESC rd = {}; rd.FillMode = D3D10_FILL_SOLID; rd.CullMode = D3D10_CULL_NONE; rd.DepthClipEnable = TRUE; ok = ok && SUCCEEDED(g_dev10->CreateRasterizerState(&rd, &g_convRs));
         D3D10_BLEND_DESC bl = {}; for (int i = 0; i < 8; ++i) bl.RenderTargetWriteMask[i] = D3D10_COLOR_WRITE_ENABLE_ALL; ok = ok && SUCCEEDED(g_dev10->CreateBlendState(&bl, &g_convBs));
+        D3D10_BUFFER_DESC constants{};
+        constants.ByteWidth = sizeof(SceneGrade);
+        constants.Usage = D3D10_USAGE_DEFAULT;
+        constants.BindFlags = D3D10_BIND_CONSTANT_BUFFER;
+        ok = ok && SUCCEEDED(g_dev10->CreateBuffer(&constants, nullptr, &g_convConstants));
         typedef HRESULT (WINAPI* CreateSB_t)(ID3D10Device*, D3D10_STATE_BLOCK_MASK*, ID3D10StateBlock**); typedef HRESULT (WINAPI* MaskAll_t)(D3D10_STATE_BLOCK_MASK*);
         HMODULE d10 = GetModuleHandleW(L"d3d10.dll"); if (!d10) d10 = LoadLibraryW(L"d3d10.dll");
         CreateSB_t csb = d10 ? (CreateSB_t)GetProcAddress(d10, "D3D10CreateStateBlock") : nullptr; MaskAll_t mall = d10 ? (MaskAll_t)GetProcAddress(d10, "D3D10StateBlockMaskEnableAll") : nullptr;
@@ -4171,17 +4198,43 @@ static ID3D10Texture2D* ConvertScene(ID3D10Texture2D* src, DXGI_FORMAT outFmt) {
     }
     if (g_convSrc != src) { if (g_convSrv) g_convSrv->Release(); g_convSrv = nullptr; g_convSrc = nullptr;
         if (FAILED(g_dev10->CreateShaderResourceView(src, nullptr, &g_convSrv))) { g_convSrv = nullptr; return nullptr; } g_convSrc = src; }
-    g_convSb->Capture();
+    if (FAILED(g_convSb->Capture())) return nullptr;
     g_dev10->OMSetRenderTargets(1, &g_convRtv, nullptr);
     D3D10_VIEWPORT vp = { 0, 0, sd.Width, sd.Height, 0, 1 }; g_dev10->RSSetViewports(1, &vp);
     g_dev10->IASetInputLayout(nullptr); g_dev10->IASetPrimitiveTopology(D3D10_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     g_dev10->VSSetShader(g_convVs); g_dev10->GSSetShader(nullptr); g_dev10->PSSetShader(g_convPs);
     g_dev10->PSSetShaderResources(0, 1, &g_convSrv);
+    g_dev10->UpdateSubresource(g_convConstants, 0, nullptr, &grade, 0, 0);
+    g_dev10->PSSetConstantBuffers(0, 1, &g_convConstants);
     g_dev10->OMSetDepthStencilState(g_convDss, 0); g_dev10->RSSetState(g_convRs); float bf[4] = {}; g_dev10->OMSetBlendState(g_convBs, bf, 0xFFFFFFFF);
     o_Draw ? o_Draw(g_dev10, 3, 0) : g_dev10->Draw(3, 0);
     ID3D10ShaderResourceView* nul = nullptr; g_dev10->PSSetShaderResources(0, 1, &nul);
     g_convSb->Apply();
     return g_convTex;
+}
+static void ApplyEyeColourFallback() {
+    if (!g_trackEyeColour || g_nativeEyeColour || g_fallbackEyeColour || !g_eyeTex || !g_jackalSaturation) return;
+    g_fallbackEyeColour = true;
+    SceneGrade grade{};
+    grade.enabled = 1;
+    if (!arms::BrownColourFilterRemovalActive()) {
+        grade.environment = arms::ReadEnvironmentColourGrade();
+        const float saved = g_jackalSaturation();
+        grade.saturation = std::isfinite(saved) ? std::clamp(saved, 0.0f, 1.0f) : 1.0f;
+    }
+    const auto& env = grade.environment;
+    if (grade.saturation == 1 && !env.red && !env.green && !env.blue && !env.contrast) return;
+    D3D10_TEXTURE2D_DESC scene{};
+    g_eyeTex->GetDesc(&scene);
+    if (scene.SampleDesc.Count != 1) return;
+    if (auto* graded = ConvertScene(g_eyeTex, scene.Format, grade)) {
+        g_dev10->CopyResource(g_eyeTex, graded);
+        static unsigned traces = 0;
+        if (traces < 4) {
+            ++traces;
+            LOG("colour grade: eye scene fallback saturation %.3f", grade.saturation);
+        }
+    }
 }
 static ID3D10Texture2D* g_scopePre = nullptr; static bool g_scopePreValid = false; static ID3D10Texture2D* g_scopeComp = nullptr; static ID3D10Texture2D* g_scopeBbTmp = nullptr;
 static bool ScopeUiBegin() {
@@ -4266,6 +4319,13 @@ static void ScopeAmmoKey(ID3D10Texture2D* frame, const D3D10_BOX& box) {
     g_dev10->CopySubresourceRegion(g_scopeComp, 0, box.left, box.top, 0, g_akOut, 0, nullptr);
 }
 extern "C" void __cdecl OnUiBegin() {
+    if (g_trackEyeColour && !g_nativeEyeColour && !g_fallbackEyeColour && g_dev10 && g_eyeTex && g_jackalSaturation) {
+        Microsoft::WRL::ComPtr<ID3D10RenderTargetView> target;
+        g_dev10->OMGetRenderTargets(1, target.GetAddressOf(), nullptr);
+        Microsoft::WRL::ComPtr<ID3D10Resource> resource;
+        if (target) target->GetResource(resource.GetAddressOf());
+        if (resource.Get() == g_eyeTex) ApplyEyeColourFallback();
+    }
     if(g_uiEye>=0 && g_uiEye==g_uiPrimary) notebook::UpdateDealerAdvert(g_cfg.uiMode==2 && controls::MenuControls());
     HudVisibilityBegin(g_uiEye>=0);
     if (g_capState == 2) TraceMark("UI tail begin (after 2DPostFx)");
@@ -5847,6 +5907,8 @@ static void ApplyNotebookRenderSettings() {
     if(!changed) return;
     auto has=[&](Id id){return (changed&notebook::Bit(id))!=0;};
     auto native=[&](Id id){return notebook::NativeValue(id,value[id]);};
+    if (has(Id::NoColorFilter) || has(Id::NoRimLight))
+        arms::ApplyNotebookLighting(value[Id::NoColorFilter] != 0, value[Id::NoRimLight] != 0);
     if(has(Id::DriverSidearm)) controls::SetDriverSidearmEnabled(value[Id::DriverSidearm]!=0);
     if(has(Id::ScopeNeedsGrip)) g_cfg.scopeNeedsGrip=value[Id::ScopeNeedsGrip];
     if(has(Id::PhysicalScopes)) optic_trials::SetPhysicalScopes(value[Id::PhysicalScopes]!=0);
@@ -6890,6 +6952,8 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
             if(reloadPropCount)std::copy_n(reloadProps,reloadPropCount,eyeProps);
             arms::PhysicalScopeLens eyeScopeLens{};bool haveEyeScope=false;
             if (g_eyeTex) {
+                g_trackEyeColour = g_jackalSaturation != nullptr;
+                g_nativeEyeColour = g_fallbackEyeColour = false;
                 if (dlssOn) dlss_skin::BeginEye(g_dev10, e, g_frame, g_eyeSize[0], g_eyeSize[1],
                                                 havePrev ? s_prevFrame[e] : dlss_skin::NoPreviousFrame);
                 // Off-screen at headset resolution, exactly like the engine's tiled-screenshot path:
@@ -6919,7 +6983,10 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
                 }
 #endif
                 if (g_capState == 2 && e == 0) SaveTexBmp(g_eyeTex, "cap_eyeraw.bmp", 4);
-                if (g_uiIsolated[e]) { g_dev10->CopyResource(g_eyeTex, g_preUi); g_uiIsolated[e] = false; }   // UI-free eye image
+                const bool uiIsolated = g_uiIsolated[e];
+                if (uiIsolated) { g_dev10->CopyResource(g_eyeTex, g_preUi); g_uiIsolated[e] = false; }   // UI-free eye image
+                if (uiIsolated || g_cfg.uiMode == 2) ApplyEyeColourFallback();
+                g_trackEyeColour = false;
                 if (g_eyeBindsOn) {
                     g_eyeBindsOn = false;
                     if(findPipelineDepth)s_census=false;

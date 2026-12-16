@@ -13,7 +13,8 @@ bool NotebookSettingAvailable(notebook::Id id) {
     return !(kNotebookArmsMask&notebook::Bit(id)) || bool(g_notebookArmsReady&notebook::Bit(id));
 }
 void QueueNotebookSettings(const notebook::Values& value,notebook::Mask changed) {
-    changed &= kNotebookArmsMask;
+    using notebook::Bit; using notebook::Id;
+    changed &= kNotebookArmsMask & ~(Bit(Id::NoColorFilter) | Bit(Id::NoRimLight));
     if(!changed || !notebook::Valid(value,changed)) return;
     AcquireSRWLockExclusive(&g_notebookArmsLock);
     notebook::Merge(g_notebookArmsPending,value,changed);g_notebookArmsChanged|=changed;
@@ -27,8 +28,6 @@ void ReadNotebookSettings(notebook::Values& value) {
     value[Id::ContactPush]=int(g_c.contactPush)!=0;
     value[Id::Climbing]=int(g_c.climbing)!=0;
     value[Id::NpcGrab]=int(g_c.npcGrab)!=0;
-    value[Id::NoColorFilter]=int(g_c.noColorFilter)!=0;
-    value[Id::NoRimLight]=int(g_c.noRimLight)!=0;
     value[Id::HeadsetBodyYaw]=int(g_c.headsetBodyYaw);
     value[Id::ChargingInput]=int(g_c.chargingWithTrigger);
 
@@ -41,6 +40,11 @@ void ReadNotebookSettings(notebook::Values& value) {
     ReleaseSRWLockShared(&g_notebookArmsLock);
 }
 
+void ApplyNotebookLighting(bool removeColourFilter, bool removeRimLight) {
+    g_c.noColorFilter = removeColourFilter;
+    g_c.noRimLight = removeRimLight;
+}
+
 static void ConsumeNotebookArms() {
     using notebook::Id;using notebook::Bit;
     AcquireSRWLockExclusive(&g_notebookArmsLock);
@@ -51,8 +55,6 @@ static void ConsumeNotebookArms() {
     if(changed&Bit(Id::ContactPush)) g_c.contactPush=v[Id::ContactPush];
     if(changed&Bit(Id::Climbing)) g_c.climbing=v[Id::Climbing];
     if(changed&Bit(Id::NpcGrab)) g_c.npcGrab=v[Id::NpcGrab];
-    if(changed&Bit(Id::NoColorFilter)) g_c.noColorFilter=v[Id::NoColorFilter];
-    if(changed&Bit(Id::NoRimLight)) g_c.noRimLight=v[Id::NoRimLight];
     if(changed&Bit(Id::HeadsetBodyYaw)) g_c.headsetBodyYaw=v[Id::HeadsetBodyYaw];
     if(changed&Bit(Id::PistolReload)) g_c.manualPistolReload=v[Id::PistolReload];
     if(changed&Bit(Id::RifleReload)) g_c.manualRifleReload=v[Id::RifleReload];
