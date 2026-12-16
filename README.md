@@ -2,11 +2,11 @@
 
 A native stereo OpenXR mod for **Far Cry 2**, developed by **Braxus** and **[thefreemike](https://github.com/thefreemike31)**.
 
-**[Download Far Cry 2 VR 1.2.2 for Steam and GOG](https://github.com/Braxusx/FarCry2VR/releases/download/v1.2.2/FarCry2VR-Launcher_1.2.2.exe)** | [What’s new in 1.2.2](docs/RELEASE_NOTES_1.2.2.md)
+**[Download Far Cry 2 VR 1.2.3 for Steam and GOG](https://github.com/Braxusx/FarCry2VR/releases/download/v1.2.3/FarCry2VR-Launcher_1.2.3.exe)** | [What’s new in 1.2.3](docs/RELEASE_NOTES_1.2.3.md)
 
 The game renders each eye itself through its own engine, with the headset's per-eye projection, so the image has correct depth and scale. It is not a 3D re-projection. Output goes through **OpenXR**. Development and testing used a Meta Quest 3 through Virtual Desktop (VDXR). Far Cry 2 is a 32-bit Windows game and needs a PC OpenXR runtime with 32-bit support.
 
-**Already installed?** Close Far Cry 2, open your usual launcher and click **Update to 1.2.2**. The button is available in launcher 1.1.3 and newer. For a first install or an older launcher, use the download above.
+**Already installed?** Close Far Cry 2, open your usual launcher and click **Update to 1.2.3**. The button is available in launcher 1.1.3 and newer. For a first install or an older launcher, use the download above.
 
 **Controller compatibility.** The mod reads each hand's OpenXR profile independently. It uses Valve's Index handle offset only when the reported grip and aim poses match the Index geometry. Other controllers use the runtime's palm or grip position. Your saved hand fit takes priority. See [controller layouts](#controller-layouts) for Steam Frame and other controllers.
 
@@ -79,7 +79,7 @@ Far Cry 2 is a **32-bit** game, so it needs an OpenXR runtime that supports 32-b
 
 If Ubisoft Connect hands off to the original game executable, **Overview** shows the last recorded startup on supported installations. A reading around 2047 MiB means that process had about 2 GB of address space. This is separate from how much RAM your PC has.
 
-For a recognized Ubisoft Connect installation with the supported Steam engine layout, install or update the mod first. If the handoff is limited to 2 GB, open the 1.2.2 launcher and select **Enable 4 GB for Ubisoft Connect**. Confirm only if you want to back up and change the original `FarCry2.exe`. The launcher verifies the backup and both executables. Standard installation leaves the original alone.
+For a recognized Ubisoft Connect installation with the supported Steam engine layout, install or update the mod first. If the handoff is limited to 2 GB, open the 1.2.3 launcher and select **Enable 4 GB for Ubisoft Connect**. Confirm only if you want to back up and change the original `FarCry2.exe`. The launcher verifies the backup and both executables. Standard installation leaves the original alone.
 
 Use **Restore original EXE** before verifying game files or changing launchers. Uninstall also restores a verified backup. If the game or backup has changed, the launcher keeps both files for review. This option has been checked with a test executable. It does not guarantee that an OpenXR runtime will start.
 
@@ -328,9 +328,8 @@ This is an unofficial fan project, not affiliated with or endorsed by Ubisoft. F
 
 This product uses NVIDIA DLSS technology. NVIDIA and DLSS are trademarks of NVIDIA Corporation.
 
-## Experimental Jackal Fix build
+## Jackal Fix, nitro and GPS alerts
 
-The local jackalfix-vr branch integrates FC2 Jackal Fix V2 by Joshhhuaaa and
-TGP482, with contributions from Boggalog, scubrah, FoxAhead, ThirteenAG and
-miru. See [release and build notes](docs/JACKAL-FIX-VR.md) and
-[third-party licenses](THIRD_PARTY_NOTICES.md).
+Open **Options > Jackal Fix** for graphics and gameplay fixes, including optional volumetric fog and clouds. **Options > Nitro Boost** configures vehicle boosts. **Options > Enemy Alert Detection On GPS** shows pursuing vehicles and on-foot enemies on both GPS displays on Steam and GOG. All three optional features start off. See the [1.2.3 release notes](docs/RELEASE_NOTES_1.2.3.md) and the [Jackal Fix build guide](docs/JACKAL-FIX-VR.md).
+
+Jackal Fix V2 is by Joshhhuaaa and TGP482, with contributions from Boggalog, scubrah, FoxAhead, ThirteenAG and miru. See the [third-party licenses](THIRD_PARTY_NOTICES.md).

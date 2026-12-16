@@ -34,6 +34,7 @@
 // Log: <dir>\dlss_host.log (previous run: dlss_host.prev.log).
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include "../../../version.h"
 #include <windows.h>
 #include <d3d12.h>
 #include <dxgi1_4.h>
@@ -599,7 +600,7 @@ int wmain(int argc, wchar_t** argv) {
             g_log = _wfopen(logPath, L"w");
         }
     }
-    Log("fc2vr_dlss_host64 (built %s %s), game pid %lu, IPC v%u", __DATE__, __TIME__, (unsigned long)pid, kVersion);
+    Log("fc2vr_dlss_host64 (" FC2VR_VERSION "; build " FC2VR_BUILD_ID "), game pid %lu, IPC v%u", (unsigned long)pid, kVersion);
     const int rc = Serve(pid, luid, dataDir);
     Shutdown();
     Log("[host] exit %d", rc);

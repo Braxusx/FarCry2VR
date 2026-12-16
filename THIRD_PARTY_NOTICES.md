@@ -35,7 +35,7 @@ FC2 Jackal Fix is by Joshhhuaaa and TGP482. Thanks to Boggalog, scubrah,
 FoxAhead (Far Cry 2 Multi Fixer), ThirteenAG (Hooking.Patterns, injector and
 IniReader), and miru (small-object shadows). The source is pinned to
 [e0012c2](https://github.com/TGP482/FC2-JackalFix/tree/e0012c2).
-The experimental ASI also uses safetyhook and Zydis. Their MIT notices and
+The ASI also uses safetyhook and Zydis. Their MIT notices and
 the notices for the included helper libraries are in the vendored tree.
 
 - [Jackal Fix MIT license](third_party/FC2-JackalFix/license)
@@ -44,6 +44,8 @@ the notices for the included helper libraries are in the vendored tree.
 - [Hooking.Patterns license](third_party/FC2-JackalFix/external/hooking/LICENSE.md)
 - [injector license](third_party/FC2-JackalFix/external/injector/LICENSE)
 - [IniReader license](third_party/FC2-JackalFix/external/inireader/LICENSE)
+- [mINI license](third_party/FC2-JackalFix/external/inireader/mINI/LICENSE)
+- [FileWatch license notice](third_party/FC2-JackalFix/source/includes/FileWatch.hpp)
 MIT License
 
 Copyright (c) 2026 Joshhhuaaa, TGP482

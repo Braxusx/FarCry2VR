@@ -7924,7 +7924,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved) {
             snprintf(pp, MAX_PATH, "%sfc2vr_prev.log", g_dir);
             MoveFileExA(lp, pp, MOVEFILE_REPLACE_EXISTING);
             g_log = fopen(lp, "w");
-            LOG("FC2VR loaded (" FC2VR_VERSION "; build " __DATE__ " " __TIME__ ", module=%s)", modulePath);
+            LOG("FC2VR loaded (" FC2VR_VERSION "; build " FC2VR_BUILD_ID ", module=%s)", modulePath);
             LogVA("startup");
         }
         // Record the address space of the process that loaded the VR mod.
