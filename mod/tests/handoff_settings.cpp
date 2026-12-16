@@ -57,6 +57,10 @@ int main(int argc,char** argv) {
         assert(page!=Page::Root && !seen[size_t(page)]);
         seen[size_t(page)]=true;
     }
+    for (auto page : kDirectOptionsPages) {
+        assert(page!=Page::Root && !seen[size_t(page)] && DirectOptionsPage(page));
+        seen[size_t(page)]=true;
+    }
     for (size_t i=0;i<kSettingCount;++i) {
         const auto& def=kDefinitions[i];
         assert(size_t(def.id)==i && seen[size_t(def.page)]);
