@@ -33,17 +33,11 @@ Turn on **Options > Enemy Alert Detection On GPS** on Steam or GOG. It defaults 
 - Corrected distant tree trunks darkening when viewed head-on with **Ultra High** shadows.
 - The dashboard radio buttons and volume slider work with the index fingertip as well as the thumb.
 
-## Colour and rim lighting in VR
-
-- **Remove brown colour filter** and Jackal Fix **Saturation** now work in both eyes with Bloom on or off. The VR renderer applies colour grading when the game skips its native pass.
-- To remove the brown filter, enable **Options > VR Settings > Picture and capture > Remove brown colour filter**. To use your saved saturation again, turn that toggle off and adjust **Options > Jackal Fix > Graphics > Saturation** as desired. Close the pause menu and return to gameplay after each change to see the result. Leave Bloom at your preferred setting.
-- **Remove character rim light** is now the single rim-lighting control. Find it under **Options > VR Settings > Picture and capture**.
-
 ## Launcher and updating
 
 The launcher has a new banner and a **Monocular** section in the **Controls guide**. Press the right grip with the map open and bring the monocular close to your eye.
 
-Close the game and run **FarCry2VR-Launcher_1.2.3.exe** from this release. Select your Steam or GOG game folder. Click **Reinstall** if you already have 1.2.3 installed, **Update to 1.2.3** if the launcher offers an update, or **Install** for a fresh setup. Settings, saved holds and custom music carry over.
+Close the game and click **Update to 1.2.3** in your usual launcher, or download **FarCry2VR-Launcher_1.2.3.exe** below and select your game folder. Settings, saved holds and custom music carry over.
 
 Steam Frame support remains experimental pending a physical headset check. The Ubisoft Connect preparation and restore steps were tested with a fixture. A live Ubisoft Connect session remains unverified.
 
