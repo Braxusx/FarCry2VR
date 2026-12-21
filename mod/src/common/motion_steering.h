@@ -1,5 +1,6 @@
 #pragma once
 #include "pose_frame.h"
+#include "pose_authority.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -14,6 +15,7 @@ struct Rim {
     Vec3 center{},right{},up{},normal{};
     float radius=0;
     float nativePhase[2]{};
+    bool handlebars=false,leftHanded=false;
 };
 inline Vec3 RimCross(Vec3 a,Vec3 b) {
     return {a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x};
@@ -24,6 +26,34 @@ inline Vec3 RimUnit(Vec3 v) {
 }
 inline Vec3 RimPlane(const Rim& rim,Vec3 v) {
     return {DotProduct(v,rim.right),DotProduct(v,rim.up),0};
+}
+inline float HandlebarDegrees(float degrees) {
+    // Physical end stops on the bar model only. Keep the full hand angle
+    // for steering sensitivity, returning through center and stick takeover.
+    return std::clamp(degrees,-45.f,45.f);
+}
+// Two fixed grips turn about the seat's vertical axis. Keep the input basis
+// independent of the moving bar angle so turning the model cannot steer it.
+inline bool DriverHandlebars(Vec3 left,Vec3 right,Vec3 cabinRight,Vec3 cabinForward,bool leftHanded,Rim& rim) {
+    Rim r;
+    r.right=RimUnit(cabinRight);
+    r.normal=RimUnit(RimCross(r.right,cabinForward));
+    if(DotProduct(r.normal,r.normal)<.9f) return false;
+    r.up=RimCross(r.normal,r.right);
+    r.center=Scale(Add(left,right),.5f);
+    const auto span=Subtract(right,left);
+    const auto chord=RimPlane(r,span);
+    r.radius=.5f*std::hypot(chord.x,chord.y);
+    if(!(r.radius>=.18f && r.radius<=.55f && chord.x>.20f && std::fabs(DotProduct(span,r.normal))<.18f)) return false;
+    r.nativePhase[1]=std::atan2(chord.y,chord.x);
+    r.nativePhase[0]=std::remainder(r.nativePhase[1]+3.14159265f,6.28318531f);
+    r.handlebars=true;r.leftHanded=leftHanded;
+    rim=r;
+    return true;
+}
+inline Vec3 HandlePosition(const Rim& bar,int physical) {
+    const float angle=bar.nativePhase[physical];
+    return Add(bar.center,Add(Scale(bar.right,bar.radius*std::cos(angle)),Scale(bar.up,bar.radius*std::sin(angle))));
 }
 inline bool DriverRim(Vec3 left,Vec3 right,Vec3 cabinRight,Vec3 cabinUp,Vec3 cabinForward,Rim& rim) {
     // The opposed native steering grips bound the wheel. Its upper rim rakes
@@ -50,6 +80,8 @@ struct Input {
     float fullLockDegrees=90;
     bool useRim=false;
     Rim rim{};
+    bool expectBars=false;
+    uint64_t receivedMs=0;
 };
 struct Output {
     bool engaged=false,held[2]{};
@@ -119,9 +151,17 @@ class Steering {
     bool armed[2]{},down[2]{},held[2]{},active=false,rebase=false;
     Vec3 center{},right{1,0,0},normal{0,0,1},previous[2]{},pair{};
     float radius=.2f,angle=0;
-    bool rimGrip=false;
+    bool rimGrip=false,measured[2]{};
+    Rim rimAtGrab{};
     float contactOffset[2]{};
-    double last=0;
+    double last=0,lastBars=0;
+    uint64_t receivedMs=0,barMs=0;
+    // The XR prediction can run ahead under load. Use the same receipt
+    // clock as publication recovery for a held bar, never for a new grab.
+    static bool WithinGap(const Input& in,uint64_t since,double predictedStep) {
+        if(!since || !in.receivedMs) return predictedStep<=ResumablePoseStep;
+        return in.receivedMs>=since && in.receivedMs-since<=authority::BarGapMs;
+    }
     uint64_t sequence=0,generation=0,handGeneration[2]{};
     SteeringDiagnostics diagnostic{};
     static bool Finite(Vec3 v) { return std::isfinite(v.x)&&std::isfinite(v.y)&&std::isfinite(v.z); }
@@ -151,43 +191,68 @@ class Steering {
     }
     Output UpdateRim(const Input& in,const bool (&wasHeld)[2],double dt) {
         rimGrip=true;
-        const auto& rim=in.rim;
+        // The seat is still owned and the controller is current, but a
+        // delayed model publication must neither release nor acquire a hand.
+        const bool missingBars=in.expectBars && !(in.rim.radius>0);
+        if(missingBars && (!active || !rimAtGrab.handlebars || !WithinGap(in,barMs,in.seconds-lastBars)))
+            return Cancel(SteeringReason::FrozenGeometry);
+        const auto& rim=missingBars?rimAtGrab:in.rim;
+        if(!missingBars && rim.handlebars) {lastBars=in.seconds;barMs=in.receivedMs;}
         if(!(rim.radius>0)) return active?Freeze(SteeringReason::FrozenGeometry,in.fullLockDegrees):Output{};
+        // An animated wheel can move down on one grip and back up on
+        // the other. Integrating those two apparent rotations adds them.
+        // Keep one XR input plane until the last grip releases. The live
+        // rim still owns acquisition and the visual contact phase.
+        if(!active) rimAtGrab=rim;
+        const Rim& basis=rimAtGrab;
         Vec3 radial[2]{};
         bool onArc[2]{},acquired=false;
         for(int i=0;i<2;++i) {
             if(!in.tracked[i] || !Finite(in.hand[i])) continue;
-            const auto offset=Subtract(in.hand[i],rim.center);
-            radial[i]=RimPlane(rim,offset);
+            const auto offset=Subtract(in.hand[i],basis.center);
+            radial[i]=RimPlane(basis,offset);
             const float distance=Length(radial[i]);
-            const float depth=std::fabs(DotProduct(offset,rim.normal));
-            onArc[i]=distance>.045f && std::fabs(distance-rim.radius)<.19f && depth<.23f;
-            if(!held[i] && armed[i] && down[i] && distance>.055f
-                && std::fabs(distance-rim.radius)<.083f && depth<.105f) {
+            const float depth=std::fabs(DotProduct(offset,basis.normal));
+            onArc[i]=distance>.045f && std::fabs(distance-basis.radius)<.19f && depth<.23f;
+            if(!missingBars && !held[i] && armed[i] && down[i]) {
+                const int physical=i^int(rim.leftHanded);
+                if(rim.handlebars) {
+                    // Unlike a circular wheel, the stem and empty arc aren't handles.
+                    if(!(Length(Subtract(in.hand[i],HandlePosition(rim,physical)))<.125f)) continue;
+                }
+                float phase=rim.nativePhase[physical];
+                if(!rim.handlebars) {
+                    const auto live=Subtract(in.hand[i],rim.center);
+                    const auto point=RimPlane(rim,live);
+                    const float r=Length(point);
+                    if(!(r>.055f && std::fabs(r-rim.radius)<.083f && std::fabs(DotProduct(live,rim.normal))<.105f)) continue;
+                    phase=std::atan2(point.y,point.x);
+                }
                 held[i]=true;armed[i]=false;
-                contactOffset[i]=std::remainder(std::atan2(radial[i].y,radial[i].x)-rim.nativePhase[i],6.28318531f);
+                contactOffset[i]=std::remainder(phase-rim.nativePhase[i],6.28318531f);
                 acquired=true;
             }
         }
         active=held[0] || held[1];
         if(!active) return {};
+        // A bump can shift just one tracked hand outside the rim. Preserve
+        // both grips, but integrate only contacts valid in consecutive samples.
+        // A returning contact needs a fresh baseline before it can steer.
+        const bool usable[2]={held[0] && onArc[0],held[1] && onArc[1]};
+        const bool continuing[2]={usable[0] && wasHeld[0] && measured[0],
+                                  usable[1] && wasHeld[1] && measured[1]};
+        if(!usable[0] && !usable[1]) return Freeze(SteeringReason::FrozenGeometry,in.fullLockDegrees);
         float delta=0;
-        if(held[0] && held[1]) {
+        if(usable[0] && usable[1]) {
             const auto chord=Subtract(radial[1],radial[0]);
-            if(Length(chord)<.064f || !onArc[0] || !onArc[1])
+            if(Length(chord)<.064f)
                 return Freeze(SteeringReason::FrozenGeometry,in.fullLockDegrees);
-            if(!rebase && wasHeld[0] && wasHeld[1]) delta=Delta(pair,chord);
-            else if(!rebase && (wasHeld[0] || wasHeld[1])) {
-                // Anchor the joining hand at its new contact. The hand already
-                // holding the rim still turns it during this sample.
-                const int side=wasHeld[0]?0:1;
-                delta=Delta(previous[side],radial[side]);
-            }
+            if(!rebase && continuing[0] && continuing[1]) delta=Delta(pair,chord);
             pair=chord;
-        } else {
-            const int side=held[1]?1:0;
-            if(!onArc[side]) return Freeze(SteeringReason::FrozenGeometry,in.fullLockDegrees);
-            if(!rebase && wasHeld[side]) delta=Delta(previous[side],radial[side]);
+        }
+        if(!rebase && continuing[0]!=continuing[1]) {
+            const int side=continuing[1]?1:0;
+            delta=Delta(previous[side],radial[side]);
         }
         diagnostic.deltaDegrees=delta*57.2957795f;
         if(!std::isfinite(delta) || std::fabs(delta)>float(dt)*12.f+.03f)
@@ -195,6 +260,7 @@ class Steering {
         if(acquired) diagnostic.reason=SteeringReason::Acquired;
         else if(rebase) diagnostic.reason=SteeringReason::Rebased;
         rebase=false;
+        measured[0]=usable[0];measured[1]=usable[1];
         previous[0]=radial[0];previous[1]=radial[1];
         angle=std::clamp(angle+delta,-4.712389f,4.712389f);
         return Result(in.fullLockDegrees);
@@ -205,7 +271,8 @@ public:
     SteeringDiagnostics Diagnostics() const { return diagnostic; }
     Output Update(const Input& in) {
         diagnostic={};
-        if(!in.allowed) return Cancel(SteeringReason::NotAllowed);
+        if(!in.allowed || (in.expectBars && in.rim.radius>0 && !in.rim.handlebars))
+            return Cancel(SteeringReason::NotAllowed);
         if(!in.headTracked) return Cancel(SteeringReason::HeadTracking);
         if(!Finite(in.head) || !Finite(in.forward) || !std::isfinite(in.seconds) || !in.sequence)
             return Cancel(SteeringReason::InvalidPose);
@@ -222,7 +289,7 @@ public:
             if(generation!=in.generation || (!in.useRim && (handGeneration[0]!=in.handGeneration[0]
                 || handGeneration[1]!=in.handGeneration[1]))) resetReason=SteeringReason::Generation;
             else if(step<0) resetReason=SteeringReason::Clock;
-            else if(step>ResumablePoseStep
+            else if((in.expectBars && active ? !WithinGap(in,receivedMs,step) : step>ResumablePoseStep)
                 || (step>ContinuousPoseStep && (!active || in.sequence==sequence))) resetReason=SteeringReason::Stale;
             // A fresh publication can jump past a stalled frame before the
             // host clock's input-gap detector sees it. Keep the established
@@ -249,7 +316,7 @@ public:
         if(sequence && in.seconds==last) { sequence=in.sequence;return Result(in.fullLockDegrees); }
         const double dt=sequence?in.seconds-last:0;
         generation=in.generation;handGeneration[0]=in.handGeneration[0];handGeneration[1]=in.handGeneration[1];
-        sequence=in.sequence;last=in.seconds;
+        sequence=in.sequence;last=in.seconds;receivedMs=in.receivedMs;
         for(int i=0;i<2;++i) {
             if(!in.tracked[i] || !Finite(in.hand[i]) || !std::isfinite(in.squeeze[i])) {
                 held[i]=down[i]=armed[i]=false;continue;

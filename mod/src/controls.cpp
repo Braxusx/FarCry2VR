@@ -842,6 +842,8 @@ static uint8_t g_motionAxes=0,g_lastMotionAxes=0;
 static SRWLOCK g_wheelHoldLock=SRWLOCK_INIT;
 static xr::InputStamp g_wheelHoldSource;
 static std::atomic<uintptr_t> g_wheelDriver{0};
+static std::atomic<uintptr_t> g_quadDriver{0};
+static std::atomic<bool> g_quadTransition{false};
 struct WheelRimSample {
     uintptr_t vehicle=0;
     xr::InputStamp source;
@@ -862,7 +864,15 @@ bool PlayerVehicleTrackingAvailable() {
     // NotebookWeaponGripAvailable reports the installed local camera hook.
     return g_nativeSteeringOwnerReady && arms::NotebookWeaponGripAvailable();
 }
+bool QuadTransition() {
+    return g_cinematicMap && !g_vehMode && !g_loadingMap && !g_mounted && g_quadTransition.load();
+}
 void PublishPlayerVehicle(void* pawn,bool allowed) {
+    // During both authored clips the driver map is gone, but the native
+    // pawn is still attached to the quad. Keep this query on the game
+    // thread, independent of the optional player vehicle modifiers.
+    const bool clip=allowed && pawn && g_cinematicMap && !g_vehMode && !g_loadingMap && !g_mounted;
+    g_quadTransition.store(clip && ResolvePawnVehicle(pawn,false).quad);
     if(!vehicle_player::Tracking())return;
     const uint64_t generation=vehicle_player::Generation();
     if(!allowed || !pawn || !g_nativeSteeringOwnerReady || VehicleMode()!=1 || g_menuMode || MenuControls()
@@ -884,6 +894,12 @@ static uint64_t g_wheelHoldGeneration=0;
 uintptr_t BoatDriver() {return g_vehMode==1 && !g_loadingMap?g_boatDriver.load():0;}
 uintptr_t WheelDriver() {
     return g_vehMode==1 && !g_loadingMap && g_c.motionSteering?g_wheelDriver.load():0;
+}
+uintptr_t QuadDriverSeat() {
+    return g_vehMode==1 && !g_loadingMap ? g_quadDriver.load() : 0;
+}
+bool DriverHasHandlebars(uintptr_t vehicle) {
+    return vehicle && vehicle==QuadDriverSeat();
 }
 void PublishWheelRim(uintptr_t vehicle,const xr::InputStamp& source,const fc2vr::wheel::Rim& rim) {
     AcquireSRWLockExclusive(&g_wheelHoldLock);
@@ -926,6 +942,7 @@ static void PublishWheelHands(const xr::InputStamp& source,uint8_t mask,float de
     bool motionOwned=false,const NativeSteeringOwner& owner={},uintptr_t contactVehicle=0,
     const fc2vr::wheel::Output& contact={}) {
     AcquireSRWLockExclusive(&g_wheelHoldLock);
+    xr::SetBarGripTime(mask && contactVehicle && contactVehicle==g_quadDriver.load()?source.receivedMs:0);
     const bool sameMotion=motionOwned && owner.component && g_wheelMotionOwned && (mask&g_wheelHoldMask)
         && source.generation==g_wheelHoldSource.generation
         && source.publicationGaps==g_wheelHoldSource.publicationGaps
@@ -999,7 +1016,7 @@ static uint8_t PresentedWheelMask(const xr::InputStamp& source,uint8_t mask) {
     if(mask && g_c.motionSteering && g_vehMode==1 && !g_menuMode && !g_loadingMap && !ItemControls()) {
         const auto current=xr::CurrentInputStamp();
         const auto now=GetTickCount64();
-        if(fc2vr::authority::BriefPublicationGap(current,now)) {
+        if(xr::ResumablePublicationGap(current,now)) {
             uint8_t held=mask;
             for(int side=0;side<2;++side)
                 if(!fc2vr::authority::Fresh(source,current,current.receivedMs,side)) held&=uint8_t(~(1u<<side));
@@ -1031,7 +1048,8 @@ bool ReadDirectWheel(DirectWheelPose& pose) {
         g_wheelOwner.vehicle==g_wheelContactVehicle ? g_wheelHoldMask : 0;
     pose={g_wheelContactVehicle,g_wheelHoldGeneration,g_wheelDegrees};
     ReleaseSRWLockShared(&g_wheelHoldLock);
-    return pose.vehicle && pose.hold && std::isfinite(pose.degrees) && CurrentWheelMask(source,mask,true);
+    return pose.vehicle && pose.hold &&
+        std::isfinite(pose.degrees) && CurrentWheelMask(source,mask,true);
 }
 bool WheelTraceInput(float& degrees,float& axis,uint64_t& holdGeneration) {
     degrees=axis=0;holdGeneration=0;
@@ -1067,7 +1085,8 @@ struct WheelTraceWindow {
 };
 static WheelTraceWindow g_wheelTrace;
 static unsigned g_wheelTraceReports=0;
-static void TraceWheelDecision(ULONGLONG now,const fc2vr::wheel::SteeringDiagnostics& d,const xr::HandState* h) {
+static void TraceWheelDecision(ULONGLONG now,const fc2vr::wheel::SteeringDiagnostics& d,const xr::HandState* h,
+    const fc2vr::wheel::Output& steering) {
     if(!g_c.motionInputTrace || g_wheelTraceReports>=60) return;
     auto& w=g_wheelTrace;
     if(!w.start || now-w.start>5000) { w={};w.start=now; }
@@ -1083,7 +1102,9 @@ static void TraceWheelDecision(ULONGLONG now,const fc2vr::wheel::SteeringDiagnos
         if(count<0 || size_t(count)>=sizeof reasons-used) break;
         used+=size_t(count);
     }
-    LOG("motion-28 wheel hold: reasons=%s maxDelta=%.2fdeg gripMin=%.2f/%.2f",reasons,w.delta,w.gripMin[0],w.gripMin[1]);
+    LOG("motion-28 wheel hold: reasons=%s maxDelta=%.2fdeg gripMin=%.2f/%.2f held=%u angle=%.2f axis=%.3f",
+        reasons,w.delta,w.gripMin[0],w.gripMin[1],(steering.held[0]?1u:0u)|(steering.held[1]?2u:0u),
+        steering.degrees,steering.axis);
     ++g_wheelTraceReports;w={};
 }
 static void TraceSprintDecision(ULONGLONG now,const fc2vr::motion::ArmSwingDiagnostics& d,unsigned busy) {
@@ -1180,7 +1201,7 @@ static void ClearPendingInput(bool suspendHeldWeapon,bool keepTurretGesture,bool
     } else {
         PublishWheelHands({},0);
         g_boatLever.Reset();g_boatDriver=0;PublishBoatLeverReach(0,{},false);
-        if(g_vehMode!=1 || g_loadingMap)g_wheelDriver=0;
+        if(g_vehMode!=1 || g_loadingMap){g_wheelDriver=0;g_quadDriver=0;}
         g_wheel.Reset();g_wheelOn=false;g_turretAim={};
         g_inputCursor.Clear();g_mappingGeneration=0;g_inputGapPaused=false;
     }
@@ -1746,8 +1767,13 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
     const bool gunContext=DriverSidearmEnabled() && g_vehMode==1 && !g_mounted && !g_menuMode && !MapControls()
         && !g_menuMap && !g_loadingMap && !g_cinematicMap && !g_mapOpen && !PhoneOut() && !L.btn1 && !L.btn2
         && !L.menu && !R.stickClick && !freecam::BlocksGameplay() && !arms::LoadingTransition();
-    void* gunPawn=gunContext?arms::LocalPawnIdentity():nullptr;
-    const auto gunDriver=gunPawn?ResolveDriver(gunPawn):NativeDriver{};
+    // Seat height belongs to the driver, including while steering by stick,
+    // braking, or drawing a pistol. Resolve the seat once for all three users.
+    void* seatPawn=g_vehMode==1 && !g_loadingMap ? arms::LocalPawnIdentity() : nullptr;
+    const auto seat=seatPawn?ResolveDriver(seatPawn):NativeDriver{};
+    g_quadDriver=seat.quad?seat.vehicle:0;
+    void* gunPawn=gunContext?seatPawn:nullptr;
+    const auto gunDriver=gunPawn?seat:NativeDriver{};
     g_sidearmSeat.store(gunDriver.boat ? 0 : gunDriver.vehicle);
     const bool hipGrip=gunPawn && gunDriver.vehicle && !gunDriver.boat && rightTracked
         && R.squeeze>=.6f && RightHandZone(R,head)==Z_HIP;
@@ -1768,8 +1794,8 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
         wheel.hand[side]={h[side].grip.position.x,h[side].grip.position.y,h[side].grip.position.z};
         wheel.squeeze[side]=h[side].squeeze;wheel.handGeneration[side]=stamp.handGeneration[side];
     }
-    auto pawn=wheel.allowed?arms::LocalPawnIdentity():nullptr;
-    const auto driver=pawn?(pawn==gunPawn?gunDriver:ResolveDriver(pawn)):NativeDriver{};
+    auto pawn=wheel.allowed?seatPawn:nullptr;
+    const auto driver=pawn?seat:NativeDriver{};
     const uintptr_t boat=driver.boat?driver.vehicle:0;
     fc2vr::driving_sidearm::Sample gunSample{};
     gunSample.vehicle=gunDriver.vehicle;
@@ -1793,12 +1819,16 @@ static void Build(XINPUT_GAMEPAD& g, const xr::HandState* h, const XrPosef& head
     if(g_wheelDriver.exchange(land)!=land)g_wheel.Reset();
     wheel.useRim=land!=0;
     if(land)wheel.rim=ReadWheelRim(land,stamp,now);
+    wheel.expectBars=land && driver.quad;
+    wheel.receivedMs=stamp.receivedMs;
+    if(land && !driver.quad && wheel.rim.handlebars) wheel.allowed=false;
     const bool wheelWasOn=g_wheelOn;
     const auto wheelOutput=g_wheel.Update(wheel);
     const auto steering=boat?lever:wheelOutput;
-    if(g_vehMode==1) TraceWheelDecision(now,g_wheel.Diagnostics(),h);
+    if(g_vehMode==1) TraceWheelDecision(now,g_wheel.Diagnostics(),h,steering);
     if(steering.engaged!=g_wheelOn) {
-        if(g_wheelReports++<40) LOG("steering: %s %s",boat?"boat lever":"wheel",steering.engaged?"acquired":"released");
+        if(g_wheelReports++<40) LOG("steering: %s %s",boat?"boat lever":driver.quad?"ATV handlebars":"wheel",
+            steering.engaged?"acquired":"released");
         g_wheelOn=steering.engaged;
     }
     const unsigned gripMask=(steering.held[0]?1u:0u)|(steering.held[1]?2u:0u);
@@ -2424,7 +2454,7 @@ static DWORD WINAPI Hook_GetState(DWORD idx, XINPUT_STATE* st) {
             return ERROR_SUCCESS;
         }
         if(g_c.enable && g_active && g_mappingGeneration==stamp.generation
-            && fc2vr::authority::BriefPublicationGap(stamp,GetTickCount64())) {
+            && xr::ResumablePublicationGap(stamp,GetTickCount64())) {
             if(!g_inputGapPaused) {
                 ClearPendingInput(true,true,true);
                 g_inputGapPaused=true;++g_packet;

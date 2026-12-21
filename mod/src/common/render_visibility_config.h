@@ -10,7 +10,7 @@ struct WorldPasses {
 };
 
 constexpr WorldPasses PrimaryWorldPasses(bool primaryStereo,int vehicleMode,bool riding,
-                                         bool normalControls,bool localMapView,bool mounted) {
+                                         bool normalControls,bool localMapView,bool mounted,bool quadTransition=false) {
     if (!primaryStereo) return {};
     const bool onFoot = vehicleMode == 0 && !riding;
     const bool normal = onFoot && normalControls;
@@ -18,7 +18,11 @@ constexpr WorldPasses PrimaryWorldPasses(bool primaryStereo,int vehicleMode,bool
     // Both driving and map_driving use mode 1. The cockpit world uses the
     // tracked eyes even when the ride camera is smoothing a moving vehicle.
     const bool driver = vehicleMode == 1;
-    return {!mounted && (normal || map || driver), normal, map};
+    // Entering/leaving the ATV temporarily takes away the driving controls.
+    // Both world eyes are still tracked. Keep their common occlusion test
+    // without granting on-foot visibility reuse to the animation.
+    const bool quad = vehicleMode==0 && quadTransition;
+    return {!mounted && (normal || map || driver || quad), normal, map};
 }
 
 struct Layout {

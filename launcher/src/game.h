@@ -4,6 +4,7 @@
 #include <vector>
 #include <utility>
 #include <cstdint>
+#include "runtime_selection.h"
 
 namespace fc2 {
 
@@ -68,7 +69,12 @@ Report Uninstall(const Game& g, bool deleteIni);
 Report RunOperation(const Game& g, const char* op, bool deleteIni);
 Report RunPackageInstaller(const Game& game, const std::wstring& package, bool elevate);
 
-struct LaunchOptions { bool freecam = false, godMode = false, unlimitedAmmo = false, noJam = false, allWeapons = false, skipIntro = true, originalExe = false; int coreLimit = 16; std::wstring xrRuntime; };   // xrRuntime: OpenXR manifest for the game (XR_RUNTIME_JSON), empty = Windows default
+struct LaunchOptions {
+    bool freecam = false, godMode = false, unlimitedAmmo = false, noJam = false;
+    bool allWeapons = false, skipIntro = true, originalExe = false;
+    int coreLimit = 16;
+    vr::Preference runtime;
+};
 bool Launch(const Game& g, const LaunchOptions& o, std::string& err);
 
 // launcher preferences (%LOCALAPPDATA%\FarCry2VR\launcher.ini)
@@ -81,6 +87,8 @@ void SetPref(const wchar_t* section, const wchar_t* key, const std::wstring& val
 // the mod's ini in the game's bin folder
 std::wstring IniPath(const Game& g);
 std::wstring IniGet(const Game& g, const wchar_t* key, const wchar_t* def);
+bool SetJackalEnabled(const Game& g, bool enabled, std::string& error);
+bool UseLighterJackalSettings(const Game& g, std::string& error);
 bool SaveIniSettings(const Game& g, const std::vector<std::pair<std::string,std::string>>& edits, std::string& error);
 
 std::string Narrow(const std::wstring& w);

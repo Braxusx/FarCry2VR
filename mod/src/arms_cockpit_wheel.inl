@@ -4,14 +4,15 @@
 namespace cockpit_wheel {
 using Publish=void (__fastcall*)(uint8_t*,void*);
 static Publish original=nullptr;
-struct Profile { uint32_t root; int wheel; float axis[3]; };
+struct Profile { uint32_t root; int wheel; float axis[3]; bool handlebars=false; };
 static constexpr Profile profiles[]{
     {0xcbf1970a,7,{0,1,0}},   // Datsun
     {0xc76cf367,39,{0,1,0}},  // Wrangler
     {0xa4afc11f,6,{0,0,-1}},  // Liberty
     {0x114917f3,14,{0,-1,0}}, // Rover
     {0xcf6a073e,6,{0,0,-1}},  // Big truck
-    {0x8887d5e0,16,{0,-1,0}}  // Utility truck
+    {0x8887d5e0,16,{0,-1,0}}, // Utility truck
+    {0x743adca0,6,{0,0,-1},true} // Fortune's Pack quad
 };
 struct Binding {
     uint8_t* gfx=nullptr;
@@ -35,13 +36,57 @@ static std::atomic<unsigned> reported{0};
 static SRWLOCK handLock=SRWLOCK_INIT;
 struct HandPhase { uintptr_t vehicle=0; uint64_t hold=0; float shown=0,initial=0,native=0; bool calibrated=false; };
 static HandPhase hand;
+struct BarGrip {
+    bool active=false;
+    const void* skeleton=nullptr;
+    const void* graphics=nullptr;
+    M4 stem{},relative[2]{};
+    fc2vr::tracking::Vec3 offsets[2]{};
+};
+static BarGrip bar; // protected by handLock, in local rider coordinates
 
 static void UpdateHands(const Binding& b) {
     AcquireSRWLockExclusive(&handLock);
     if(!b.shown) hand={};
     else {
-        if(hand.vehicle!=b.vehicle || hand.hold!=b.hold) hand={b.vehicle,b.hold};
-        hand.shown=b.shownDegrees;
+        if(hand.vehicle!=b.vehicle || hand.hold!=b.hold) {
+            hand={b.vehicle,b.hold};
+            bar.active=b.profile->handlebars;
+            if(bar.active) {
+                bar.skeleton=bar.graphics=nullptr;
+                // Verified ATV rig 743adca0. The vehicle root in the native
+                // rider's frame is 348 mm forward and 838 mm below the seat.
+                // Use the rigid steering bone, never a moving world-space
+                // entity sampled on a different tick from the rider.
+                bar.stem=Mul(b.wheelRelative,Translate(0,.3482f,-.8381f));
+            }
+        }
+        hand.shown=b.profile->handlebars ? fc2vr::wheel::HandlebarDegrees(b.shownDegrees-b.grabDegrees) : b.shownDegrees;
+    }
+    ReleaseSRWLockExclusive(&handLock);
+}
+
+static void BarContacts(uintptr_t vehicle,const void* skeleton,const void* graphics,
+    M4 (&wrists)[2],fc2vr::tracking::Vec3 (&offsets)[2]) {
+    AcquireSRWLockExclusive(&handLock);
+    if(hand.vehicle==vehicle && hand.hold && bar.active && skeleton && graphics) {
+        // Latch both grips at acquisition. The stock rider keeps animating
+        // toward a smaller turn, even while the physical bars are stationary.
+        if(bar.skeleton!=skeleton || bar.graphics!=graphics) {
+            M4 inverse;
+            if(!Inv(bar.stem,inverse)) { ReleaseSRWLockExclusive(&handLock);return; }
+            for(int side=0;side<2;++side) {
+                bar.relative[side]=Mul(wrists[side],inverse);
+                bar.offsets[side]=offsets[side];
+            }
+            bar.skeleton=skeleton;bar.graphics=graphics;
+        }
+        const float axis[3]={0,0,-1};
+        const auto turned=Mul(RotMat(axis,hand.shown*.01745329252f),bar.stem);
+        for(int side=0;side<2;++side) {
+            wrists[side]=Mul(bar.relative[side],turned);
+            offsets[side]=bar.offsets[side];
+        }
     }
     ReleaseSRWLockExclusive(&handLock);
 }
@@ -76,7 +121,8 @@ static bool Bind(Handle* handle,const controls::DirectWheelPose& grip,Binding& n
     if(!bones || bones!=*reinterpret_cast<Bone**>(gfx+0x100) || count<=0 || count>128 ||
         IsBadReadPtr(bones,count*sizeof(Bone)) || bones[0].parent!=-1) return false;
     for(const auto& p:profiles) {
-        if(bones[0].hash!=p.root || p.wheel>=count || bones[p.wheel].hash!=0x338f7d0cu ||
+        if(bones[0].hash!=p.root || p.handlebars!=controls::DriverHasHandlebars(grip.vehicle) ||
+            p.wheel>=count || bones[p.wheel].hash!=0x338f7d0cu ||
             bones[p.wheel].parent!=0 || !HasPart(gfx,p.wheel,next.partIndex)) continue;
         for(int i=1;i<count;++i) if(bones[i].parent==p.wheel) return false;
         M4 inverse;
@@ -118,7 +164,8 @@ static void Present(uint8_t* gfx,void* edx,Publish native) {
         ReleaseSRWLockExclusive(&lock);native(gfx,edx);return;
     }
     auto& wheel=b.bones[b.profile->wheel];
-    const float delta=(grip.degrees-b.grabDegrees)*.01745329252f;
+    const float turn=grip.degrees-b.grabDegrees;
+    const float delta=(b.profile->handlebars?fc2vr::wheel::HandlebarDegrees(turn):turn)*.01745329252f;
     const auto pose=Mul(Mul(RotMat(b.profile->axis,delta),b.wheelRelative),MountBone(b.bones[0]));
     if(!fc2vr::diagnostic::WheelRigid(&pose.m[0][0]) || !DirtyRepairHood(gfx)) {
         b.shown=false;UpdateHands(b);

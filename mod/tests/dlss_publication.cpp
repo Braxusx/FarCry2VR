@@ -142,6 +142,17 @@ int missingSignalHelper(unsigned long pid) {
             Frame frame{};
             if (!receive(server.value, frame)) return 1;
             if (frame.eye == 1) return 0;
+            // Before acknowledging the left eye, require the entire right
+            // request in the byte stream. Check full-frame UV units on both.
+            struct { uint8_t bytes[1 + sizeof(Frame)]; } pending{};
+            DWORD got = 0;
+            if (!PeekNamedPipe(server.value, &pending, sizeof(pending), &got, nullptr, nullptr) ||
+                got != sizeof(pending) || pending.bytes[0] != TagFrame) return 1;
+            Frame right{};
+            std::memcpy(&right, pending.bytes + 1, sizeof(right));
+            if (frame.eye != 0 || right.eye != 1 || right.value != frame.value ||
+                frame.mvScaleX != 8 || frame.mvScaleY != 6 || right.mvScaleX != -8 ||
+                right.mvScaleY != -6 || !frame.reset || !right.reset) return 1;
             FrameAck ack{}; ack.eye = frame.eye; ack.value = frame.value; ack.ok = 1;
             if (!reply(server.value, ack)) return 1;
         } else return tag == TagQuit ? 0 : 1;
@@ -161,7 +172,7 @@ void checkClientFallback() {
     for (int eye = 0; eye < 2; ++eye)
         require(client.build(eye, 4, 4, 4, 4, DXGI_FORMAT_R8G8B8A8_UNORM, 10, why, sizeof why), why);
     auto input = [&](DXGI_FORMAT format) {
-        D3D11_TEXTURE2D_DESC d{}; d.Width = d.Height = 4;
+        D3D11_TEXTURE2D_DESC d{}; d.Width = 8; d.Height = 6;
         d.MipLevels = d.ArraySize = d.SampleDesc.Count = 1;
         d.Format = format; d.BindFlags = D3D11_BIND_RENDER_TARGET;
         ComPtr<ID3D11Texture2D> t; check(f.game->CreateTexture2D(&d, nullptr, &t), "game texture");
@@ -169,15 +180,18 @@ void checkClientFallback() {
     };
     auto color = input(DXGI_FORMAT_R8G8B8A8_UNORM), depth = input(DXGI_FORMAT_R32_FLOAT), motion = input(DXGI_FORMAT_R16G16_FLOAT);
     EyeInputs in; in.color = color.Get(); in.depth = depth.Get(); in.motion = motion.Get();
+    in.sourceX = 1; in.sourceY = 1; in.sourceW = 8; in.sourceH = 6;
     EyeInputs pair[] = {in, in};
+    pair[1].sourceX = 3; pair[1].mvSign = -1;
     uint64_t ticket = client.prepareStereoInputs(f.render.Get(), pair);
     require(ticket != 0, "prepare current stereo pair");
     require(client.evaluate(f.render.Get(), 0, in, why, sizeof why, ticket), "acknowledged left eye");
-    require(!client.evaluate(f.render.Get(), 1, in, why, sizeof why, ticket) && !client.running(), "right-eye helper exit");
+    require(!client.evaluate(f.render.Get(), 1, pair[1], why, sizeof why, ticket) && !client.running(), "right-eye helper exit");
     ComPtr<ID3D11RenderTargetView> native;
     check(f.game->CreateRenderTargetView(color.Get(), nullptr, &native), "normal game output");
     f.render->ClearRenderTargetView(native.Get(), green);
-    f.render->CopyResource(f.staging.Get(), color.Get());
+    const D3D11_BOX box{1,1,0,5,5,1};
+    f.render->CopySubresourceRegion(f.staging.Get(), 0, 0, 0, 0, color.Get(), 0, &box);
     f.render->End(f.marker.Get()); f.render->Flush(); f.expect(0xff00ff00);
 }
 } // namespace

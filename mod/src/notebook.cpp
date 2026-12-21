@@ -14,6 +14,7 @@
 #include <string>
 
 #include "notebook.h"
+#include "notebook_display.h"
 #include "xr.h"
 #include "common/binding_capture.h"
 #include "gameaddr.h"
@@ -163,6 +164,8 @@ struct PageState {
     void* object = nullptr;
     void* cells[2][kSlotCount]{};
     void* note = nullptr;
+    // Native choice widgets can retain the array as well as its strings.
+    const wchar_t* translated[kMaxControls][std::size(kChoiceValues)]{};
     Control controls[kMaxControls]{};
     size_t count = 0;
     Values accepted{};
@@ -222,8 +225,18 @@ static const char* const fitActors[]={"Warren_Clyde","Andre_Hyppolite","Frank_Bi
 static unsigned fitActor=0;
 static bool fitActorChosen=false;
 
+static const wchar_t* Text(const wchar_t* text) {
+    return fc2vr::language::Translate(text, fc2vr::language::DisplayLanguage());
+}
+
+static const wchar_t* const* Choices(PageState& state, size_t row, const wchar_t* const* labels, size_t count) {
+    if (fc2vr::language::DisplayLanguage() == fc2vr::language::Language::English || row >= kMaxControls || count > std::size(kChoiceValues)) return labels;
+    for (size_t i = 0; i < count; ++i) state.translated[row][i] = Text(labels[i]);
+    return state.translated[row];
+}
+
 static void FitActorLabel(wchar_t (&label)[64]) {
-    swprintf(label,64,L"Room character: %hs",fitActors[fitActor]);
+    swprintf(label,64,Text(L"Room character: %hs"),fitActors[fitActor]);
     if(auto* split=wcschr(label,L'_'))*split=L' ';
 }
 
@@ -334,7 +347,7 @@ void SetTitle(PageState& state, const wchar_t* title = nullptr) {
     // Engine MSVC strings and our CRT strings never share ownership. The page
     // and title buffer live for the process and are outside its ownership table.
     // Short titles such as Comfort/Shadows MUST use the engine's wchar SSO form.
-    if (!title) title = PageTitle(state.kind);
+    title = Text(title ? title : PageTitle(state.kind));
     size_t length = 0;
     while (title[length] && length < 127) ++length;
     std::memmove(state.titleText, title, length * sizeof(wchar_t));
@@ -382,10 +395,10 @@ void RefreshNitroSliderLabels(PageState& state) {
         if (!GetValue(slider.native, value) || value == slider.displayedValue) continue;
         wchar_t label[40]{};
         switch (slider.id) {
-        case Id::NitroPercent: std::swprintf(label, std::size(label), L"Speed increase  +%d%%", value); break;
-        case Id::NitroBurst: std::swprintf(label, std::size(label), L"Burst duration  %d s", value); break;
-        case Id::NitroCooldown: std::swprintf(label, std::size(label), L"Cooldown  %d s", value); break;
-        case Id::NitroSoundVolume: std::swprintf(label, std::size(label), L"Sound volume  %d%%", value); break;
+        case Id::NitroPercent: std::swprintf(label, std::size(label), Text(L"Speed increase  +%d%%"), value); break;
+        case Id::NitroBurst: std::swprintf(label, std::size(label), Text(L"Burst duration  %d s"), value); break;
+        case Id::NitroCooldown: std::swprintf(label, std::size(label), Text(L"Cooldown  %d s"), value); break;
+        case Id::NitroSoundVolume: std::swprintf(label, std::size(label), Text(L"Sound volume  %d%%"), value); break;
         default: continue;
         }
         if (SetRowLabel(state, slider.labelRow, label)) slider.displayedValue = value;
@@ -398,7 +411,7 @@ void BindingLabel(const PageState& state,size_t i,wchar_t (&label)[72]) {
     const bool listening=state.capture.target==binding::Action(i) &&
         (state.capture.phase==binding::Capture::Release || state.capture.phase==binding::Capture::Listen);
     const auto text=listening ? L"..." : binding::Label(input,state.frameLeft,state.frameRight,state.indexLayout);
-    std::swprintf(label,std::size(label),L"%ls  -  %ls",Def(id).label,text);
+    std::swprintf(label,std::size(label),L"%ls  -  %ls",Text(Def(id).label),Text(text));
 }
 void RefreshBindingLabels(PageState& state) {
     for(size_t i=0;i<binding::kActionCount;++i) if(state.visibleMask&Bit(kBindingIds[i])) {
@@ -580,16 +593,16 @@ bool AddControl(PageState& state, const Definition& def) {
         }
     }
     if (slider) {
-        control = Native<SliderFn>(0x00ca4da0)(state.object, def.label, labels, slot,
+        control = Native<SliderFn>(0x00ca4da0)(state.object, Text(def.label), labels, slot,
                                             def.minimum, def.maximum, 1, nullptr);
     } else if (def.kind == Kind::Toggle) {
-        control = Native<BoolFn>(0x00ca4e80)(state.object, def.label, labels, slot,
-                                          L"ON", L"OFF", 1, nullptr);
+        control = Native<BoolFn>(0x00ca4e80)(state.object, Text(def.label), labels, slot,
+                                          Text(L"ON"), Text(L"OFF"), 1, nullptr);
     } else {
         if (!def.choices || def.minimum != 0 || def.maximum < 0 ||
             unsigned(def.maximum) >= sizeof(kChoiceValues) / sizeof(kChoiceValues[0])) return false;
-        control = Native<ChoiceFn>(0x008108a0)(state.object, def.label, labels, slot,
-            unsigned(def.maximum + 1), def.choices, kChoiceValues, 1, nullptr);
+        control = Native<ChoiceFn>(0x008108a0)(state.object, Text(def.label), labels, slot,
+            unsigned(def.maximum + 1), Choices(state, state.count, def.choices, def.maximum + 1), kChoiceValues, 1, nullptr);
     }
     if (!(slider ? BoundSlider(control) : BoundValue(control))) return false;
     state.controls[state.count++] = {def.id, control, labelRow};
@@ -598,7 +611,7 @@ bool AddControl(PageState& state, const Definition& def) {
 }
 int ActionButton(PageState& state, Handler& handler, Action action, const wchar_t* label) {
     handler={g_handlerTable,&state,nullptr,action};
-    return Native<AddButtonFn>(0x00ca2920)(state.object,label,1,&handler);
+    return Native<AddButtonFn>(0x00ca2920)(state.object,Text(label),1,&handler);
 }
 #include "notebook_setup.inl"
 bool BuildAlignment(PageState& state) {
@@ -610,7 +623,7 @@ bool BuildAlignment(PageState& state) {
         const auto values=fc2vr::alignment::Display(state.alignmentWeapon);
         for(size_t i=0;i<values.size();++i) {
             char slot[16];std::snprintf(slot,sizeof slot,"FCSE_SLIDER_%02u",unsigned(i+1));
-            auto* slider=Native<SliderFn>(0x00ca4da0)(state.object,labels[i],"SETTING_LABEL_LIST",slot,-100,100,1,nullptr);
+            auto* slider=Native<SliderFn>(0x00ca4da0)(state.object,Text(labels[i]),"SETTING_LABEL_LIST",slot,-100,100,1,nullptr);
             if(!BoundSlider(slider)) return false;
             state.angles[i]=slider;SetValue(slider,values[i]);
             if(!GetValue(slider,state.seededAngles[i])) return false;
@@ -661,7 +674,7 @@ void BuildRows(PageState& state) {
             const auto i = size_t(kMenuPages[row]);
             Handler& handler = state.children[row];
             handler = {g_handlerTable, &state, &g_pages[i], Action::Open};
-            Native<AddButtonFn>(0x00ca2920)(state.object, PageTitle(g_pages[i].kind), 1, &handler);
+            Native<AddButtonFn>(0x00ca2920)(state.object, Text(PageTitle(g_pages[i].kind)), 1, &handler);
         }
     } else if(state.kind==Page::Bindings) {
         state.capture={};binding::CaptureLease(0,false);
@@ -712,8 +725,8 @@ void BuildRows(PageState& state) {
             state.apply = {g_handlerTable, &state, nullptr, Action::Apply};
             state.discard = {g_handlerTable, &state, nullptr, Action::Discard};
             if (state.count) {
-                Native<AddButtonFn>(0x00ca2920)(state.object, L"Apply changes", 1, &state.apply);
-                Native<AddButtonFn>(0x00ca2920)(state.object, L"Discard changes", 1, &state.discard);
+                Native<AddButtonFn>(0x00ca2920)(state.object, Text(L"Apply changes"), 1, &state.apply);
+                Native<AddButtonFn>(0x00ca2920)(state.object, Text(L"Discard changes"), 1, &state.discard);
             } else {
                 SetTitle(state,L"No settings available here");
                 ActionButton(state,state.discard,Action::Back,L"Back to VR Settings");
@@ -819,7 +832,7 @@ void __thiscall OnChanged(void* page, void*) {
             if(valid) {
                 v=fc2vr::alignment::Edits(state->alignmentWeapon,state->seededAngles,v);
                 wchar_t title[96];
-                std::swprintf(title,96,L"Gun H %+.1f  V %+.1f    Dot H %+.1f  V %+.1f",v[0]*.1,v[1]*.1,v[2]*.1,v[3]*.1);
+                std::swprintf(title,96,Text(L"Gun H %+.1f  V %+.1f    Dot H %+.1f  V %+.1f"),v[0]*.1,v[1]*.1,v[2]*.1,v[3]*.1);
                 SetTitle(*state,title);
             }
         } else if(!state->capture.Active()) SetTitle(*state,state->kind==Page::Controls?g_fitNotice:nullptr);
@@ -1015,7 +1028,7 @@ void __fastcall OptionsSetup(void* options, void*) {
     const auto addPage=[&](Page target) {
         auto* handler=new (std::nothrow) OptionsHandler{g_optionsHandlerTable,options,target};
         if(!handler) return;
-        Native<AddButtonFn>(0x00ca2920)(options,PageTitle(target),1,handler);
+        Native<AddButtonFn>(0x00ca2920)(options,Text(PageTitle(target)),1,handler);
         LOG("notebook: %s added to native Options page %p",PageName(target),options);
     };
     addPage(Page::Root);

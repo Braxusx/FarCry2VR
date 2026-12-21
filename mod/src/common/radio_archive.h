@@ -1,4 +1,5 @@
 #pragma once
+#include "crc32.h"
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -83,12 +84,7 @@ inline View SbaoOgg(View entry) {
     return ogg.U32(0)==0x5367674f ? ogg : View{};
 }
 inline uint32_t Crc32(View bytes) {
-    uint32_t crc=0xffffffffu;
-    for(size_t i=0;i<bytes.size;++i) {
-        crc^=bytes.data[i];
-        for(unsigned bit=0;bit<8;++bit)crc=(crc>>1)^((crc&1)?0xedb88320u:0);
-    }
-    return ~crc;
+    return fc2vr::Crc32(bytes.data, bytes.size);
 }
 struct Fingerprint { uint32_t rate; size_t frames; uint32_t crc; };
 inline bool Matches(Fingerprint expected,uint32_t rate,size_t frames,View pcm) {

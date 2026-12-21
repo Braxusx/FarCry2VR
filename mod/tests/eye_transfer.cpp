@@ -1,4 +1,5 @@
 #include "../src/common/eye_transfer.h"
+#include "../src/common/dlss_region.h"
 #include <cassert>
 #include <climits>
 #include <cstdio>
@@ -6,7 +7,50 @@
 
 using fc2vr::presentation::VisibleEyeTransfer;
 
+static void CheckDlss() {
+    using namespace fc2vr::dlss;
+    const Region full{0,0,2060,2400,0,0,3090,3600};
+    const Region eyes[]={VisibleRegion(2060,2400,3090,3600,201,826,2164,2414),
+                         VisibleRegion(2060,2400,3090,3600,725,826,2164,2414)};
+    assert(eyes[0].dstX!=eyes[1].dstX && eyes[0].width==eyes[1].width);
+    for (auto& p:eyes) {
+        assert(p.outWidth*p.outHeight < 3090*3600*0.65);
+        assert(p.width*3==p.outWidth*2 && p.height*3==p.outHeight*2);
+    }
+    StereoRegions layout;
+    layout.select(full,eyes);
+    layout.select(full,eyes);
+    assert(layout.eyes[0]==eyes[0] && layout.eyes[1]==eyes[1]);
+    const Region moved[]={eyes[1],eyes[1]};
+    layout.select(full,moved);
+    assert(layout.eyes[0]==full && layout.eyes[1]==full);
+    layout.select(full,eyes);
+    assert(layout.eyes[0]==full && layout.eyes[1]==full);
+    assert(VisibleRegion(2060,2400,3090,3600,0,0,3090,3600)==full);
+    assert(VisibleRegion(2060,2400,3090,3600,1,0,INT_MAX,50)==full);
+    assert(VisibleRegion(2060,2400,3090,3600,-1,0,1000,2000)==full);
+    assert(VisibleRegion(2060,2400,3090,3600,300,200,0,2250)==full);
+    assert(VisibleRegion(2060,2400,2060,2400,0,0,1200,1500).width==2060);
+    std::mt19937 rng(20261219);
+    for(int i=0;i<100000;++i) {
+        const unsigned w=600+rng()%4400, h=600+rng()%4400;
+        const unsigned ow=i%2 ? w*2 : w+w/2, oh=i%3 ? h*2 : h+h/2;
+        const unsigned x=rng()%ow, y=rng()%oh, dx=1+rng()%(ow-x),dy=1+rng()%(oh-y);
+        const auto p=VisibleRegion(w,h,ow,oh,x,y,dx,dy);
+        assert(p.x+p.width<=w && p.y+p.height<=h);
+        assert(p.dstX+p.outWidth<=ow && p.dstY+p.outHeight<=oh);
+        assert(p.x*ow==p.dstX*w && p.y*oh==p.dstY*h);
+        assert(p.width*ow==p.outWidth*w && p.height*oh==p.outHeight*h);
+        assert(!p.dstX || p.dstX+144<=x);
+        assert(!p.dstY || p.dstY+144<=y);
+        assert(p.dstX+p.outWidth==ow || p.dstX+p.outWidth>=x+dx+144);
+        assert(p.dstY+p.outHeight==oh || p.dstY+p.outHeight>=y+dy+144);
+    }
+    puts("PASS: DLSS pixel phase, guard band, stable stereo history and 100000 subimages");
+}
+
 int main() {
+    CheckDlss();
     // The two different submitted rects from the Quest simulator, at the
     // original render resolution, must stay at their original pixel offsets.
     for(int x : {201,725}) {

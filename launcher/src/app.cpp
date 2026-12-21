@@ -6,7 +6,6 @@
 #include "../../version.h"
 #include "update_summary.h"
 #include "launch_target.h"
-#include "../../mod/src/common/xr_runtime_probe.h"
 #include "theme.h"
 #include "payload_ids.h"
 #include "imgui.h"
@@ -185,12 +184,14 @@ struct App {
     std::future<Report> operation;
     ReleaseCheck github; std::future<ReleaseCheck> lookup;
     bool confirmUninstall = false, deleteIni = false;
+    bool jackalEnabled = true;
     std::string notice; ImU32 noticeCol = 0;
     LaunchOptions launch;
     // optional features (mirrors fc2vr.ini)
     bool optClimb = false, optNpc = false, optDot = true, optSteady = true, optFlash = false, optNoFilter = false, optNoRim = false;
     // v1.0.2: OpenXR runtimes as a 32-bit game sees them
-    std::vector<xrprobe::Runtime> runtimes; xrprobe::Runtime active32; bool rtScanned = false;
+    vr::Scan runtimes;
+    bool rtScanned = false;
 } g_app;
 static const Game& g_app_game_for_settings() { return g_app.game; }
 
@@ -251,7 +252,7 @@ static void LoadPrefs() {
     o.originalExe = GetPref(L"Game", L"OriginalExecutable", L"0") == L"1";
     o.skipIntro = GetPref(L"Cheats", L"SkipIntroMovies", L"1") == L"1";
     o.coreLimit = _wtoi(GetPref(L"Launch", L"CoreLimit", L"16").c_str()); if (o.coreLimit < 0) o.coreLimit = 16;
-    o.xrRuntime = GetPref(L"Launch", L"XrRuntime", L"");
+    o.runtime = vr::LoadPreference();
 }
 static void SavePrefs() {
     LaunchOptions& o = g_app.launch;
@@ -288,6 +289,7 @@ static bool DrawV234(V234Opt* o, int n) {
 }
 static void ReadOptional() {
     if (!g_app.state.iniExists) return;
+    g_app.jackalEnabled = GetPrivateProfileIntW(L"JackalFix", L"Enabled", 1, IniPath(g_app.game).c_str()) != 0;
     ReadV234(g_v234Game, (int)(sizeof g_v234Game / sizeof g_v234Game[0]));
 }
 static void SelectGame(const Game& g) {
@@ -301,48 +303,59 @@ static void Rescan() {
     if (g_app.gameIdx >= 0) SelectGame(g_app.games[0]); else { g_app.game = Game{}; g_app.state = State{}; }
 }
 static void StatusLine(char kind, const char* text);
-static void ScanRuntimes() { g_app.active32 = xrprobe::Active32(); g_app.runtimes = xrprobe::Installed(g_app.launch.xrRuntime); g_app.rtScanned = true; }
+static void ScanRuntimes() {
+    g_app.runtimes = vr::Discover(g_app.launch.runtime);
+    g_app.rtScanned = true;
+}
 static void Refresh() { if (g_app.game.valid) { g_app.state = Check(g_app.game); ReadOptional(); } g_app.running = GameRunning(); ScanRuntimes(); }
 static std::string RuntimeLabel(const xrprobe::Runtime& r) {
+    if (vr::Steam(r)) return "SteamVR";
+    if (vr::Desktop(r)) return "Virtual Desktop (VDXR)";
     if (xrprobe::IsMetaLink(r)) return "Meta Quest Link (Air Link / USB)";
-    std::string n = r.name.empty() ? xrprobe::N(r.json) : r.name + "  (" + xrprobe::N(r.json) + ")";
-    return n;
+    return r.name.empty() ? Narrow(r.json) : r.name;
 }
 static void RuntimeSection() {
     if (!g_app.rtScanned) ScanRuntimes();
     theme::Section("VR runtime");
-    LaunchOptions& o = g_app.launch;
-    const xrprobe::Runtime* pick = nullptr;
-    for (auto& r : g_app.runtimes) if (!o.xrRuntime.empty() && !_wcsicmp(r.json.c_str(), o.xrRuntime.c_str())) pick = &r;
-    if (!o.xrRuntime.empty() && (!pick || pick->bits != xrprobe::Bits32)) {
-        StatusLine('!', "The OpenXR runtime picked below is no longer usable; the game uses the Windows default until you pick another.");
-    }
-    if (pick && pick->bits == xrprobe::Bits32) {
-        std::string t = "The game uses " + RuntimeLabel(*pick) + " (32-bit).";
-        StatusLine('+', t.c_str());
-    } else if (g_app.active32.bits == xrprobe::Bits32) {
-        std::string t = "OpenXR runtime: " + RuntimeLabel(g_app.active32) + " (32-bit, ready).";
-        StatusLine('+', t.c_str());
+    auto& pref = g_app.launch.runtime;
+    const auto& scan = g_app.runtimes;
+    const auto decision = vr::Choose(pref, scan);
+    if (!decision.warning.empty()) StatusLine('!', decision.warning.c_str());
+    if (vr::Usable(decision.selected)) {
+        const std::string status = "Play will use " + RuntimeLabel(decision.selected)
+            + " (32-bit, " + decision.reason + ").";
+        StatusLine('+', status.c_str());
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", Narrow(decision.selected.json).c_str());
     } else {
-        bool any = false; for (auto& r : g_app.runtimes) if (r.bits == xrprobe::Bits32) any = true;
-        std::string t = "Far Cry 2 is a 32-bit game and needs an OpenXR runtime with 32-bit support. ";
-        if (g_app.active32.json.empty()) t += "No OpenXR runtime is set up for 32-bit games on this PC, so the headset would stay dark.";
-        else t += "The one set up for 32-bit games (" + xrprobe::N(g_app.active32.json) + ") is " + xrprobe::BitsText(g_app.active32.bits) + ", so the headset would stay dark.";
-        t += any ? " Pick a 32-bit runtime below." : " Use Virtual Desktop, or update SteamVR (2.17 or later) and set it as the OpenXR runtime in its settings. Pimax: run the headset through SteamVR.";
-        StatusLine('!', t.c_str());
+        StatusLine('!', "No 32-bit OpenXR runtime detected for this choice. Start your VR software and click Check again, or pick a 32-bit runtime below.");
     }
-    std::string cur = pick && pick->bits == xrprobe::Bits32 ? RuntimeLabel(*pick) : "Windows default";
+    std::string current = vr::ModeName(pref.mode);
+    if (pref.mode == vr::Mode::Manual)
+        current = vr::Usable(scan.saved) ? RuntimeLabel(scan.saved) : "Saved runtime unavailable";
+    auto select = [&](vr::Preference next) {
+        pref = std::move(next);
+        vr::SavePreference(pref);
+        g_app.rtScanned = false;
+        g_framesPending = 3;
+    };
     ImGui::SetNextItemWidth(-1);
-    if (ImGui::BeginCombo("##xrruntime", cur.c_str())) {
-        if (ImGui::Selectable("Windows default", o.xrRuntime.empty())) { o.xrRuntime.clear(); SetPref(L"Launch", L"XrRuntime", L""); }
-        for (auto& r : g_app.runtimes) {
-            if (r.bits != xrprobe::Bits32) continue;
-            std::string l = RuntimeLabel(r);
-            if (ImGui::Selectable(l.c_str(), pick == &r)) { o.xrRuntime = r.json; SetPref(L"Launch", L"XrRuntime", r.json); }
+    if (ImGui::BeginCombo("##xrruntime", current.c_str())) {
+        if (ImGui::Selectable("Automatic", pref.mode == vr::Mode::Auto)) select({});
+        if (ImGui::Selectable("Windows default", pref.mode == vr::Mode::System)) select({vr::Mode::System, {}});
+        for (const auto& r : scan.options) {
+            const auto path = Narrow(r.json);
+            ImGui::PushID(path.c_str());
+            const bool selected = pref.mode == vr::Mode::Manual && vr::Same(pref.json, r.json);
+            if (ImGui::Selectable(RuntimeLabel(r).c_str(), selected)) select({vr::Mode::Manual, r.json});
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", path.c_str());
+            ImGui::PopID();
         }
         ImGui::EndCombo();
     }
-    theme::Wrapped("Only runtimes that can run a 32-bit game are listed. \"Windows default\" uses the one your VR software set up.", theme::Faded());
+    if (pref.mode == vr::Mode::Auto && vr::Usable(scan.saved))
+        theme::Wrapped("Automatic keeps your previous Link choice unless SteamVR is running. Select Meta Quest Link to always use it.", theme::Faded());
+    else
+        theme::Wrapped("Automatic checks for running SteamVR at Play. Choose a specific runtime to use it for Far Cry 2 only.", theme::Faded());
     if (theme::Button("Check again")) ScanRuntimes();
 }
 
@@ -677,12 +690,33 @@ static void SettingRow(int i) {
     ImGui::PopID();
     if (disabled) ImGui::EndDisabled();
 }
-static void PageSettingsDraw() {
+static void JackalSettings(HWND hwnd) {
+    theme::Section("Jackal Fix");
+    ImGui::BeginDisabled(g_app.running || g_app.busy || !g_app.state.installed);
+    if (theme::Checkbox("Jackal Fix graphics and gameplay fixes", &g_app.jackalEnabled,
+                        "Turn off if performance dropped after 1.2.2. Your settings are kept. Takes effect on the next game start.")) {
+        const bool saved = SetJackalEnabled(g_app.game, g_app.jackalEnabled, g_app.notice);
+        if (saved) g_app.notice = "Jackal Fix setting saved for next launch.";
+        else g_app.jackalEnabled = !g_app.jackalEnabled;
+        g_app.noticeCol = saved ? theme::Good() : theme::Bad();
+    }
+    if (theme::Button("Use lighter Jackal Fix settings") &&
+        MessageBoxW(hwnd, L"Restore the original geometry and terrain draw distances?\n\n"
+                    L"All other settings, including the Jackal Fix switch, will stay as they are.",
+                    L"Use lighter Jackal Fix settings", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES) {
+        const bool saved = UseLighterJackalSettings(g_app.game, g_app.notice);
+        if (saved) g_app.notice = "Original geometry and terrain distances restored.";
+        g_app.noticeCol = saved ? theme::Good() : theme::Bad();
+    }
+    ImGui::EndDisabled();
+}
+static void PageSettingsDraw(HWND hwnd) {
     theme::PageHeader("Startup settings", "Graphics and performance changes apply on the next launch.");
     if (!g_app.state.iniExists) { theme::Wrapped("Install the VR mod first (Overview).", theme::Faded()); return; }
     if (!g_set.loaded) LoadSettings();
     NotebookSettingsNotice();
     if (theme::Checkbox("Launch the original FarCry2.exe", &g_app.launch.originalExe, "Use this if your store or other mods expect the original executable name.")) SavePrefs();
+    JackalSettings(hwnd);
     g_set.tab=0;
     if (g_set.tab == 0) {   // render quality presets, as the Dishonored VR launcher has them
         theme::Section("Render quality");
@@ -797,7 +831,7 @@ static void DrawUI(HWND hwnd) {
                     g_bannerAspect, bodyH * 0.54f);
             PageOverviewDraw(hwnd);
             break;
-        case PageSettings: PageSettingsDraw(); break;
+        case PageSettings: PageSettingsDraw(hwnd); break;
         case PageOptional: PageOptionalDraw(); break;
         case PageBindings: PageBindingsDraw(); break;
         case PageCheats: PageCheatsDraw(); break;
@@ -844,6 +878,7 @@ static void DrawUI(HWND hwnd) {
 static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (ImGui_ImplWin32_WndProcHandler(hwnd, msg, wp, lp)) { g_framesPending = 3; return 1; }
     switch (msg) {
+    case WM_ACTIVATEAPP: if (wp) { g_app.rtScanned = false; g_framesPending = 3; } break;
     case WM_CLOSE: if (g_app.busy) return 0; break;
     case WM_SIZE: if (wp != SIZE_MINIMIZED) { g_resizeW = LOWORD(lp); g_resizeH = HIWORD(lp); } g_framesPending = 3; return 0;
     case WM_GETMINMAXINFO: { MINMAXINFO* m = (MINMAXINFO*)lp; m->ptMinTrackSize = { (LONG)(820 * g_scale), (LONG)(600 * g_scale) }; return 0; }

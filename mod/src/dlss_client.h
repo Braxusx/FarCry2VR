@@ -34,7 +34,7 @@ struct StartParams {
     const wchar_t* dataDir = nullptr;   // the helper's log and NGX's cache/logs
     LogFn log = nullptr;
     bool diagnostics = false;
-    uint32_t timeoutMs = 20000;         // launch + NGX init
+    uint32_t timeoutMs = 35000;         // cold launch + NGX init, separate from frame timeout
     uint32_t backend = 0;               // dlss_ipc::Backend: 0 DLSS (NGX), 1 FSR (FidelityFX API)
     uint32_t fsrVersion = 0;            // FSR: 0 = the runtime's default, else 1-based in its list
 };
@@ -44,6 +44,8 @@ struct EyeInputs {
     ID3D11Texture2D* depth = nullptr;   // render size, R32_FLOAT, reversed (1 near, 0 far/sky)
     ID3D11Texture2D* motion = nullptr;  // render size, R16G16_FLOAT, previous UV minus current UV
     ID3D11Texture2D* bias = nullptr;    // optional, render size, R8_UNORM: 1 = take the current colour
+    // Motion stays in full-eye UV units even when copying a smaller source box.
+    uint32_t sourceX = 0, sourceY = 0, sourceW = 0, sourceH = 0;
     bool reset = false;
     float jitterX = 0, jitterY = 0;     // render pixels, already in the backend's sign (dlss_jitter.h)
     float mvSign = 1;                   // the motion texture's sign as the backend reads it
@@ -78,8 +80,8 @@ public:
     // One eye image. On success output(eye) holds the result, ordered on the context after
     // the helper's work. False with a reason: nothing usable was produced (the caller takes
     // its normal path); a transport failure also stops the client (running() goes false).
-    // When both current eye images are available, queue both input transfers before
-    // either output wait. The ticket applies once per eye and expires on rebuild.
+    // A nonzero ticket queues both transfers and both requests. Consume it
+    // once per eye in left/right order, including if the left evaluate is refused.
     uint64_t prepareStereoInputs(ID3D11DeviceContext* ctx, const EyeInputs (&inputs)[2]);
     bool evaluate(ID3D11DeviceContext* ctx, int eye, const EyeInputs& in, char* why, size_t cap, uint64_t prepared = 0);
     ID3D11ShaderResourceView* output(int eye) const;

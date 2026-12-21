@@ -33,7 +33,7 @@ static bool InitNativeSteeringOwner() {
         && NativeOwnerCode(0x1049EA78,implLink,sizeof implLink);
     return g_nativeSteeringOwnerReady;
 }
-struct NativeDriver {uintptr_t vehicle=0,entity=0; bool boat=false;};
+struct NativeDriver {uintptr_t vehicle=0,entity=0; bool boat=false,quad=false;};
 static NativeDriver ResolvePawnVehicle(void* pawn,bool requireDriver) {
     NativeDriver out{};
     const uintptr_t p=(uintptr_t)pawn;
@@ -70,7 +70,10 @@ static NativeDriver ResolvePawnVehicle(void* pawn,bool requireDriver) {
     if (!NativeOwnerReadable(entity,0xA0) || !NativeOwnerReadable(*(uintptr_t*)entity,4)) return out;
     if (*(uint32_t*)(entity+8)!=*(uint32_t*)vehicleHandle
         || *(uint32_t*)(entity+0xC)!=*(uint32_t*)(vehicleHandle+4)) return out;
-    return {vehicle,entity,*(int*)(vehicle+0x14)==1}; // CVehicle watercraft type
+    const int type=*(int*)(vehicle+0x14);
+    // Same iAnimVehicleType used by the Fortune's Pack ATV protection check.
+    // Read it here while the vehicle and its implementation are validated.
+    return {vehicle,entity,type==1,type==0 && *(int*)(data+4)==5};
 }
 static NativeDriver ResolveDriver(void* pawn) {
     return ResolvePawnVehicle(pawn,true);

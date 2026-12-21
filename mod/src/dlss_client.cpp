@@ -54,6 +54,10 @@ struct Client::Eye {
     uint64_t bytes = 0;
     bool ready = false;
     bool hasHistory = false;
+    // The helper reads a byte stream. Keep the wire format identical, with
+    // no struct padding between the one-byte tag and its frame.
+    static constexpr size_t packetBytes = 1 + sizeof(Frame);
+    void encode(uint8_t* packet, int e, const EyeInputs& in) const;
     HRESULT writeInputs(ID3D11DeviceContext4* ctx, const EyeInputs& inputs);
 };
 
@@ -312,7 +316,7 @@ bool Client::build(int e, uint32_t w, uint32_t h, uint32_t ow, uint32_t oh, DXGI
     if (!ok) { release_eye(e); return false; }   // handles already inside the helper die with its eye rebuild or exit
     const uint8_t tag = TagBuild;
     BuildAck ack = {};
-    if (!send(&tag, 1, 5000) || !send(&b, sizeof(b), 5000) || !recv(&ack, sizeof(ack), 20000)) {
+    if (!send(&tag, 1, 5000) || !send(&b, sizeof(b), 5000) || !recv(&ack, sizeof(ack), 35000)) {
         release_eye(e); fail("eye %d build: no answer from the helper", e); put(why, cap, "the helper stopped answering"); return false;
     }
     if (!ack.ok) { put(why, cap, "the helper refused eye %d: %s (NGX 0x%08X)", e, ack.detail, ack.ngxResult); release_eye(e); return false; }
@@ -324,11 +328,33 @@ bool Client::build(int e, uint32_t w, uint32_t h, uint32_t ow, uint32_t oh, DXGI
     return true;
 }
 
+void Client::Eye::encode(uint8_t* packet, int e, const EyeInputs& in) const {
+    Frame f = {};
+    f.eye = (uint32_t)e; f.value = value; f.reset = in.reset || !hasHistory;
+    f.jitterX = in.jitterX; f.jitterY = in.jitterY;
+    f.mvScaleX = in.mvSign * float(in.sourceW ? in.sourceW : w);
+    f.mvScaleY = in.mvSign * float(in.sourceH ? in.sourceH : h);
+    f.sharpness = in.sharpness;
+    f.useBias = in.bias ? 1u : 0u;
+    f.frameTimeMs = in.frameTimeMs; f.fovY = in.fovY; f.metersPerUnit = in.metersPerUnit;
+    packet[0] = TagFrame;
+    memcpy(packet + 1, &f, sizeof(f));
+}
+
 HRESULT Client::Eye::writeInputs(ID3D11DeviceContext4* ctx, const EyeInputs& inputs) {
-    ctx->CopyResource(tex[Color], inputs.color);
-    ctx->CopyResource(tex[Depth], inputs.depth);
-    ctx->CopyResource(tex[Motion], inputs.motion);
-    if (inputs.bias) ctx->CopyResource(tex[Bias], inputs.bias);
+    if ((inputs.sourceW || inputs.sourceH) &&
+        (w > inputs.sourceW || h > inputs.sourceH ||
+         inputs.sourceX > inputs.sourceW - w || inputs.sourceY > inputs.sourceH - h))
+        return E_INVALIDARG;
+    auto copy=[&](ID3D11Texture2D* dest, ID3D11Texture2D* source) {
+        if (!inputs.sourceW) { ctx->CopyResource(dest,source); return; }
+        const D3D11_BOX box{inputs.sourceX,inputs.sourceY,0,inputs.sourceX+w,inputs.sourceY+h,1};
+        ctx->CopySubresourceRegion(dest,0,0,0,0,source,0,&box);
+    };
+    copy(tex[Color],inputs.color);
+    copy(tex[Depth],inputs.depth);
+    copy(tex[Motion],inputs.motion);
+    if (inputs.bias) copy(tex[Bias],inputs.bias);
     if (inputs.afterCopy) inputs.afterCopy(ctx);
     return ctx->Signal(in, ++value);
 }
@@ -348,6 +374,12 @@ uint64_t Client::prepareStereoInputs(ID3D11DeviceContext* ctx, const EyeInputs (
         eyes_[e]->prepared = ticket;
     }
     ctx->Flush();
+    // Both fences have been submitted. Queue right behind left now, so
+    // the helper can start work while we publish and composite the left eye.
+    uint8_t pair[2 * Eye::packetBytes];
+    eyes_[0]->encode(pair, 0, inputs[0]);
+    eyes_[1]->encode(pair + Eye::packetBytes, 1, inputs[1]);
+    if (!send(pair, sizeof(pair), kFrameMs)) { fail("stereo frame request failed"); return 0; }
     eyes_[0]->prepareMs = eyes_[1]->prepareMs = (now_ms() - start) * 0.5;
     return ticket;
 }
@@ -362,7 +394,10 @@ bool Client::evaluate(ID3D11DeviceContext* ctx, int e, const EyeInputs& in, char
     if (FAILED(ctx->QueryInterface(__uuidof(ID3D11DeviceContext4), (void**)&c4)) || !c4) { put(why, cap, "ID3D11DeviceContext4 unavailable"); return false; }
     const double t0 = now_ms();
     HRESULT hr = S_OK;
-    const bool inputsReady = prepared && eye->prepared == prepared;
+    if (prepared != eye->prepared) {
+        c4->Release(); fail("stale stereo request"); put(why, cap, "stale stereo ticket"); return false;
+    }
+    const bool inputsReady = prepared != 0;
     if (!inputsReady) {
         hr = eye->writeInputs(c4, in);
         ctx->Flush();
@@ -370,16 +405,10 @@ bool Client::evaluate(ID3D11DeviceContext* ctx, int e, const EyeInputs& in, char
     }
     eye->prepared = 0;
     const uint64_t v = eye->value;
-    Frame f = {};
-    f.eye = (uint32_t)e; f.value = v; f.reset = in.reset || !eye->hasHistory;
-    f.jitterX = in.jitterX; f.jitterY = in.jitterY;
-    f.mvScaleX = in.mvSign * (float)eye->w; f.mvScaleY = in.mvSign * (float)eye->h;
-    f.sharpness = in.sharpness;
-    f.useBias = in.bias ? 1u : 0u;
-    f.frameTimeMs = in.frameTimeMs; f.fovY = in.fovY; f.metersPerUnit = in.metersPerUnit;
-    const uint8_t tag = TagFrame;
+    uint8_t packet[Eye::packetBytes];
+    if (!inputsReady) eye->encode(packet, e, in);
     FrameAck ack = {};
-    if (!send(&tag, 1, kFrameMs) || !send(&f, sizeof(f), kFrameMs) || !recv(&ack, sizeof(ack), kFrameMs)) {
+    if ((!inputsReady && !send(packet, sizeof(packet), kFrameMs)) || !recv(&ack, sizeof(ack), kFrameMs)) {
         c4->Release(); fail("eye %d frame %llu: the helper did not answer in %u ms", e, (unsigned long long)v, kFrameMs);
         put(why, cap, "the helper stopped answering"); return false;
     }

@@ -1,5 +1,6 @@
 #pragma once
 #include "pose_frame.h"
+#include "deck_motion.h"
 #include <algorithm>
 
 namespace fc2vr::walking {
@@ -30,6 +31,36 @@ struct Input {
 struct Output {
     bool valid=false; Vec3 ankle[2]{},forward[2]{};
     int swinging=-1; unsigned steps=0;
+};
+// Plan in metres relative to the moving floor. Contact probes and the
+// skeleton stay in world space. A real step or turn on deck still counts.
+struct SurfaceFrame {
+    deck::Pose pose;
+    Vec3 LocalVector(Vec3 v) const {
+        return {float(pose.rightX*v.x+pose.rightY*v.y),float(pose.rightX*v.y-pose.rightY*v.x),v.z};
+    }
+    Vec3 WorldVector(Vec3 v) const {
+        return {float(pose.rightX*v.x-pose.rightY*v.y),float(pose.rightX*v.y+pose.rightY*v.x),v.z};
+    }
+    Vec3 Origin() const {return {float(pose.x),float(pose.y),float(pose.z)};}
+    Vec3 Point(Vec3 v) const {return LocalVector(Subtract(v,Origin()));}
+    Input Local(Input in) const {
+        in.root=Point(in.root);
+        in.forward=LocalVector(in.forward);
+        for(int i=0;i<2;++i) {
+            in.ankle[i]=Point(in.ankle[i]);
+            in.ground[i].point=Point(in.ground[i].point);
+            in.ground[i].normal=LocalVector(in.ground[i].normal);
+        }
+        return in;
+    }
+    Output World(Output out) const {
+        for(int i=0;i<2;++i) {
+            out.ankle[i]=Add(Origin(),WorldVector(out.ankle[i]));
+            out.forward[i]=WorldVector(out.forward[i]);
+        }
+        return out;
+    }
 };
 // Visual-only foot planner. Actual root displacement, including room-scale
 // movement, drives cadence; pressing a stick against a wall cannot walk in place.

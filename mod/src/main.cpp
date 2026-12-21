@@ -48,9 +48,11 @@ namespace sounddiag { void Tick(); }
 #include "common/physical_crouch.h"
 #include "common/view_comfort.h"
 #include "common/ride_detector.h"
+#include "common/quad_view.h"
 #include "common/diagnostic_gate.h"
 #include "common/diagnostic_memory.h"
 #include "common/loading_presentation.h"
+#include "common/interaction_prompt.h"
 #include "common/native_loading_fast.h"
 #include "common/loading_reference.h"
 #include "common/desktop_mirror.h"
@@ -79,6 +81,7 @@ namespace sounddiag { void Tick(); }
 #include "common/geometry_jobs.h"
 #include "common/frame_pacing.h"
 #include "common/render_visibility_config.h"
+#include "common/barge_render.h"
 #include "common/scene_job_scheduler.h"
 #include "../../version.h"
 #include "visibility_reuse.inl"
@@ -162,7 +165,7 @@ struct Config {
     float shadowFarScale = 3.0f;   // last sun shadow cascade range x this (1 = game)
     float shadowRadial = 7.0f;     // sun shadow cascades centered on the eye, radius = range x this (0 = game's fit)
     float grabDistance = 0.15f;
-    int   scopeGameReticle = 1; float scopeAmmoSize = 0.28f, scopeAmmoX = 0.59f, scopeAmmoY = -0.30f; int hideStatusHud = 1, scopeAmmoMask = 1, scopeAmmoKey = 12, scopeAmmoLight = 90, scopeAmmoOwn = 1, hidePrompts = 1, hideHurt = 0, ironSights = 0; float scopeTestMs = 500.0f;
+    int   scopeGameReticle = 1; float scopeAmmoSize = 0.28f, scopeAmmoX = 0.59f, scopeAmmoY = -0.30f; int hideStatusHud = 1, scopeAmmoMask = 1, scopeAmmoKey = 12, scopeAmmoLight = 90, scopeAmmoOwn = 1, hidePrompts = 0, hideHurt = 0, ironSights = 0; float scopeTestMs = 500.0f;
     int   scopeInstant = 1; int scopeNeedsGrip = 1;   // scope view only with the left hand on the weapon   // scoped weapons: scope view opens/closes with the face distance, no raise animation
     int   scopeRound = 1; float scopeRoundSize = 0.8f, scopeHudX = 0.83f, scopeHudY = 0.925f;   // round scope window, ammo crop
     int   scopeFromWeapon = 1; float scopeSmoothing = 0.06f; float scopeForward = 1.0f;   // v234 test 87: the scope camera this far along the sight line (m)   // scope view follows the weapon (s of smoothing)
@@ -217,6 +220,8 @@ static std::atomic<int> g_handSmoothingPercent{100};
 static std::atomic<bool> g_cleanHud{false};
 static std::atomic<HMODULE> g_pendingDriverGraph{nullptr};
 static std::atomic<bool> g_rescueFilterReady{false};
+// Fixed for this process. The notebook can stage a different choice for next launch.
+namespace jackalfix_vr { static bool requested; }
 static notebook::Values g_notebookValues;
 static notebook::Mask g_notebookRenderChanged=0;
 static std::atomic<bool> g_notebookMalariaReady{false},g_notebookVehicleReady{false};
@@ -349,6 +354,7 @@ static void InstallNotebookSettings() {
     char ini[MAX_PATH];snprintf(ini,sizeof ini,"%sfc2vr.ini",g_dir);
     g_playSetupVersion=GetPrivateProfileIntA("VR",notebook::setup::VersionKey,0,ini);
     auto value=notebook::ReadConfiguredValues(IniF);
+    value[notebook::Id::JackalFix]=jackalfix_vr::requested;
     value[notebook::Id::HidePrompts]=g_cfg.hidePrompts!=0;
     value[notebook::Id::HideStatusHud]=g_cfg.hideStatusHud!=0;
     value[notebook::Id::TutorialCards]=g_cfg.vrTutorials!=0;
@@ -862,13 +868,18 @@ static PoseFrame PreparePoseFrame(uint32_t sequence, uint8_t* rc, bool stabilize
     // Timestamp after the copy: a worker can publish between input.nowMs and
     // this snapshot. Its rig identity is still current, not a future sample.
     const auto bodyOwner=fc2vr::tracking::OwnerFor(body.latest,NowMs());
+    static fc2vr::tracking::QuadView quadView;
+    const bool leavingQuad=quadView.Update(input.nowMs,controls::QuadDriverSeat(),controls::VehicleMode(),
+        controls::CinematicControls(),controls::LoadingControls() || arms::LoadingTransition() ||
+        controls::MenuControls() || controls::MountedWeapon() || transfer!=MountTransfer::None);
+    if(g_diagLog) diag::QuadPace(leavingQuad,controls::CinematicControls(),controls::QuadTransition());
     {   // The intro uses the default action map. A passive ride is still a ride
         // while stopped; require an input/posture/owner transition to leave it.
         static fc2vr::tracking::RideDetector detector;
         const xr::HandState& L = xr::Hand(0); bool stick = fabsf(L.stick.x) > 0.2f || fabsf(L.stick.y) > 0.2f;
         const bool riding=detector.Update(input.nowMs,input.playerPosition,body.latest.skeleton,body.latest.graphics,
             havePlayer && body.latest.valid,stick,controls::VehicleMode()!=0,
-            controls::MenuControls() || controls::LoadingControls() || (controls::VehicleMode()==0
+            leavingQuad || controls::MenuControls() || controls::LoadingControls() || (controls::VehicleMode()==0
                 && (arms::SwimmingOrShoreTransition() || arms::PhysicalLocomotion() || arms::TurretExitTransition() || arms::VehicleRepairOwnsHands()
                     || controls::OwnsPhysicalCrouch(body.latest.nativeView.pawnData)
                     || arms::CurrentWeapon()!=nullptr || !controls::NormalControls())),
@@ -968,8 +979,11 @@ static PoseFrame PreparePoseFrame(uint32_t sequence, uint8_t* rc, bool stabilize
             // A hierarchy update can arrive between input.nowMs and the copied pose history.
             const auto scene=driver && (!g_cfg.vehicleViewMatchNative || !seat.valid)
                 ? body.MatchCamera(nativeOrigin,seatNow) : seat;
-            if(driverView.Update(driver,arms::DriverSidearmAnimating(driver),body,scene,seatNow,nativeOrigin,gb,anchor))
-                have=false; // restart ordinary smoothing from the holstered driving pose
+            const bool drawing=arms::DriverSidearmAnimating(driver);
+            const bool adjusted=driverView.Update(driver,drawing,body,scene,seatNow,nativeOrigin,gb,anchor);
+            if(adjusted) have=false; // restart ordinary smoothing from the holstered driving pose
+            static fc2vr::tracking::QuadSidearmHeading quadHeading;
+            quadHeading.Update(driver==controls::QuadDriverSeat()?driver:0,drawing || adjusted,body.latest,seatNow,gb);
             if (veh && g_cfg.vehicleViewMatchNative) {
                 static unsigned matched=0,missed=0;
                 if (anchor.root) ++matched; else ++missed;
@@ -982,6 +996,7 @@ static PoseFrame PreparePoseFrame(uint32_t sequence, uint8_t* rc, bool stabilize
         input.eligible=false;
         anchor={gb.P,0,true,false};
     }
+    quadView.Apply(gb);
     const GameBasis beforeComfort=gb;
     static fc2vr::tracking::ShotViewComfort shotComfort;
     // Weapon impulses are a comfort rule independent of optional running bob.
@@ -1100,7 +1115,7 @@ static PoseFrame PreparePoseFrame(uint32_t sequence, uint8_t* rc, bool stabilize
         const bool allowed=stabilize && !mountLoading && !mountPaused
             && (!controls::CinematicControls() || transfer!=MountTransfer::None || mounted);
         frame.mountHandoff=handoff.Update(frame.game,input.nowMs,bodyOwner,allowed,mounted,transfer,support);
-        frame.mountCover=handoff.Cover();
+        frame.mountCover=std::max(handoff.Cover(),quadView.Cover());
         if(frame.mountHandoff) frame.bodyAnchor={frame.game.P,0,false,false};
         static bool held=false;
         if(held!=frame.mountHandoff) {
@@ -1196,10 +1211,11 @@ using NpcFix = BOOL (__cdecl*)();
 using Rewrite = size_t (__cdecl*)(const void*,size_t,void*,size_t);
 static RunGame originalRunGame;
 static Rewrite rewrite;
-static bool requested, autoJobs, nativePhysics, deferredNpc;
+static bool autoJobs, nativePhysics, nativeShadowFilter, deferredNpc, initialized, threadHook;
 static std::atomic<unsigned> rewritten{};
 static void LoadOptions(const char* path) {
     requested=GetPrivateProfileIntA("JackalFix","Enabled",1,path)!=0;
+    nativeShadowFilter=requested && GetPrivateProfileIntA("JackalFix","NativeShadowFilter",0,path)!=0;
     char value[16]{};
     GetPrivateProfileStringA("VR","JobThreads","auto",value,sizeof value,path);
     autoJobs=requested && !_stricmp(value,"auto");
@@ -1223,6 +1239,21 @@ static std::wstring PluginPath(const wchar_t* name) {
     if (slash==std::wstring::npos) return {};
     result.resize(slash+1);
     return result+L"plugins\\"+name;
+}
+// The general scheduler has a separate early return for stereo occlusion.
+// Report its actual selection, including when it overrides the auto policy.
+static void LogSettings(int workers=-1) {
+    const auto file=PluginPath(L"FC2JackalFix.ini");
+    auto get=[&](const wchar_t* section,const wchar_t* key,int fallback=0) {
+        return GetPrivateProfileIntW(section,key,fallback,file.c_str());
+    };
+    LOG("Jackal Fix VR: Enabled=%d loaded=%d (%s) BeyondUltraGeometry=%u BeyondUltraTerrain=%u "
+        "BeyondUltraShadows=%u ShadowFiltering=%u ImprovedUtilisation=%u VolumetricFog=%u VolumetricClouds=%u JOB_THREADS=%s receiver=%s",
+        int(requested),int(initialized),initialized?"startup":"inactive settings",
+        get(L"BeyondUltra",L"BeyondUltraGeometry"),get(L"BeyondUltra",L"BeyondUltraTerrain"),
+        get(L"BeyondUltra",L"BeyondUltraShadows"),get(L"Graphics",L"ShadowFiltering",1),
+        get(L"Graphics",L"ImprovedUtilisation",1),get(L"Graphics",L"VolumetricFog"),get(L"Graphics",L"VolumetricClouds"),
+        workers<0?"game-managed":std::to_string(workers).c_str(),rewrite ? "Jackal" : "native");
 }
 static bool Load(bool allowNpc) {
     if (!requested) return false;
@@ -1274,7 +1305,9 @@ static bool Load(bool allowNpc) {
                     eye, int(overrideActive), prior, saved, effective);
         });
     }
-    rewrite=shader;
+    // The optional native path changes only the pixel shader that samples
+    // sun shadows. Keep VR cascade sizing, sharing and all other Jackal hooks.
+    rewrite=(g_cfg.enable && nativeShadowFilter) ? nullptr : shader;
     const void* optionsSite=notebook::OptionsBuildSite();
     const auto cascadeSize = g_cfg.enable ? g_cfg.shadowMapSize : 0;
     if (!init(cascadeSize,allowNpc,&cbcap::HookCreatePS,optionsSite)) {
@@ -1282,6 +1315,7 @@ static bool Load(bool allowNpc) {
         LOG("Jackal Fix VR: plugin rejected or initialization unavailable");
         return false;
     }
+    initialized=true;
     if (optionsSite) notebook::SetOptionsExtension(append);
     if (g_cfg.enable && setColorFilterTrace)
         g_jackalSaturation = reinterpret_cast<decltype(g_jackalSaturation)>(
@@ -1500,6 +1534,7 @@ static bool g_uiShift = false;            // inside the UI tail of an eye pass
 static bool g_uiOnEye = false, g_uiVpShifted = false;
 // UiMode 2: the UI is drawn (eye 0 only) into a transparent eye-sized texture shown as a head-locked quad layer.
 static ID3D10RenderTargetView* g_uiLayerRTV = nullptr;
+static ID3D10RenderTargetView* g_promptRTV = nullptr;
 static ID3D10RenderTargetView* g_uiSavedEyeRTV = nullptr; static ID3D10DepthStencilView* g_uiSavedEyeDSV = nullptr;
 static void* g_scopeBBres = nullptr;   // scope view: screen-sized targets are treated as the eye target so the UI goes to the HUD layer
 static UINT g_scrW = 0, g_scrH = 0;          // backbuffer size the screen-quad swapchain was made for
@@ -1875,7 +1910,8 @@ static uint32_t UiTexHash(ID3D10Texture2D* t, const D3D10_TEXTURE2D_DESC& td) {
 // view - over the object the view centre is on. Its spot is measured once (layer pixels before / after its first draw),
 // then each of its draws gets the viewport shifted by the difference and restored at the next draw.
 static bool g_pIconRestore = false, g_pIconHave = false; static int g_pIconMeasure = 0; static D3D10_VIEWPORT g_pIconVp;
-static bool g_uiPromptPass=false,g_promptDrawn=false,g_promptLastPass=false;
+static fc2vr::prompt::Pass g_promptPass;
+static bool g_promptLastPass=false;
 static int g_pIconDx = 0, g_pIconDy = 0; static ID3D10Texture2D* g_pSt[2] = { nullptr, nullptr };
 static ID3D10Texture2D* PromptLayerTex() {
     if (!g_uiLayerRTV) return nullptr; ID3D10Resource* r = nullptr; g_uiLayerRTV->GetResource(&r); if (!r) return nullptr;
@@ -2032,7 +2068,7 @@ static int g_drawPolicy(uintptr_t* sp, int slot) {
         if (g_uiCurEye != g_uiPrimary) return 1;           // the other eye skips the UI
         if (g_capState == 2) UiProbe(ord - 1);
         // Reticle: drawn with a tiny texture (8x16 in the default crosshair).
-        bool ret = false, skip = false, promptIcon = false, promptFirst = false; char probeKey[72] = "";
+        bool ret = false, skip = false, promptIcon = false, promptFirst = false, promptBacking=false; char probeKey[72] = "";
         {
             ID3D10ShaderResourceView* srv = nullptr; g_vtDev->PSGetShaderResources(0, 1, &srv);
             if (srv) { ID3D10Resource* r = nullptr; srv->GetResource(&r); ID3D10Texture2D* t = nullptr;
@@ -2057,27 +2093,54 @@ static int g_drawPolicy(uintptr_t* sp, int slot) {
                     char k4[64]; snprintf(k4, sizeof k4, ",%ux%ux%dv%u@r,", td.Width, td.Height, (int)td.Format, (unsigned)sp[2]);   // only while a weapon reticle is up
                     if (g_cfg.uiSkipTex[0] && (strstr(list, k2) || strstr(list, k3) || (g_reticleOnUi && strstr(list, k4)))) skip = true;
                     if (td.Width * td.Height <= 256 * 256 && td.Width <= 256) snprintf(probeKey, sizeof probeKey, "%ux%ux%dv%u#%08x", td.Width, td.Height, (int)td.Format, (unsigned)sp[2], th);
-                    if (g_uiPromptPass && g_cfg.uiPromptTex[0]) {   // the first entry is the hand print (measured), the rest move with it
+                    if (g_promptPass.gameplay && g_cfg.uiPromptTex[0]) {   // the first entry is the hand print (measured), the rest move with it
                         char pl[170]; snprintf(pl, sizeof pl, ",%s,", g_cfg.uiPromptTex);
                         if (strstr(pl, k3)) { const char* c = strchr(g_cfg.uiPromptTex, ','); size_t n0 = c ? (size_t)(c - g_cfg.uiPromptTex) : strlen(g_cfg.uiPromptTex);
                             promptIcon = true; promptFirst = strlen(k3) == n0 + 2 && !strncmp(k3 + 1, g_cfg.uiPromptTex, n0); } }
+                    // Both the hand and the barge's repair symbol bypass the HUD
+                    // masks. Other Use symbols follow the same distinctive backing.
+                    if (g_promptPass.gameplay) {
+                        promptBacking=!strcmp(k3,",128x64x77v6#b966bedd,");
+                        if (fc2vr::prompt::NativeIcon(k3))
+                            promptIcon=promptFirst=true;
+                        else if (g_promptPass.backing && !strcmp(key,"64x64x77v6,")) promptIcon=true;
+                        g_promptPass.backing=promptBacking;
+                        if (g_promptPass.hidden && (promptIcon || promptBacking)) skip=true;
+                    }
                     t->Release(); }
                 if (r) r->Release(); srv->Release(); }
         }
         if (skip) return 1;     // draws that only put an opaque black box into the transparent layer
         if (ret && (g_cfg.reticleDot || g_liveAlignment) && controls::Active()) return 1;   // the game's crosshair is replaced by the aiming dot
-        ID3D10RenderTargetView* want = ret ? g_uiRetRTV : g_uiLayerRTV;
+        const bool separate=g_promptRTV && t_RSSetVP && g_cfg.uiPromptCenter;
+        const bool row=g_cfg.uiPromptCenter && (g_promptPass.native || g_promptLastPass) && !promptIcon && !ret
+            && (separate || g_pIconHave) && (promptBacking || DrawInPromptRow(sp,probeKey[0]?probeKey:"draw"));
+        const bool toPrompt=separate && (promptIcon || promptBacking || row);
+        ID3D10RenderTargetView* want = toPrompt ? g_promptRTV : ret ? g_uiRetRTV : g_uiLayerRTV;
         if (!g_uiRedirect) {
             if (g_uiSavedEyeRTV) { g_uiSavedEyeRTV->Release(); g_uiSavedEyeRTV = nullptr; }
             if (g_uiSavedEyeDSV) { g_uiSavedEyeDSV->Release(); g_uiSavedEyeDSV = nullptr; }
             g_vtDev->OMGetRenderTargets(1, &g_uiSavedEyeRTV, &g_uiSavedEyeDSV);
             g_uiBoundLayer = nullptr; g_uiRedirect = true;
         }
-        if (g_uiBoundLayer != want) { t_OMSetRT(g_vtDev, 1, &want, g_uiSavedEyeDSV); g_uiBoundLayer = want; }
+        if (g_uiBoundLayer != want) { t_OMSetRT(g_vtDev, 1, &want, toPrompt?nullptr:g_uiSavedEyeDSV); g_uiBoundLayer = want; }
         if (ret) g_uiRetFresh = true;
-        if (promptIcon) {g_promptDrawn=true;PromptIconDraw(promptFirst);}
-        if (g_uiPromptPass && (g_promptDrawn || g_promptLastPass) && g_pIconHave && !promptIcon && !ret
-            && DrawInPromptRow(sp, probeKey[0] ? probeKey : "draw")) RowShift();
+        if (promptIcon) g_promptPass.native=true;
+        if (toPrompt) {
+            using namespace fc2vr::prompt;
+            if (!g_promptPass.separated) {
+                const float clear[4]={};
+                g_vtDev->ClearRenderTargetView(g_promptRTV,clear);
+                g_promptPass.separated=true;
+            }
+            UINT n=1;
+            g_vtDev->RSGetViewports(&n,&g_pIconVp);
+            D3D10_VIEWPORT vp{Left,Top,PanelWidth,PanelHeight,0,1};
+            t_RSSetVP(g_vtDev,1,&vp);
+            g_pIconRestore=n!=0;
+        }
+        else if (promptIcon && g_cfg.uiPromptCenter) PromptIconDraw(promptFirst);
+        else if (row) RowShift();
         else if (!promptIcon && g_cfg.uiBoxProbe && probeKey[0]) BoxProbeBefore(probeKey);
         // alpha fix for additive draws
         {
@@ -2668,12 +2731,17 @@ static uintptr_t VerifySceneSchedulerReturn() {
 }
 static int __fastcall Hook_IdealThreads(void* self, void* edx, const char* name) {
     int n = o_IdealThreads(self, edx, name);
+    auto jobs=[](int workers) {
+        static std::once_flag reported;
+        std::call_once(reported,[workers]{ jackalfix_vr::LogSettings(workers); });
+        return workers;
+    };
     if (g_cfg.npcFixJobThreads && g_sceneSchedulerReturn && name && !strcmp(name,fc2vr::scene_jobs::GeneralName)
         && reinterpret_cast<uintptr_t>(__builtin_return_address(0))==g_sceneSchedulerReturn) {
         if (!g_stereoOcclusionInstalled && !(jackalfix_vr::autoJobs && jackalfix_vr::EnabledUtilisation())) {
             g_sceneJobWorkers.store(1,std::memory_order_relaxed);
             LOG("thread count %s: %d -> 1 (NPC fix)",name,n);
-            return 1;
+            return jobs(1);
         }
         SYSTEM_INFO system{};
         GetSystemInfo(&system);
@@ -2685,7 +2753,7 @@ static int __fastcall Hook_IdealThreads(void* self, void* edx, const char* name)
             static_cast<unsigned>((std::max)(n,std::clamp(static_cast<int>(available)-2,1,6)));
         g_sceneJobWorkers.store(workers,std::memory_order_relaxed);
         LOG("stereo occlusion: native scheduler created with %u general workers",workers);
-        return static_cast<int>(workers);
+        return jobs(static_cast<int>(workers));
     }
     // the physics threads are what the bouncing-NPC fix needs limited; the job threads run the scene culling (shadow
     // cascades, visibility) - with one job thread the render thread ends up doing most of it itself (NpcFixJobThreads)
@@ -2702,13 +2770,16 @@ static int __fastcall Hook_IdealThreads(void* self, void* edx, const char* name)
             __builtin_popcountll(process) : static_cast<int>(fallback.dwNumberOfProcessors);
         const int selected=(std::max)(n,std::clamp(available-2,1,6));
         LOG("thread count %s: %d -> %d (Jackal Fix policy)",name,n,selected);
-        return selected;
+        return jobs(selected);
     }
     if (name && g_cfg.npcFixJobThreads && !strcmp(name,"JOB_THREADS")) {
         LOG("thread count %s: %d -> 1 (legacy policy)",name,n);
-        return 1;
+        return jobs(1);
     }
-    if (name && !strcmp(name, "JOB_THREADS")) LOG("thread count %s: %d (left to the game)", name, n);
+    if (name && !strcmp(name, "JOB_THREADS")) {
+        LOG("thread count %s: %d (left to the game)", name, n);
+        return jobs(n);
+    }
     return n;
 }
 // ---- Developer console (same patch as Far Cry 2 Multi Fixer's "devmodeon"): the console command dispatcher call at
@@ -2984,13 +3055,16 @@ static void InstallDevConsole() {
 // FOV for LOD, so the reflection only covered the middle of the VR view (streaks at the sides, reflections lost when
 // looking up/down). The copy is redirected here and gets the wide VR values back; everything else keeps the flat ones.
 static volatile bool g_reflWide = false; static float g_reflFov = 0, g_reflAsp = 0; static int g_reflLogged = 0;
+static float g_waterFov = 0, g_waterAsp = 0;
 typedef void* (__fastcall *CamCopy_t)(void* self, void* edx, void* src);
 static void* __fastcall Hook_ReflCamCopy(void* self, void* edx, void* src) {
     void* r = ((CamCopy_t)A(0x1039FEA0))(self, edx, src);
     if (g_reflWide && g_reflFov > 0) {
         uint8_t* c = (uint8_t*)self;
-        if (g_reflLogged < 4) { ++g_reflLogged; LOG("%s camera copy: fov %.3f aspect %.3f -> %.3f %.3f", (uintptr_t)__builtin_return_address(0) == A(0x103AE09D) ? "sun shadow" : "water reflection", F<float>(c, 0x228), F<float>(c, 0x18), g_reflFov, g_reflAsp); }
-        F<float>(c, 0x228) = g_reflFov; F<float>(c, 0x18) = g_reflAsp;   // cam::Fov / cam::Aspect (rebuilt by the caller)
+        const bool shadow=(uintptr_t)__builtin_return_address(0)==A(0x103AE09D);
+        const float fov=shadow ? g_reflFov : g_waterFov, aspect=shadow ? g_reflAsp : g_waterAsp;
+        if (g_reflLogged < 4) { ++g_reflLogged; LOG("%s camera copy: fov %.3f aspect %.3f -> %.3f %.3f", shadow ? "sun shadow" : "water reflection", F<float>(c, 0x228), F<float>(c, 0x18), fov, aspect); }
+        F<float>(c, 0x228) = fov; F<float>(c, 0x18) = aspect;   // cam::Fov / cam::Aspect (rebuilt by the caller)
     }
     return r;
 }
@@ -3563,6 +3637,7 @@ static bool __cdecl StartGame(HINSTANCE instance,const char* args) {
         const int choice=!strcmp(choiceText,"1") ? 1 : (!strcmp(choiceText,"0") ? 0 : -1);
         g_cfg.fixBouncingNpcs=choice!=0;
         const bool jackal=Load(choice!=1);
+        if (!threadHook) LogSettings();
         if (choice!=0 && !jackal) InstallLegacyNpcFix();
         if (jackal) LOG("NPC fix: Jackal Fix support check owns rigid characters");
         else if (choice==0) LOG("NPC fix: legacy patch disabled in fc2vr.ini");
@@ -3576,8 +3651,10 @@ static void InstallNpcFix() {
         g_sceneSchedulerReturn=VerifySceneSchedulerReturn();
         static const uint8_t pro[5] = { 0x83, 0xEC, 0x24, 0x53, 0x56 };   // sub esp,24h; push ebx; push esi
         bool ok = PatchJmpN(A(0x102B3E80), pro, 5, (void*)&Hook_IdealThreads, (void**)&o_IdealThreads);
+        jackalfix_vr::threadHook=ok;
         LOG("NPC fix: thread-count hook %d", ok);
     }
+    if (!jackalfix_vr::threadHook && !jackalfix_vr::deferredNpc) jackalfix_vr::LogSettings();
 }
 
 // LOD / draw-distance boost. The renderer's config object (this+0x2C in RenderFrame) holds the "Geometry"
@@ -3953,6 +4030,7 @@ static bool EnsureXr() {
     if (g_cfg.uiMode == 2 && xr::HudTexture() && !g_uiLayerRTV) {
         if (FAILED(g_dev10->CreateRenderTargetView(xr::HudTexture(), nullptr, &g_uiLayerRTV))) { g_uiLayerRTV = nullptr; LOG("UI layer RTV failed; falling back to UiMode 1"); g_cfg.uiMode = 1; }
         if (xr::ReticleTexture() && FAILED(g_dev10->CreateRenderTargetView(xr::ReticleTexture(), nullptr, &g_uiRetRTV))) g_uiRetRTV = nullptr;
+        if (xr::PromptTexture() && FAILED(g_dev10->CreateRenderTargetView(xr::PromptTexture(), nullptr, &g_promptRTV))) g_promptRTV = nullptr;
     }
     if (g_cfg.uiMode == 2 && !g_uiLayerRTV) g_cfg.uiMode = 1;
     if (g_cfg.uiMode && !g_hudRTV) { InstallUiPatches(); LOG("UI mode %d: depth %.1f m, scale %.2f, scope %d (RSSetViewports hook %s)", g_cfg.uiMode, g_cfg.uiDepth, g_cfg.uiScale, g_cfg.uiScope, t_RSSetVP ? "on" : "MISSING"); }
@@ -4359,9 +4437,13 @@ extern "C" void __cdecl OnUiBegin() {
             // The shop list and dialogue share font atlases and vertical bounds
             // with interaction prompts. Only a real gameplay icon owns that row.
             // Some of its companions are drawn before the icon in a given pass.
-            const bool gameplay=g_cfg.uiPromptCenter && controls::InteractionControls() && !controls::MenuControls();
-            g_promptLastPass=gameplay && g_uiPromptPass && g_promptDrawn;
-            g_promptDrawn=false;g_uiPromptPass=gameplay;
+            const bool gameplay=controls::InteractionControls() && !controls::MenuControls()
+                && !controls::MapControls() && !controls::MapOpen() && !controls::PhoneOut()
+                && !controls::CinematicControls() && !notebook::MenuVisibleForCapture()
+                && !notebook::MissionPromptOwnsInput() && !freecam::BlocksGameplay();
+            const bool hidden=g_cfg.hidePrompts || g_cleanHud;
+            g_promptLastPass=gameplay && !hidden && g_promptPass.native;
+            g_promptPass={gameplay,hidden,false};
         }
         if (g_uiEye == g_uiPrimary) { const float z[4] = { 0, 0, 0, 0 }; g_dev10->ClearRenderTargetView(g_uiLayerRTV, z); if (g_uiRetRTV) g_dev10->ClearRenderTargetView(g_uiRetRTV, z); g_uiRetFresh = false;g_loadingPresentation.BeginUiPass(); }
         g_uiBoundLayer = nullptr; g_blendSetFixed = nullptr;
@@ -4437,7 +4519,9 @@ extern "C" void __cdecl OnUiEnd() {
         }
         if (g_uiSavedEyeRTV) { g_uiSavedEyeRTV->Release(); g_uiSavedEyeRTV = nullptr; }
         if (g_uiSavedEyeDSV) { g_uiSavedEyeDSV->Release(); g_uiSavedEyeDSV = nullptr; }
-        if (g_uiCurEye == g_uiPrimary && g_uiDrawOrd > 0) g_uiLayerFresh = true;
+        if (g_uiCurEye == g_uiPrimary && (g_uiDrawOrd > 0 || (g_promptPass.NeedsOffer()
+            && arms::InteractionOffered(fc2vr::prompt::FallbackDelayMs))))
+            g_uiLayerFresh = true;
         if (g_uiCurEye == g_uiPrimary) VbFrame();
         if (g_capState == 2 && g_uiCurEye == g_uiPrimary && g_uiDrawOrd > 0) UiProbe(g_uiDrawOrd - 1);
         if (g_capState == 2) LOG("UI layer: eye %d, %d UI draws", g_uiCurEye, g_uiDrawOrd);
@@ -6588,6 +6672,8 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
     } else monocularCull={};
     // The native renderer shares visibility and tree LOD state across viewport passes.
     // Give the optical image the same world visibility camera as both player eyes.
+    const auto deck=renderStereo ? arms::ReadBargePose().view : fc2vr::deck::Pose{};
+    const double eyesBefore=g_prof.eye0+g_prof.eye1;
     const auto poseWorldCull=[&](uint8_t* cc) {
         // Culling camera: head pose, symmetric frustum enclosing both eyes plus margin.
         float th = 0, tv = 0;
@@ -6596,6 +6682,7 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
             th = fmaxf(th, fmaxf(fabsf(tanf(fv2.angleLeft)), fabsf(tanf(fv2.angleRight))));
             tv = fmaxf(tv, fmaxf(fabsf(tanf(fv2.angleDown)), fabsf(tanf(fv2.angleUp))));
         }
+        const fc2vr::barge_render::Bounds visible{th,tv};
         th *= g_cfg.cullMargin; tv *= g_cfg.cullMargin;
         if (g_fovMode == 2) { th *= 1.0f + g_cfg.overscanH; tv *= 1.0f + g_cfg.overscanV; }
         {
@@ -6607,6 +6694,20 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
             g_reflWide = false;
             if (g_cullMode != 2 || flying || physicalWeapon) {
                 g_reflFov = 2.0f * atanf(th); g_reflAsp = th / tv; g_reflWide = (g_cullMode == 1 || g_cullMode == 3);
+                // Keep the original shadow caster extent and cascade fit. Only trim
+                // surplus world and reflection coverage for the stock parallel view.
+                g_waterFov=g_reflFov; g_waterAsp=g_reflAsp;
+                if (deck.Visible() && !flying && !physicalWeapon && g_cullMode==1 && g_fovMode==2 && g_cfg.cullMargin==1.25f) {
+                    const auto& q=h.orientation;
+                    const auto& r=fv.views[1].pose.orientation;
+                    const V3 offset=frame.WorldPosition(ToV3(h.position))-pos;
+                    const auto bounds=fc2vr::barge_render::Cull({th,tv},visible,F<float>(cc,cam::Near),
+                        sqrtf(Dot(offset,offset)),fabsf(q.x*r.x+q.y*r.y+q.z*r.z+q.w*r.w),Dot(offset,dir),Dot(offset,up));
+                    th=bounds.h; tv=bounds.v;
+                    g_waterFov=2.f*atanf(th); g_waterAsp=th/tv;
+                    static bool logged=false;
+                    if(!logged) { logged=true; LOG("barge: cull tangents %.3f %.3f, water and shadow FOV %.3f %.3f",th,tv,g_waterFov,g_reflFov); }
+                }
                 float fov0 = F<float>(cc, cam::Fov), asp0 = F<float>(cc, cam::Aspect);
                 if (stereoLens.Valid()) { fov0=stereoLens.fov; asp0=stereoLens.aspect; }
                 if(physicalWeapon && g_fovBase>.05f) fov0=g_fovBase;
@@ -6844,7 +6945,7 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
         const bool drawWristHud=drawTrackedGear && !g_cleanHud;
         const auto wristPanel=drawWristHud ? WristAmmoPanel(frame) : wrist_ammo::Panel{};
         const auto grenadePanel=drawWristHud ? GrenadePanel(frame) : wrist_ammo::Panel{};
-        arms::ReloadRoundVisual reloadProps[7];
+        arms::ReloadRoundVisual reloadProps[8];
         int reloadPropCount=0;
         bool findBoltDepth=false;
         if(drawTrackedGear) {
@@ -6895,7 +6996,7 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
             && !afw::Wanted() && !controls::MenuControls();
         const auto worldPasses = fc2vr::render_visibility::PrimaryWorldPasses(primaryStereo,
             vehicleMode, g_riding, controls::NormalControls(),
-            localMapWorld && !controls::MonocularAtFace(), controls::MountedWeapon());
+            localMapWorld && !controls::MonocularAtFace(), controls::MountedWeapon(),controls::QuadTransition());
         const bool binocularWorld = g_stereoOcclusionInstalled && worldPasses.binocular;
         const int mapView = worldPasses.localMap ? (heldMonocular ? 2 : 1) : 0;
         static int lastMapView = 0;
@@ -7040,8 +7141,9 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
                 if(reloadPropCount)reload_round_draw::Draw(eyeProps,reloadPropCount,&F<float>(rc,cam::ViewProj),
                     pos,dir,F<float>(rc,cam::Far),g_reloadSun,g_frame);
                 if (afwOn) { float gr[2][6]; GripsGame(frame, gr); afw::Store(g_dev10, e, g_eyeTex, g_eyeLinTex, vpCur, F<float>(rc, cam::Near), F<float>(rc, cam::Far), g_frame, gr); }
+                bool colorWritten=false;
                 if (dlssOn) {
-                    dlssfc2::PrepareEye10(g_dev10, e, g_eyeDepthTex, g_eyeTex, vpCur, havePrev ? s_vpPrev[e] : nullptr, g_nearMaxDepth, jx, jy, F<float>(rc, cam::Near), F<float>(rc, cam::Far), rtan[e]);
+                    colorWritten=dlssfc2::PrepareEye10(g_dev10, e, g_eyeDepthTex, g_eyeTex, vpCur, havePrev ? s_vpPrev[e] : nullptr, g_nearMaxDepth, jx, jy, F<float>(rc, cam::Near), F<float>(rc, cam::Far), rtan[e],deck);
                     memcpy(s_vpPrev[e], vpCur, sizeof vpCur); s_posPrev[e] = pos; s_prevFrame[e] = g_frame;
                 }
                 if (g_capState == 2) TraceMark(e ? "eye1 dispatch end" : "eye0 dispatch end");
@@ -7056,7 +7158,7 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
                 perf::GpuMark(e ? perf::G_EYE1 : perf::G_EYE0);
                 perf::SetPhase(perf::P_HOOKMISC);
                 double tR = NowMs(); (e ? g_prof.eye1 : g_prof.eye0) += tR - tE0;
-                xr::CopyEye(e, g_eyeTex, !dlssOn && !afwOn && !g_scopeFrame);
+                if (!colorWritten) xr::CopyEye(e, g_eyeTex, !dlssOn && !afwOn && !g_scopeFrame);
                 g_prof.copies += NowMs() - tR;
             } else {
                 o_RenderViewport(self, edx, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13);
@@ -7128,6 +7230,15 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
                         : xr::HeadFacingHudPose(fv,D,g_cfg.uiHeadY);
                 w=menu ? g_cfg.menuWidth : 2.0f*D*tanf(g_cfg.hudFov*.5f*3.14159265f/180.0f);
             }
+            const bool fallback=!menu && g_promptPass.NeedsOffer()
+                && arms::InteractionOffered(fc2vr::prompt::FallbackDelayMs) && !arms::VehicleRepairOwnsHands();
+            static bool wasFallback=false;
+            if(fallback!=wasFallback) {
+                DLOG("HUD: interaction fallback %s",fallback?"shown":"withdrawn");
+                wasFallback=fallback;
+            }
+            const bool nativePrompt=g_promptPass.separated && g_promptPass.native;
+            if(!menu && (nativePrompt || fallback)) xr::SetInteractionPrompt(D,nativePrompt);
             if(menu || !HideGameplayHud()) xr::SetHudLayer(hp, w, !g_cfg.worldPanels && !loading, (g_cfg.worldPanels || loading) && g_scrH>0 ? (float)g_scrW/g_scrH : 0, menu);
             DealerLegendTick(menu,loading);
         }
@@ -7248,7 +7359,9 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
     if (begun && !eyes && !g_scopeFrame) { g_screenFrame = true; g_screenNativeLoading=false; g_screenFv = fv; }
     hang::Mark("xrEndFrame"); if (begun && !g_scopeFrame && !g_screenFrame) xr::EndFrame(fv, eyes,g_loadingPresentation.Active(controls::LoadingControls()),frame.mountCover); hang::Mark("VP: after EndFrame");   // scope/screen frames end at Present
     g_vpEyes = eyes;
-    g_prof.end += NowMs() - tEnd0;
+    const double endTime=NowMs();
+    g_prof.end += endTime - tEnd0;
+    if(g_diagLog) diag::BargePace(eyes && deck.Visible(),deck.epoch,endTime,g_prof.eye0+g_prof.eye1-eyesBefore);
     if (eyes) { g_profArmed = true; if (++g_prof.n >= 90) ProfReport(); }
     g_eyesThisFrame = begun;
     g_tHookEnd = NowMs();
@@ -7879,7 +7992,7 @@ static void Install() {
         g_cfg.grabDistance = IniF("GrabDistance", 0.15f);
         g_cfg.scopeInstant = (int)IniF("ScopeInstant", 1); g_cfg.scopeNeedsGrip = (int)IniF("ScopeNeedsGrip", 1);
         g_cfg.scopeGameReticle = (int)IniF("ScopeGameReticle", 1); g_cfg.scopeAmmoSize = IniF("ScopeAmmoSize", 0.28f);
-        g_cfg.scopeAmmoX = IniF("ScopeAmmoX", 0.59f); g_cfg.scopeAmmoMask = (int)IniF("ScopeAmmoMask", 1); g_cfg.scopeAmmoKey = (int)IniF("ScopeAmmoKey", 12); if (g_cfg.scopeAmmoKey < 1) g_cfg.scopeAmmoKey = 1; g_cfg.scopeAmmoLight = (int)IniF("ScopeAmmoLight", 90); g_cfg.scopeAmmoOwn = (int)IniF("ScopeAmmoOwn", 1); g_cfg.hidePrompts = (int)IniF("HideInteractionPrompts", 1); g_cfg.hideStatusHud=(int)IniF("HideStatusHud",1); g_cfg.hideHurt = (int)IniF("HideHurtOverlay", 0); g_cfg.ironSights = (int)IniF("IronSights", 0); g_cfg.scopeTestMs = IniF("ScopeTestMs", 500.0f); g_cfg.scopeAmmoY = IniF("ScopeAmmoY", -0.30f);
+        g_cfg.scopeAmmoX = IniF("ScopeAmmoX", 0.59f); g_cfg.scopeAmmoMask = (int)IniF("ScopeAmmoMask", 1); g_cfg.scopeAmmoKey = (int)IniF("ScopeAmmoKey", 12); if (g_cfg.scopeAmmoKey < 1) g_cfg.scopeAmmoKey = 1; g_cfg.scopeAmmoLight = (int)IniF("ScopeAmmoLight", 90); g_cfg.scopeAmmoOwn = (int)IniF("ScopeAmmoOwn", 1); g_cfg.hidePrompts = (int)IniF("HideInteractionPrompts", 0); g_cfg.hideStatusHud=(int)IniF("HideStatusHud",1); g_cfg.hideHurt = (int)IniF("HideHurtOverlay", 0); g_cfg.ironSights = (int)IniF("IronSights", 0); g_cfg.scopeTestMs = IniF("ScopeTestMs", 500.0f); g_cfg.scopeAmmoY = IniF("ScopeAmmoY", -0.30f);
         g_cfg.scopeRound = (int)IniF("ScopeRound", 1); g_cfg.scopeRoundSize = IniF("ScopeRoundSize", 0.8f);
         g_cfg.scopeHudX = IniF("ScopeHudX", 0.83f); g_cfg.scopeHudY = IniF("ScopeHudY", 0.925f);
         xr::SetScopeCrosshair((int)IniF("ScopeCrosshair", 2));
@@ -8005,19 +8118,21 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved) {
         InitializeCriticalSection(&g_logCs);
         char ip[MAX_PATH]; snprintf(ip, MAX_PATH, "%sfc2vr.ini", g_dir);
         g_diagLog = GetPrivateProfileIntA("VR", "DiagLog", 0, ip) != 0;
-        // Explicit standalone profilers still need a log even without verbose diagnostics.
-        bool sessionLog = g_diagLog || GetPrivateProfileIntA("VR", "Enable", 1, ip) == 2;
+        jackalfix_vr::LoadOptions(ip);
+        // Include disabled-plugin reports even without verbose diagnostics.
+        bool sessionLog = g_diagLog || GetPrivateProfileIntA("VR", "Enable", 1, ip) != 0;
         for (const char* key : {"Profile", "DevKeys", "UseDiag", "BodyYawDiagnostics", "LegMotionTrace",
                                 "LogHolsterZones", "DumpSkeleton", "PhoneDiag", "AutoVehicleTrace", "ShadowTestController", "AfwDebug"}) {
             if (GetPrivateProfileIntA("VR", key, 0, ip) != 0) { sessionLog = true; break; }
         }
-        if (sessionLog || GetPrivateProfileIntA("JackalFix","Enabled",1,ip)!=0) {
+        if (sessionLog || jackalfix_vr::requested) {
             char lp[MAX_PATH], pp[MAX_PATH];
             snprintf(lp, MAX_PATH, "%sfc2vr.log", g_dir);
             snprintf(pp, MAX_PATH, "%sfc2vr_prev.log", g_dir);
             MoveFileExA(lp, pp, MOVEFILE_REPLACE_EXISTING);
             g_log = fopen(lp, "w");
             LOG("FC2VR loaded (" FC2VR_VERSION "; build " FC2VR_BUILD_ID ", module=%s)", modulePath);
+            if (!jackalfix_vr::requested) LOG("Jackal Fix VR: disabled by [JackalFix] Enabled=0");
             LogVA("startup");
         }
         // Record the address space of the process that loaded the VR mod.
@@ -8101,7 +8216,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved) {
         }
         { LARGE_INTEGER f; QueryPerformanceFrequency(&f); g_qpcToMs = 1000.0 / (double)f.QuadPart; }
         diag::Startup(ip);
-        LoadConfig(); jackalfix_vr::LoadOptions(ip); g_cullMode = g_cfg.cullMode; g_fovMode = g_cfg.symmetricFov ? ((g_cfg.overscanH > 0 || g_cfg.overscanV > 0) ? 2 : 1) : 0;
+        LoadConfig(); g_cullMode = g_cfg.cullMode; g_fovMode = g_cfg.symmetricFov ? ((g_cfg.overscanH > 0 || g_cfg.overscanV > 0) ? 2 : 1) : 0;
         LOG("tracking frame height-direction-1: HeightOffset=%.4f (positions only; directions untranslated)", g_cfg.heightOffset);
         // Windows display scaling makes this DPI-unaware game see a small virtual desktop. Its 1920x1080 window
         // then cannot fit, the size check fails every frame and fires the window-resized event each frame, which

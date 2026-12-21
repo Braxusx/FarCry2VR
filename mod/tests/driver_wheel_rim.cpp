@@ -30,9 +30,24 @@ static M4 MountBone(const Bone& b){return b.pose;}
 static void HandPalmOffset(const Bone*,int,int,Vec3& out){out={};}
 static bool armed=false;
 static bool DriverSidearmAnimating(uintptr_t car){return car && armed;}
-namespace cockpit_wheel { static float HandCorrection(uintptr_t,float){return 0;} }
+namespace cockpit_wheel {
+static float HandCorrection(uintptr_t vehicle,float){assert(vehicle!=8);return 0;}
+static bool holding=false;
+static void BarContacts(uintptr_t vehicle,const void* skeleton,const void* graphics,
+    M4 (&wrists)[2],Vec3 (&offsets)[2]) {
+    assert(vehicle==8 && skeleton && graphics);
+    if(!holding) return;
+    // Supply known local contacts. Both IK wrists and the physical input
+    // targets must follow them, even when the native rider moves away.
+    for(int i=0;i<2;++i) {
+        wrists[i]=Translation(i?.36f:-.36f,i?-.04f:.04f,0);
+        offsets[i]={i?.03f:-.03f,0,0};
+    }
+}
+}
 namespace controls {
 static Rim published;
+static bool DriverHasHandlebars(uintptr_t vehicle){return vehicle==8;}
 static uintptr_t DriverSidearmSeat(){return 7;}
 static void PublishWheelRim(uintptr_t,unsigned,const Rim& rim){published=rim;}
 }
@@ -93,6 +108,31 @@ static void CheckWheel(bool leftHanded) {
         input.squeeze[0]=0;assert(!tick().engaged);
     }
     assert(!sample(8,hands) && !grip.count && !sample(7,&camera) && !grip.count);
+    // The ATV's actual bar is much wider than a car rim. Preserve physical
+    // endpoints through the world-to-input transform and handedness swap.
+    armed=false;
+    hands[0].pose=Translation(-.39f,.04f,0);
+    hands[1].pose=Translation(.39f,-.04f,0);
+    frame.worldScale=1.25f;
+    assert(sample(8,hands));
+    const auto bar=controls::published;
+    assert(bar.handlebars && bar.leftHanded==leftHanded && correction==0);
+    assert(std::fabs(bar.radius-std::hypot(.39f,.04f)/1.25f)<.00001f);
+    for(int i=0;i<2;++i) {
+        const auto p=fc2vr::wheel::HandlePosition(bar,i);
+        assert(std::fabs(p.x-(i?.39f:-.39f)/1.25f)<.00001f);
+    }
+    assert(!sample(7,hands)); // the same spread must not be a car wheel
+    cockpit_wheel::holding=true;
+    hands[0].pose=hands[1].pose=Translation(.1f,.1f,0);
+    assert(sample(8,hands));
+    for(int i=0;i<2;++i) {
+        assert(std::fabs(wrists[i].m[3][0]-(40.f+(i?.36f:-.36f)))<.00001f);
+        const auto p=fc2vr::wheel::HandlePosition(controls::published,i);
+        assert(std::fabs(p.x-(i?.39f:-.39f)/1.25f)<.00001f);
+    }
+    cockpit_wheel::holding=false;
+    assert(!sample(8,hands));
 }
 int main() {
     CheckWheel(false);

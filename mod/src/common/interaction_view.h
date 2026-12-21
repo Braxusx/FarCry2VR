@@ -101,6 +101,11 @@ struct GripOffer {
     bool vehicleEntry=false;
     std::uint64_t recentVehicle=NoTarget,vehicleAt=0;
 
+    // A remembered seat can help finish a grip, but cannot advertise a new Use.
+    bool Current(bool samePlayer,std::uint64_t observedAt,std::uint64_t now) const {
+        return samePlayer && id!=NoTarget && now-observedAt<=250;
+    }
+
     std::uint64_t RecentVehicle(std::uint64_t now) const {return now-vehicleAt<=150?recentVehicle:NoTarget;}
     void RememberVehicle(const GripOffer& previous,std::uint64_t candidate,std::uint64_t now) {
         if(vehicleEntry) {recentVehicle=id;vehicleAt=now;}

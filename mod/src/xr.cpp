@@ -13,6 +13,7 @@
 #include <d3dcompiler.h>
 #include "common/xr_runtime_probe.h"
 #include "common/panel_anchor.h"
+#include "common/interaction_prompt.h"
 #include "common/loading_quad.h"
 #include "common/menu_footer.h"
 #include "common/xr_swapchain_image.h"
@@ -80,7 +81,7 @@ struct Shared {
     IDXGIKeyedMutex*  km11 = nullptr;    // and D3D11 side
     fc2vr::presentation::KeyedTexture ownership;
 };
-static Shared g_shared[5];   // 0,1 = eyes, 2 = screen quad, 3 = HUD, 4 = reticle
+static Shared g_shared[6];   // 0,1 = eyes, 2 = screen quad, 3 = HUD, 4 = reticle, 5 = interaction row
 
 struct Chain {
     XrSwapchain sc = XR_NULL_HANDLE;
@@ -96,6 +97,11 @@ static Chain g_hud, g_ret;
 static bool g_retOn = false; static XrPosef g_retPose{}; static float g_retWidth = 0.1f, g_retFrac = 0.3f;
 // aiming dot: a tiny static texture shown as a quad
 static bool g_pointerDotReleased=false;
+static Chain g_prompt;
+static bool g_promptReleased=false,g_promptNative=false;
+static float g_promptDistance=0;
+static constexpr int PromptSide=fc2vr::prompt::Side;
+static uint32_t g_promptPixels[PromptSide*PromptSide];
 static Chain g_dot; static ID3D11Texture2D* g_dotTex = nullptr;
 static bool g_dotOn = false; static XrPosef g_dotPose{}; static float g_dotSize = 0.06f;
 static Chain g_menu; static ID3D11Texture2D* g_menuTex = nullptr; static bool g_menuOn = false, g_menuDirty = false, g_menuReleased = false; static XrPosef g_menuPose{}; static float g_menuWidth = 0.6f;
@@ -728,6 +734,11 @@ static InputStamp g_stamp;
 static uint64_t g_generation = 1, g_handGeneration[2] = {1,1}, g_spaceGeneration = 1;
 static std::atomic<bool> g_heldWeaponForGap{false};
 static std::atomic<bool> g_weaponHoldInputGap{false};
+static std::atomic<uint64_t> g_barGripTime{0};
+void SetBarGripTime(uint64_t receivedMs) { g_barGripTime.store(receivedMs); }
+bool ResumablePublicationGap(const InputStamp& last,uint64_t now) {
+    return fc2vr::authority::BriefPublicationGap(last,now,g_barGripTime.load());
+}
 static std::atomic<bool> g_steamVrRuntime{false};
 bool SteamVrRuntime() { return g_steamVrRuntime.load(); }
 static uint64_t g_publicationGaps=0;
@@ -799,6 +810,7 @@ static void PublishInput(bool synced, const XrPosef& head, bool headValid, XrTim
 static void InvalidateInput(const char* reason, bool clearPoses = false,bool publicationGap = false) {
     // A frame stall invalidates actions and poses. Only an established grip
     // may survive, and only across a gap within the same focused input session.
+    SetBarGripTime(0);
     g_weaponHoldInputGap.store(publicationGap&&g_heldWeaponForGap.load());
     g_supportSqueeze.Update(0);
     const auto nowMs = GetTickCount64();
@@ -858,7 +870,7 @@ bool InputCurrent(const InputStamp& source, int hand) {
 }
 bool InputCurrent() { return InputCurrent(CurrentInputStamp()); }
 bool InputPublicationPaused() {
-    return fc2vr::authority::BriefPublicationGap(CurrentInputStamp(),GetTickCount64());
+    return ResumablePublicationGap(CurrentInputStamp(),GetTickCount64());
 }
 bool HeadCurrent(const InputStamp& source) {
     EnterCriticalSection(&g_inCs); const auto now = GetTickCount64();
@@ -930,7 +942,7 @@ static void SyncInput(XrTime t,FrameViews& views) {
         InvalidateInput("unfocused/pending space"); return;
     }
     const auto now=GetTickCount64();
-    if(fc2vr::authority::BriefPublicationGap(previous,now)) {
+    if(ResumablePublicationGap(previous,now)) {
         ++g_publicationGaps;
         LOG("XR: resumed input after %llu ms publication gap",(unsigned long long)(now-previous.receivedMs));
     } else if(previous.synced && !fc2vr::authority::Fresh(previous,previous,now)) {
@@ -1111,11 +1123,12 @@ static void Teardown() {
     SafeRelease(g_plainQuery); g_plainRead = g_plainPending = false; g_kmOk = true;
     g_controllerDetection.System("",false); ClearControllerProfiles();
     InvalidateInput("teardown",true); g_referenceChanges.clear(); ++g_spaceGeneration;
-    for (int i = 0; i < 5; ++i) ReleaseShared(g_shared[i]);
+    for (Shared& s : g_shared) ReleaseShared(s);
     for (Shared& e : g_extra) ReleaseShared(e);
     for (auto& q : g_frameQ) SafeRelease(q); g_frameQPending[0] = g_frameQPending[1] = false;
     g_hud = Chain{}; g_ret = Chain{}; g_dot = Chain{}; SafeRelease(g_dotTex); g_menu = Chain{}; SafeRelease(g_menuTex); g_ammo = Chain{}; SafeRelease(g_ammoTex); g_clk = Chain{}; SafeRelease(g_clkTex); g_hp = Chain{}; SafeRelease(g_hpTex); g_vig = Chain{}; SafeRelease(g_vigTex); SafeRelease(g_vigPlainTex); SafeRelease(g_vigMonoTex[0]); SafeRelease(g_vigMonoTex[1]);
     g_pointerDotReleased=false;
+    g_prompt=Chain{}; g_promptReleased=false; g_promptDistance=0;
     g_menuFooterRows=0;g_menuFooterRevision=0;g_menuOn=false;g_menuReleased=false;g_menuDirty=true;
     ++g_menuPixelsRevision;
     g_fitLoading=Chain{};g_fitCardUploaded=false;g_fitEyeTime=0;g_fitEyeMask=0;
@@ -1255,7 +1268,11 @@ static bool InstanceImpl(ID3D10Device* dev10) {
     if (!CreateD3D11(req.adapterLuid)) return false;
     XrGraphicsBindingD3D11KHR gb{ XR_TYPE_GRAPHICS_BINDING_D3D11_KHR }; gb.device = g_dev11;
     XrSessionCreateInfo sci{ XR_TYPE_SESSION_CREATE_INFO }; sci.next = &gb; sci.systemId = g_sys;
-    if (!Check(p_xrCreateSession(g_inst, &sci, &g_sess), "xrCreateSession")) return false;
+    // Some 32-bit runtimes can exit inside the call, without returning an XR error.
+    LOG("XR: entering xrCreateSession on thread %lu", (unsigned long)GetCurrentThreadId());
+    const XrResult sessionResult = p_xrCreateSession(g_inst, &sci, &g_sess);
+    LOG("XR: xrCreateSession returned %d", (int)sessionResult);
+    if (!Check(sessionResult, "xrCreateSession")) return false;
     LogRefreshRates("at session start");
     if (g_wantRefresh > 0 && p_xrRequestDisplayRefreshRateFB) {
         XrResult rr = p_xrRequestDisplayRefreshRateFB(g_sess, g_wantRefresh);
@@ -1299,6 +1316,11 @@ static bool SwapchainsImpl(const D3D10_TEXTURE2D_DESC& eye, const D3D10_TEXTURE2
     if (!CreateShared(g_shared[2], g_w, g_h, g_bbFormat)) { snprintf(g_err, sizeof(g_err), "shared screen texture failed"); return false; }
     if (CreateChain(g_hud, (int32_t)g_eyeW, (int32_t)g_eyeH, fe) && CreateShared(g_shared[3], g_eyeW, g_eyeH, g_eyeFormat)) LOG("XR: HUD layer %ux%u ready", g_eyeW, g_eyeH);
     else { LOG("XR: HUD layer unavailable"); ReleaseShared(g_shared[3]); }
+    if (g_view && g_shared[3].tex11 && CreateChain(g_prompt,fc2vr::prompt::Width,fc2vr::prompt::Height,fe)) {
+        if (!CreateShared(g_shared[5],g_prompt.w,g_prompt.h,g_eyeFormat)) ReleaseShared(g_shared[5]);
+        for(int y=0;y<PromptSide;++y) for(int x=0;x<PromptSide;++x)
+            g_promptPixels[y*PromptSide+x]=fc2vr::prompt::Pixel(x+.5f,y+.5f);
+    }
     if (CreateChain(g_ret, (int32_t)g_eyeW, (int32_t)g_eyeH, fe) && CreateShared(g_shared[4], g_eyeW, g_eyeH, g_eyeFormat)) LOG("XR: reticle layer ready");
     else { LOG("XR: reticle layer unavailable"); ReleaseShared(g_shared[4]); }
     if (CreateChain(g_ammo, AmmoW, AmmoH, fe)) {
@@ -1398,6 +1420,11 @@ void SetDotLayer(const XrPosef& pose, float size) { if (g_dot.sc && g_dotTex) { 
 ID3D10Texture2D* ReticleTexture() { return g_shared[4].tex10; }
 void SetReticleLayer(const XrPosef& pose, float width, float frac) { if (g_ret.sc && g_shared[4].tex11) { g_retOn = true; g_retPose = pose; g_retWidth = width; g_retFrac = frac; } }
 void SetHudLayer(const XrPosef& pose, float width, bool viewSpace, float contentAspect, bool menu) { if (g_hud.sc && g_shared[3].tex11) { g_hudOn = true; g_hudMenu = menu; g_hudPose = pose; g_hudWidth = width; g_hudView = viewSpace && g_view; g_hudAspect = contentAspect; } }
+ID3D10Texture2D* PromptTexture() { return g_shared[5].tex10; }
+void SetInteractionPrompt(float distance, bool native) {
+    g_promptDistance=distance;
+    g_promptNative=native;
+}
 
 bool InitInstance(ID3D10Device* dev10, uint32_t& recW, uint32_t& recH) {
     if (g_sess) { recW = g_recW; recH = g_recH; return true; }
@@ -1406,9 +1433,16 @@ bool InitInstance(ID3D10Device* dev10, uint32_t& recW, uint32_t& recH) {
     return false;
 }
 
+static bool ArcInit();
 bool InitSwapchains(const D3D10_TEXTURE2D_DESC& eye, const D3D10_TEXTURE2D_DESC& bb) {
     if (g_ready) return true;
-    if (SwapchainsImpl(eye, bb)) return true;
+    if (SwapchainsImpl(eye, bb)) {
+        // Damage indicators share the throwing arc shaders. Prepare the device
+        // objects here so the first hit doesn't compile HLSL inside an eye pass.
+        // Swapchain views still require an acquired image. Feedback is optional.
+        if (g_dev11) ArcInit();
+        return true;
+    }
     Teardown();
     return false;
 }
@@ -1640,7 +1674,8 @@ struct ArcVtx { float x, y, z, w, r, g, b, a; };
 static bool ArcInit() {
     if (g_arcInitTried) return g_arcReady;
     g_arcInitTried = true;
-    HMODULE dc = LoadLibraryW(L"d3dcompiler_47.dll");
+    // Keep one compiler reference across swapchain recreation.
+    static const HMODULE dc = LoadLibraryW(L"d3dcompiler_47.dll");
     pD3DCompile comp = dc ? (pD3DCompile)GetProcAddress(dc, "D3DCompile") : nullptr;
     if (!comp) { LOG("XR: throwing arc needs d3dcompiler_47.dll - not available"); return false; }
     static const char* src =
@@ -1862,9 +1897,11 @@ void WaitEyeCopies() {
 static XrRect2Di g_arcRect[2];
 void SetEyeOutputSize(UINT w, UINT h) { g_outW = w; g_outH = h; }
 // rect: the eye's shown rect in swapchain (output) pixels; out: the rect actually used for this frame's image
-static bool BlitEye(int e, const XrRect2Di& rect, XrRect2Di& out) {
+static bool BlitEye(int e, const XrRect2Di& rect, XrRect2Di& out, const XrRect2Di* visible) {
     out = rect;
-    if (g_eyeFilter) if (ID3D11Texture2D* t = g_eyeFilter(g_dev11, g_ctx11, e, g_shared[e].tex11, e == 0 ? g_shared[1].tex11 : nullptr)) {
+    unsigned dstX=0, dstY=0;
+    if (g_eyeFilter) if (ID3D11Texture2D* t = g_eyeFilter(g_dev11, g_ctx11, e, g_shared[e].tex11,
+                                                           e == 0 ? g_shared[1].tex11 : nullptr, visible, dstX, dstY)) {
         // AFW: the eye's shared texture holds what it showed (the DLSS result), the source for rebuilding it next frame
         if (g_copyBack && !g_outW) {
             g_ctx11->CopyResource(g_shared[e].tex11, t);
@@ -1872,6 +1909,13 @@ static bool BlitEye(int e, const XrRect2Di& rect, XrRect2Di& out) {
             if (g_copyQ) { g_ctx11->End(g_copyQ); g_copyPending = true; }
         }
         g_arcRect[e] = out;
+        // Keep the original submitted rect and overlay coordinates even if
+        // the upscaler returned only a padded window of the complete eye.
+        if (visible) return WriteChainImage(g_eye[e],[&](ID3D11Texture2D* dest) {
+            g_ctx11->CopySubresourceRegion(dest,0,dstX,dstY,0,t,0,nullptr);
+            DrawEyeFeedback(dest,e,g_arcRect[e]);
+            return true;
+        });
         return BlitStatic(g_eye[e], t, e, &g_arcRect[e]);
     }
     if (g_outW && (g_outW != g_eyeW || g_outH != g_eyeH)) {
@@ -1969,6 +2013,7 @@ void EndFrame(const FrameViews& fv, bool submittedEyes, bool loadingPanel,float 
     XrCompositionLayerProjectionView pv[2]{};
     XrCompositionLayerProjection layer{ XR_TYPE_COMPOSITION_LAYER_PROJECTION };
     XrCompositionLayerQuad hq{ XR_TYPE_COMPOSITION_LAYER_QUAD };
+    XrCompositionLayerQuad promptQuad{ XR_TYPE_COMPOSITION_LAYER_QUAD };
     XrCompositionLayerQuad rq{ XR_TYPE_COMPOSITION_LAYER_QUAD };
     XrCompositionLayerQuad dq{ XR_TYPE_COMPOSITION_LAYER_QUAD }, mq{ XR_TYPE_COMPOSITION_LAYER_QUAD }, bq{ XR_TYPE_COMPOSITION_LAYER_QUAD }, cq{ XR_TYPE_COMPOSITION_LAYER_QUAD }, hq2{ XR_TYPE_COMPOSITION_LAYER_QUAD };
     XrCompositionLayerQuad pointer[2]{};
@@ -1989,8 +2034,9 @@ void EndFrame(const FrameViews& fv, bool submittedEyes, bool loadingPanel,float 
         XrRect2Di used[2];
         for (int e = 0; e < 2; ++e) g_arcViews[e] = fv.views[e];
         g_mountCover=mountCover;
+        const auto* visible = g_outW && !g_copyBack && rectSet[0] && rectSet[1] ? g_eyeRect : nullptr;
         const bool ok = Sync10() && fc2vr::presentation::WriteStereoImages([&](int eye) {
-            return BlitEye(eye, rectSet[eye] ? g_eyeRect[eye] : XrRect2Di{{0,0},{g_eye[eye].w,g_eye[eye].h}}, used[eye]);
+            return BlitEye(eye, rectSet[eye] ? g_eyeRect[eye] : XrRect2Di{{0,0},{g_eye[eye].w,g_eye[eye].h}}, used[eye], visible);
         });
         g_mountCover=0;
         if (ok) {
@@ -2009,6 +2055,35 @@ void EndFrame(const FrameViews& fv, bool submittedEyes, bool loadingPanel,float 
                 hq.pose = g_hudPose;
                 hq.size = { g_hudWidth, fc2vr::tracking::PanelHeight(g_hudWidth,g_hudAspect,(float)g_hud.w/g_hud.h) };
                 layers[layerCount++] = (XrCompositionLayerBaseHeader*)&hq;
+                // VIEW follows head pitch. The upright status panel stays put when
+                // looking down into a hatch or up at a vehicle.
+                if (!g_hudMenu && g_promptDistance>0 && g_view && g_prompt.sc) {
+                    using namespace fc2vr::prompt;
+                    bool ready=false;
+                    if (g_promptNative) {
+                        g_promptReleased=false;
+                        ready=BlitToChain(g_prompt,g_shared[5]);
+                    } else if (!g_promptReleased) g_promptReleased=WriteChainImage(g_prompt,[](ID3D11Texture2D* dest) {
+                        const D3D11_BOX rect{0,0,0,PromptSide,PromptSide,1};
+                        g_ctx11->UpdateSubresource(dest,0,&rect,g_promptPixels,PromptSide*4,0);
+                        return true;
+                    });
+                    if (ready || g_promptReleased) {
+                        promptQuad=hq;
+                        promptQuad.space=g_view;
+                        promptQuad.pose={{0,0,0,1},{0,0,-g_promptDistance}};
+                        promptQuad.subImage.swapchain=g_prompt.sc;
+                        if (g_promptNative) {
+                            promptQuad.subImage.imageRect.extent={Width,Height};
+                            promptQuad.size={hq.size.width*Width/PanelWidth,hq.size.height*Height/PanelHeight};
+                        } else {
+                            promptQuad.subImage.imageRect.extent={PromptSide,PromptSide};
+                            const float side=hq.size.width*.05f;
+                            promptQuad.size={side,side};
+                        }
+                        layers[layerCount++]=(XrCompositionLayerBaseHeader*)&promptQuad;
+                    }
+                }
                 int32_t b = g_bandBad ? (int32_t)(g_hud.h * g_hudBand) : g_bandCut;
                 if (g_hudBandOn && b > 0 && b < g_hud.h && g_hudDrop > 0) {
                     const float H = hq.size.height, px = H / (float)g_hud.h;
@@ -2094,6 +2169,7 @@ void EndFrame(const FrameViews& fv, bool submittedEyes, bool loadingPanel,float 
     if(!loadingPanel && mountCover>0 && layerCount>1) layerCount=1;
     if(g_hudMenu && !g_hudBandOn && hq.subImage.swapchain && mountCover<=0 && layerCount)
         AddMenuPointer(fv,hq,pointer,layers,layerCount);
+    g_promptDistance=0;
     g_hudOn = false; g_retOn = false; g_dotOn = false; g_menuOn = false; g_menuFooterRows=0; g_clkOn = false; g_hpOn = false; g_arcFrame = false;
     g_outlineModel[0]=g_outlineModel[1]=-2;
     FlushFrame();

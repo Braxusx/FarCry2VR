@@ -18,10 +18,35 @@ struct Rig {
     Point SocketNormal() const { return profile->grilleSocket?forward:up; }
     Point DriveDirection() const { return profile->grilleSocket?up*(-1.f):forward; }
 };
+// Hornet's Nest has a deck trigger and no vehicle health component.
+// Fit a socket extension once at pickup. Moving the head must not move the bit.
+inline constexpr Profile Barge{"Barge",0,{},-1,{},{},0,0,0,0};
+inline Rig HatchRig(Point pivot,Point x,Point y,Point eye) {
+    const Point hub=pivot+y*.70f-x*.12f;
+    const Point toEye{eye.x-hub.x,eye.y-hub.y,0};
+    const float length=std::hypot(toEye.x,toEye.y);
+    if(!(length>.05f && length<2.f && eye.z>hub.z && eye.z-hub.z<3.f)
+        || !(std::fabs(Dot(x,x)-1)<.05f && std::fabs(Dot(y,y)-1)<.05f && Cross(x,y).z>.96f)) return {};
+    const Point forward=toEye*(1.f/length);
+    // Keep the base over the opening, on the near side when approached off-centre.
+    const Point base=hub+forward*std::clamp(length-.79f,-.16f,.32f);
+    const float height=std::clamp(eye.z-base.z-.82f,.04f,.98f);
+    return {base+Point{0,0,height},pivot-Point{0,0,.18f},{forward.y,-forward.x,0},forward,{0,0,1},true,&Barge};
+}
 inline bool NeedsRepair(float current,float maximum,int status) {
     return std::isfinite(current) && std::isfinite(maximum) && maximum>0.f
         && status>=1 && status<=3 && current<maximum*.9999f;
 }
+
+// Only run after the game has offered repair. Scripted interactions can use
+// the same action name without using the vehicle's health pool.
+enum class Offer { Native, Manual, Hidden };
+template<class CheckDamage>
+inline Offer ClassifyOffer(const Profile* profile, CheckDamage damaged) {
+    if(!profile) return Offer::Native;
+    return damaged() ? Offer::Manual : Offer::Hidden;
+}
+
 struct Approach {
     Point bumper{},outward{},right{};
     float reach=0,halfWidth=0;

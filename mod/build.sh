@@ -8,6 +8,7 @@ REPO_ROOT=$(cd .. && { pwd -W 2>/dev/null || pwd; })
 BUILD_ID=$(git rev-parse --short=12 HEAD 2>/dev/null || printf source-archive)
 NOTEBOOK_ASSETS=${NOTEBOOK_ASSETS:?set NOTEBOOK_ASSETS to the generated notebook header directory; see mod/assets/notebook/README.md}
 test -f "$NOTEBOOK_ASSETS/notebook_assets_generated.h"
+test -f "$NOTEBOOK_ASSETS/notebook_strings_generated.h"
 mkdir -p build
 TEST_FLAGS=""
 if [ "$BODY_YAW_TESTING" = 1 ]; then TEST_FLAGS="-DFC2VR_BODY_YAW_TESTING=1"; fi

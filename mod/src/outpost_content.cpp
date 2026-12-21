@@ -22,9 +22,11 @@ struct StockFile {
 // The two retail campaigns share these files except for the patch pair below.
 // Every archive index is checked. Sound, localized
 // audio and compiled shader data can only supply names from their stock indices.
-constexpr StockFile files[] = {
+constexpr StockFile retail[] = {
     {LR"(common.dat)", 104581293ull, "32bcc281f88687e58a665df6a05c0d88b1b83d72584976f20da6ff0a2de0d2f9"},
     {LR"(common.fat)", 54868ull, "7550de6dadaea85123f1e9cc055d103472f4c68dc53514defae4bb8901d62c01"},
+};
+constexpr StockFile files[] = {
     {LR"(downloadcontent\dlc1\dlc1.dat)", 75280883ull, "7f30ad9f6ca959ce49917322792efdb578f9c7a608a2daa5bb56662628fc3a4b"},
     {LR"(downloadcontent\dlc1\dlc1.fat)", 63092ull, "7958fbf1facbf4c8cab458f1a23e4d7722a97c1853f1dc70c30b9db8c9ccbb52"},
     {LR"(downloadcontent\dlc1\dominos.dat)", 4050ull, "2d0ad037d01d07fa5f58314ec47923c7612b798436ac411fc65d5d2cd1ddf0bf"},
@@ -53,6 +55,16 @@ constexpr StockFile files[] = {
     {LR"(worlds\worlds.fat)", 2277924ull, "910696fb97a549f60c3666c30d1dcada6a4eab1e5f7ea3519e82fc5919a3b8a0"},
     {LR"(worlds\worlds_english.dat)", 113458141ull, ""},
     {LR"(worlds\worlds_english.fat)", 55668ull, "c0f527de69a16f72247e651d28f1c91f34492a7b5fc96c28fdbf83f550b405ea"},
+};
+// Buka text and speech v1.0 replaces both common files and adds two
+// localized pairs. Require the complete set, including the original banks.
+constexpr StockFile buka[] = {
+    {LR"(common.dat)", 101588437ull, "65e1e666eaa7d0a114c37adca54c73e8a9613398b6ce2f36cba088a5e769f199"},
+    {LR"(common.fat)", 42036ull, "8aa5326a13ff573ae0e9e4dd53d1c80863c621170129099f1534e408725d16c3"},
+    {LR"(sound_russian.dat)", 135773716ull, "0a2bc4ea66a7c9c3b7d02a0f216b50e568467f419dff410d1171c87cc1614131"},
+    {LR"(sound_russian.fat)", 65220ull, "91116d9eae53dbd9291a99bb10e9ded6d877a0de9f50d529941cf5f66247b780"},
+    {LR"(worlds\worlds_russian.dat)", 124067000ull, "0cfc2d0b7c88ba6c1c468acf21205c895ee5378dc9a3b86351f900ccadfc4f38"},
+    {LR"(worlds\worlds_russian.fat)", 55668ull, "14f2cc0e5b444ce41ca3eb1ec861d03f6079636107363d918bd17f66197a590f"},
 };
 struct Run {
     HMODULE engine = nullptr;
@@ -126,7 +138,14 @@ bool Verify(Run& run) {
     if (run.changed == INVALID_HANDLE_VALUE) return false;
 
     // Reject loose overrides, new archive names and unreadable/reparse trees.
-    std::array<bool, std::size(files)> found{};
+    const bool russian = fs::file_size(root / L"common.fat") == buka[1].size;
+    std::array<bool, std::size(files) + std::size(buka)> found{};
+    const auto count = std::size(files) + (russian ? std::size(buka) : std::size(retail));
+    const auto expected = [russian](size_t i) -> const StockFile& {
+        if (i < std::size(files)) return files[i];
+        i -= std::size(files);
+        return russian ? buka[i] : retail[i];
+    };
     unsigned visited = 0;
     for (const auto& entry : fs::recursive_directory_iterator(root)) {
         if (Stopped(run) || Changed(run) || ++visited > 256) return false;
@@ -135,8 +154,8 @@ bool Verify(Run& run) {
         if (attributes & FILE_ATTRIBUTE_DIRECTORY) continue;
         const auto relative = entry.path().lexically_relative(root).native();
         size_t index = 0;
-        while (index < found.size() && _wcsicmp(relative.c_str(), files[index].path)) ++index;
-        if (index == found.size() || found[index]) return false;
+        while (index < count && _wcsicmp(relative.c_str(), expected(index).path)) ++index;
+        if (index == count || found[index]) return false;
         found[index] = true;
     }
     Algorithm algorithm;
@@ -158,8 +177,8 @@ bool Verify(Run& run) {
         }
     }
     if (!patch) return false;
-    for (size_t i = 0; i < found.size(); ++i) {
-        StockFile file=files[i];
+    for (size_t i = 0; i < count; ++i) {
+        StockFile file=expected(i);
         for (const auto* member : {&patch->index, &patch->data}) {
             if (!_wcsicmp(file.path,member->live)) {
                 file = {member->live, driver ? member->driverSize : member->retailSize,

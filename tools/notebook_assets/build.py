@@ -8,9 +8,11 @@ vendored: all output goes to an explicitly selected directory outside this repo.
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import struct
 import subprocess
@@ -20,6 +22,12 @@ import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[2]
 ASSETS = ROOT / "mod" / "assets" / "notebook"
+LANGUAGES = {"fr": "French", "de": "German", "it": "Italian", "es": "Spanish",
+             "ru": "Russian", "cs": "Czech", "hu": "Hungarian", "pl": "Polish", "zh": "Chinese"}
+# The Western retail font is missing several Central European glyphs. Generate
+# extra variants from the full translations so they cannot fall out of sync.
+WESTERN = {"cs_western": "CzechWestern", "pl_western": "PolishWestern", "hu_western": "HungarianWestern"}
+VARIANTS = {**LANGUAGES, **WESTERN}
 SDK_COMMIT = "e3211ba3601854960ab3898005f519adb2fe9337"
 PAGES = ('FC2VR_PAGE', 'FC2VR_COMFORT', 'FC2VR_CONTROLS', 'FC2VR_HUD', 'FC2VR_RELOAD', 'FC2VR_BINDINGS', 'FC2VR_MOVEMENT', 'FC2VR_VEHICLES', 'FC2VR_WEAPONS', 'FC2VR_PICTURE', 'FC2VR_GAMEPLAY', 'FC2VR_BTNHELP', 'FC2VR_SIGHTS', 'FC2VR_GPS', 'FC2VR_NITRO')
 LAYOUTS = (
@@ -94,6 +102,29 @@ def validate_page(page: ET.Element, page_name: str, nav_x: int) -> dict:
     return {"properties": sorted(properties), "elements": sorted(elements.keys() - note_names)}
 
 
+def decoded_text(element: ET.Element) -> str:
+    # JackAll uses base64 for strings containing hard line breaks.
+    text = element.get("STRING", "")
+    if text.startswith("base64:"):
+        return base64.b64decode(text[7:], validate=True).decode("utf-16-le")
+    return text
+
+
+def localized_layout(source: Path, notes: dict[str, str]) -> ET.ElementTree:
+    # Only the static help text is part of a Magma package. Preserve all native
+    # links, pool counts, font references and widget positions in both aspects.
+    tree = ET.parse(source)
+    for page in tree.findall("./CHILDREN/Area[@type='Page']"):
+        name = page.find("USERDATA").get("name")
+        for element in page.findall("./CHILDREN/Element[@type='Text']"):
+            key = element.find("USERDATA").get("name")
+            if key == "fcvr_note":
+                key = name if name in ("FC2VR_PAGE", "FC2VR_BINDINGS", "FC2VR_WEAPONS", "FC2VR_BTNHELP") else "default"
+            require(bool(notes[key].strip()), f"Empty note for {key}")
+            element.find("Text").set("STRING", notes[key])
+    return tree
+
+
 def validate_layout(path: Path, size: tuple[int, int], offset: tuple[int, int], nav_x: int) -> dict:
     root = ET.parse(path).getroot()
     require(root.tag == "MagmaPackage", f"{path}: expected MagmaPackage")
@@ -153,9 +184,63 @@ def write_if_changed(path: Path, data: bytes) -> None:
         path.write_bytes(data)
 
 
+def unique_fields(pairs: list[tuple]) -> dict:
+    result = dict(pairs)
+    require(len(pairs) == len(result), "Duplicate translation key")
+    return result
+
+
+def catalogs() -> dict:
+    result = {}
+    keys = None
+    notes = {"FC2VR_PAGE", "default", "FC2VR_WEAPONS", "FC2VR_BINDINGS", "FC2VR_BTNHELP", "fcvr_gear_note"}
+    for code in LANGUAGES:
+        data = json.loads((ASSETS / f"{code}.json").read_text(encoding="utf-8"), object_pairs_hook=unique_fields)
+        require(set(data) == {"labels", "notes"} and set(data["notes"]) == notes, f"{code}: invalid sections")
+        labels = data["labels"]
+        if keys is None:
+            keys = set(labels)
+        require(keys == set(labels), f"{code}: missing or extra labels {keys ^ set(labels)}")
+        for key, text in labels.items():
+            require(key and text.strip() and all(c.isprintable() for c in key + text), f"{code}: invalid {key!r}")
+            # Runtime-generated labels use swprintf. Preserve every argument
+            # and reject any extra format directives in translated strings.
+            require(re.findall(r"%(?:hs|\+\.1f|.)?", key) == re.findall(r"%(?:hs|\+\.1f|.)?", text),
+                    f"{code}: format mismatch in {key}")
+        for key, text in data["notes"].items():
+            limit = 3 if key == "FC2VR_PAGE" else 1 if key in ("default", "FC2VR_WEAPONS") else 14
+            require(text.strip() and len(text.splitlines()) <= limit and "\0" not in text,
+                    f"{code}: check length of {key}")
+        result[code] = data
+    fold = str.maketrans("ČčďěňŘřŠšťůŽžĄąĆćĘęŁłŃńŚśŹźŻżŐőŰű", "CcdenRrSstuZzAaCcEeLlNnSsZzZzÖöÜü")
+    for variant in WESTERN:
+        original = result[variant.split("_")[0]]
+        result[variant] = {section: {key: text.translate(fold) for key, text in fields.items()}
+                           for section, fields in original.items()}
+    return result
+
+
+def emit_strings(translations: dict) -> bytes:
+    # Generate names, enum indices and label columns together. No JSON parsing,
+    # text conversion or owned strings in the native menu callbacks.
+    names = ["English", *VARIANTS.values()]
+    lines = ["// Generated by tools/notebook_assets/build.py. Do not edit.",
+             "#pragma once", "#include <cstddef>", "namespace fc2vr::language {",
+             "enum class Language { " + ", ".join(names) + ", Count };",
+             f"inline constexpr std::size_t languageCount = {len(LANGUAGES)+1};",
+             "inline constexpr const char* languageNames[] = {" + ", ".join(json.dumps(n) for n in names) + "};",
+             "struct Translation { const wchar_t* english; const wchar_t* text[static_cast<std::size_t>(Language::Count)-1]; };",
+             "inline constexpr Translation notebook[] = {"]
+    for key in sorted(next(iter(translations.values()))["labels"]):
+        row = ["L" + json.dumps(t["labels"][key], ensure_ascii=False) for t in translations.values()]
+        lines.append("    {L" + json.dumps(key, ensure_ascii=False) + ", {" + ", ".join(row) + "}},")
+    lines.extend(["};", "} // namespace fc2vr::language", ""])
+    return "\n".join(lines).encode("utf-8")
+
+
 def emit_header(packages: dict[str, bytes]) -> bytes:
     lines = ["// Generated by tools/notebook_assets/build.py. Do not edit.",
-             "#pragma once", "#include <cstddef>", "namespace notebook_assets {",
+             "#pragma once", "#include <cstddef>", '#include "notebook_strings_generated.h"', "namespace notebook_assets {",
              "inline constexpr const char* pageNames[] = {" + ", ".join(f'"{page}"' for page in PAGES) + "};",
              "struct PackageView { const unsigned char* data; std::size_t size; };"]
     for name, data in packages.items():
@@ -163,9 +248,14 @@ def emit_header(packages: dict[str, bytes]) -> bytes:
         lines.extend("    " + ", ".join(f"0x{b:02x}" for b in data[i:i + 16]) + ","
                      for i in range(0, len(data), 16))
         lines.extend(["};", f"inline constexpr std::size_t {name}Size = sizeof({name});"])
-    lines.extend(["inline PackageView GetPackage(bool wide) {",
-                  "    return wide ? PackageView{widescreen, widescreenSize} : PackageView{normal, normalSize};",
-                  "}", "} // namespace notebook_assets", ""])
+    lines.extend(["inline PackageView GetPackage(bool wide, fc2vr::language::Language language) {",
+                  "    switch (language) {"])
+    for code, name in VARIANTS.items():
+        lines.extend([f"    case fc2vr::language::Language::{name}:",
+                      f"        return wide ? PackageView{{widescreen_{code}, widescreen_{code}Size}}",
+                      f"                    : PackageView{{normal_{code}, normal_{code}Size}};"])
+    lines.extend(["    default: return wide ? PackageView{widescreen, widescreenSize} : PackageView{normal, normalSize};",
+                  "    }", "}", "} // namespace notebook_assets", ""])
     return "\n".join(lines).encode("ascii")
 
 
@@ -179,6 +269,9 @@ def main() -> None:
                  for _, filename, size, offset, nav_x in LAYOUTS]
     require(contracts[0] == contracts[1], "Aspect variants disagree on native bindings")
     print(f"Notebook source contract verified: both aspects, {len(PAGES)} independent pages, 20 value and slider cells each.", flush=True)
+    translations = catalogs()
+    strings = emit_strings(translations)
+    print(f"Validated English, {len(LANGUAGES)} translations and {len(WESTERN)} Western font variants.", flush=True)
     if args.verify_only:
         return
     require(args.jackall_sdk is not None and args.output is not None, "Supply --jackall-sdk and --output")
@@ -200,8 +293,18 @@ def main() -> None:
     # Serialize compiler use; dotnet concurrent builds can race shared obj files.
     with tempfile.TemporaryDirectory(prefix="notebook-", dir=output) as temp:
         temp = Path(temp)
-        for name, filename, _, _, _ in LAYOUTS:
-            source, binary = ASSETS / filename, temp / filename.removesuffix(".xml")
+        sources = []
+        for name, filename, size, offset, nav_x in LAYOUTS:
+            source = ASSETS / filename
+            sources.append((name, source))
+            for code, catalog in translations.items():
+                xml = temp / filename.replace(".mgb.xml", f"_{code}.mgb.xml")
+                localized_layout(source, catalog["notes"]).write(xml, encoding="utf-8", xml_declaration=True)
+                require(validate_layout(xml, size, offset, nav_x) == contracts[0], f"{code}: binding mismatch")
+                sources.append((f"{name}_{code}", xml))
+        for name, source in sources:
+            filename = source.name
+            binary = temp / filename.removesuffix(".xml")
             run(cli + ["verify", str(source)] + page_args, env)
             run(cli + ["encode", str(source), "-o", str(binary)], env)
             run(cli + ["verify", str(binary)] + page_args, env)
@@ -212,12 +315,17 @@ def main() -> None:
             require(data == roundtrip.read_bytes(), f"{name}: binary/XML/binary roundtrip changed bytes")
             require(data[:9] == b"MAGMA\xcd\x00\x00\xab" and struct.unpack_from("<I", data, 9)[0] == 2010000,
                     f"{name}: invalid binary header")
+            if source.parent == temp:
+                require([t.get("STRING") for t in ET.parse(source).iter("Text")] ==
+                        [decoded_text(t) for t in ET.parse(decoded).iter("Text")], "Localized text lost during encoding")
             packages[name] = data
             write_if_changed(output / binary.name, data)
             manifest["packages"][name] = {
                 "source": filename, "source_sha256": sha(source.read_bytes()),
                 "binary": binary.name, "size": len(data), "sha256": sha(data),
             }
+    manifest["strings_sha256"] = sha(strings)
+    write_if_changed(output / "notebook_strings_generated.h", strings)
     write_if_changed(output / "notebook_assets_generated.h", emit_header(packages))
     write_if_changed(output / "manifest.json", (json.dumps(manifest, indent=2) + "\n").encode("utf-8"))
     print(f"Generated and roundtrip-verified native notebook assets: {output}")

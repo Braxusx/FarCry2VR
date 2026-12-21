@@ -29,4 +29,14 @@ The installed [VR] FixBouncingNpcs value continues to govern existing
 installations. Use auto to select Jackal Fix's support check when available.
 Console Gamma, SMAA and the 2×2 shadow atlas are excluded from the VR integration.
 
+## Shadow filtering in VR
+
+The default uses Jackal Fix's Sharp or Soft shadow filter. If the first turn
+towards a new part of town hitches, close the game, set `NativeShadowFilter=1`
+in the `[JackalFix]` section of `bin/fc2vr.ini` and restart. This uses the game's
+original sun shadow filter while retaining the VR shadow resolution, stereo
+shadow sharing and other Jackal Fix features. Shadow edges and cascade transitions
+can look different. Your saved Sharp or Soft selection takes effect again when
+you set `NativeShadowFilter=0` and restart.
+
 The launcher banner uses [Black Ops One](https://github.com/google/fonts/tree/main/ofl/blackopsone) by The Black-Ops Project Authors, licensed under the [SIL Open Font License 1.1](https://github.com/google/fonts/blob/main/ofl/blackopsone/OFL.txt). The launcher includes the rasterized title only.

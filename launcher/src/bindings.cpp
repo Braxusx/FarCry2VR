@@ -164,8 +164,8 @@ void Bindings(float uiScale, const char* turnText, bool motionSteering, bool han
             : motionSteering ? "Left-stick click: handbrake. A: change seat. X: get out."
             : "Support grip: handbrake. Weapon grip or A: change seat. X: get out.",
         "Y opens the map. B changes map scale while it is open and controls headlights when it is closed. Right stick click uses a syrette.",
-        motionSteering ? "Grip with both hands to acquire the wheel; turn your hands to steer. Release the grips to let go."
-            : "Motion steering is off. Enable it in Settings > Controls to steer with your hands.",
+        motionSteering ? "Grip the wheel or the ends of the quad handlebars with one or both hands. Either stick can take over."
+            : "Motion steering is off. Enable Steer by gripping wheel in VR Settings > Vehicles.",
     };
     static const char* keys[] = {
         "F8 recenters the view. On non-Meta controllers, hold both upper face buttons for two seconds.",

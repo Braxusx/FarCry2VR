@@ -26,6 +26,7 @@
 #include "common/physical_scope_skin.h"
 #include "common/virtual_gunstock.h"
 #include "common/vr_tutorial.h"
+#include "common/mission_hatch.h"
 #include "common/manual_pistol.h"
 #include "common/wheel_trace.h"
 #include "common/manual_shotgun.h"
@@ -545,6 +546,7 @@ static void __fastcall Hook_CamUpdate(void* self, void* edx, uint32_t a1, uint32
 static int g_follow[512];   // non-arm helper bone -> arm bone it sits on (or -1)
 static M4 g_folAnim[512];   // helper bones as animated this frame, in world (held during reloads)
 static int g_chestBone=-1,g_headRootBone=-1;
+static fc2vr::shoulder::CollarMask g_collar;
 struct GearSample {
     fc2vr::presentation::Matrix chest{};
     fc2vr::tracking::BodyOwner owner{};
@@ -608,6 +610,8 @@ static void BuildMask(uint8_t* skel, Bone* bones, int n) {
             if (dx * dx + dy * dy + dz * dz < 1e-6f) { g_follow[i] = j; LOG("arms: bone %d follows arm bone %d", i, j); break; }
         }
     }
+    g_collar.Build(n,g_headRootBone,camera,[&](int i){return bones[i].parent;},
+        [](int i){return g_armMask[i] || g_follow[i]>=0;});
 }
 static void Dump(Bone* bones, int n) {
     LOG("arms: player skeleton bone list (index hash parent model-pos):");
@@ -1389,9 +1393,27 @@ static void AimQuatFromDir(const float* dIn, float* out, const char* who) {
     if (conv < 0) { q[0] = -q[0]; q[1] = -q[1]; q[2] = -q[2]; }
     memcpy(out, q, 16);
 }
+namespace barge_hatch {
+struct Look {
+    uint8_t* pawn;
+    float eye[3];
+    // The verified reader tests bit 2 at +4, then reads three floats at +0x38.
+    struct View { uint8_t prefix[0x38]{}; float angles[3]; } view;
+};
+static thread_local Look* current=nullptr;
+static uintptr_t originReturn=0;
+static bool ready=false;
+static std::atomic<bool> manualGraph{false};
+static std::atomic<bool> watching{false};
+}
 static AimPos_t o_AimPos = nullptr;
 static void __fastcall Hook_AimPos(void* self, void* edx, int slot, float* out) {
     o_AimPos(self, edx, slot, out);
+    if (slot==3 && out && barge_hatch::current &&
+        reinterpret_cast<uintptr_t>(__builtin_return_address(0))==barge_hatch::originReturn) {
+        memcpy(out,barge_hatch::current->eye,12);
+        return;
+    }
     float o[3], d[3];
     if (out && InteractionRay(self, slot, o, d)) { memcpy(out, o, 12); return; }
     if (out && slot == 3 && g_useInCheck && UseAimRay(o, d)) { memcpy(out, o, 12); return; }   // v234: pickups measure reach from aim slot 3
@@ -1787,12 +1809,18 @@ static bool ApplyWalkingLegs(Bone* bones,int n,M4* world,const M4& root,const fl
     Input input;input.allowed=true;input.owner=(uintptr_t)bones;input.generation=frame.source.generation;input.seconds=now;
     input.root=Add(Read3(root.m[3]),Read3(origin));
     input.forward=frame.game.Direction(fc2vr::body_yaw::TorsoForward(frame.bodyHeadingValid,frame.transferredBodyYaw,frame.headF));
+    const SurfaceFrame floor{ReadBargePose().Walking()};
+    const bool onDeck=floor.pose.tick!=0;
+    static bool wasOnDeck=false;
+    if(onDeck!=wasOnDeck) {planner.Reset();previousRootTime=0;wasOnDeck=onDeck;}
+    const auto probeRoot=onDeck?floor.Point(input.root):input.root;
     Vec3 probeLead{};
     if(previousRootTime>0 && now>previousRootTime && now-previousRootTime<.2) {
-        probeLead=Scale(Subtract(input.root,previousRoot),float(.10/(now-previousRootTime)));probeLead.z=0;
+        probeLead=Scale(Subtract(probeRoot,previousRoot),float(.10/(now-previousRootTime)));probeLead.z=0;
         const float distance=Length(probeLead);if(distance>.35f) probeLead=Scale(probeLead,.35f/distance);
     }
-    previousRoot=input.root;previousRootTime=now;
+    if(onDeck) probeLead=floor.WorldVector(probeLead);
+    previousRoot=probeRoot;previousRootTime=now;
     LegGroundRequest request;request.owner=input.owner;request.generation=input.generation;request.seconds=now;
     for(int side=0;side<2;++side) {
         const auto ankle=Read3(world[ids[side][2]].m[3]);
@@ -1814,7 +1842,7 @@ static bool ApplyWalkingLegs(Bone* bones,int n,M4* world,const M4& root,const fl
         planner.Reset();return false;
     }
     for(int side=0;side<2;++side) input.ground[side]=sample.ground[side];
-    const auto output=planner.Update(input);
+    const auto output=onDeck?floor.World(planner.Update(floor.Local(input))):planner.Update(input);
     if(!output.valid) return false;
     M4 original[2][3],posed[2][3];
     for(int side=0;side<2;++side) {
@@ -2050,9 +2078,14 @@ static bool PlaceWheelArm(const Bone* bones,int count,int camera,const M4& world
     const auto solved=fc2vr::walking::Solve(shoulder,Read3(target[3].m[3]),upper,
         fc2vr::walking::Length(upper),fc2vr::walking::Length(fore));
     if(!solved.valid) return false;
-    target[0]=native[0];Put3(target[0].m[3],Read3(body[0].m[3]));
-    target[1]=AimSegment(native[1],native[1].m[3],native[2].m[3],body[1].m[3],&solved.knee.x);
-    target[2]=AimSegment(native[2],native[2].m[3],native[3].m[3],&solved.knee.x,target[3].m[3]);
+    // The IK solver limits reach. Carry the shoulder and clavicle with
+    // the hand on the far bar, instead of stretching from the solved elbow
+    // to an unreachable wrist. Both segments keep their native lengths.
+    const auto pull=rim.handlebars?Subtract(Read3(target[3].m[3]),solved.ankle):Vec3{};
+    const auto socket=Add(shoulder,pull),hinge=Add(solved.knee,pull);
+    target[0]=native[0];Put3(target[0].m[3],Add(Read3(body[0].m[3]),pull));
+    target[1]=AimSegment(native[1],native[1].m[3],native[2].m[3],&socket.x,&hinge.x);
+    target[2]=AimSegment(native[2],native[2].m[3],native[3].m[3],&hinge.x,target[3].m[3]);
     for(int i=0;i<4;++i) {
         M4 inverse;
         if(!Inv(native[i],inverse)) return false;
@@ -3669,6 +3702,18 @@ static void Apply(uint8_t* skel) {
             float dv[3] = { T[0] - S[0], T[1] - S[1], T[2] - S[2] }; float dl = sqrtf(Dot3(dv, dv));
             if (dl < 1e-4f) continue;
             float nrm[3] = { dv[0] / dl, dv[1] / dl, dv[2] / dl };
+            // Keep the tracked wrist exact. The empty weapon hand has no
+            // prop to follow and can pull the shirt in front of the eyes at
+            // full extension. Never change a constrained or seated pose.
+            if(side && dl>.995f*(a+b) && !g_curWeapon && !f.weapon && !itemHands
+                && f.handAuthority && !f.handSynth && !f.fittingHands && !f.map && !phoneMode
+                && !swimming && !repairPinned && !mortarPinned && controls::NormalControls()
+                && !controls::VehicleMode() && !controls::PassiveRide() && !controls::MountedWeapon()
+                && !controls::TurretGripClaimed() && !ClimbingActive() && !ReloadActive()
+                && !(controls::WorldGripHands()&2u) && !controls::PhysicalThrowClaimed(1)) {
+                const float reach=fc2vr::shoulder::ReachScale(dl,.995f*(a+b),f.worldScale);
+                a*=reach;b*=reach;
+            }
             float maxL = 0.995f * (a + b), minL = fabsf(a - b) + 0.05f;
             // v231 soft IK: near full reach a millimetre of hand distance moved the elbow by centimetres (and flipped
             // the upper-arm twist), so the arms twitched with the gun held out. From SoftIkStart of the arm's length
@@ -3913,8 +3958,9 @@ static void Apply(uint8_t* skel) {
     // mission briefings and the carried map. LocomotionControls excludes other
     // item/script modes; ItemControls would incorrectly exclude map walking too.
     // Never rotate the native root/controller or Camera bone (that would turn the world).
-    bool bodyFollow=int(g_c.bodyFollowHead) && f.headValid && f.headAuthority && xr::HeadCurrent(f.source)
+    const bool trackedBody=f.headValid && f.headAuthority && xr::HeadCurrent(f.source)
         && controls::LocomotionControls() && controls::VehicleMode()==0 && !controls::PassiveRide() && !controls::PhoneOut();
+    bool bodyFollow=int(g_c.bodyFollowHead) && trackedBody;
     // Native headset yaw replaces only the visual torso turn, not foot planting.
     // Bw normally contains arms only; initialise the native lower-body basis
     // before solving legs even when visual bodyFollow is disabled.
@@ -3937,20 +3983,21 @@ static void Apply(uint8_t* skel) {
             }
         }
     }
-    // A deep nod can carry the stereo eye positions into the shirt opening
-    // even though the pelvis and feet already follow the tracked neck pivot.
-    if(bodyFollow && !s_allRigid && g_headRootBone>=0 && g_headRootBone<n) {
-        const int head=bones[g_headRootBone].parent;
-        const int neck=head>=0 && head<n ? bones[head].parent : -1;
-        if(neck>=0 && neck<n && !g_armMask[neck] && g_follow[neck]<0) {
-            const float eyes=f.game.Position({0,std::min(f.eyeL[1],f.eyeR[1]),0}).z;
-            const float drop=fc2vr::shoulder::CollarDrop(f.headF[1],eyes-Bw[head].m[3][2],f.worldScale);
-            if(drop>0) for(int i=0;i<n;++i) {
-                if(i==cam || g_armMask[i] || g_follow[i]>=0)continue;
-                for(int parent=i,guard=0;parent>=0 && parent<n && guard<64;parent=bones[parent].parent,++guard) {
-                    if(parent==neck) {Bw[i].m[3][2]-=i==neck ? .5f*drop : drop;break;}
-                }
-            }
+    // Native headset yaw disables the extra visual torso turn. It still
+    // needs the same clearance for both eyes at the collar. In that path
+    // only the adjusted skin bones are read and published, even with the
+    // leg planner disabled. Never depend on Bw left by a previous frame.
+    const bool nativeHeading=trackedBody && f.bodyHeadingValid && f.bodyYaw.onFoot
+        && !f.bonePubSeat && !controls::MountedWeapon() && !swimming;
+    float collarDrop=0;
+    if((bodyFollow || nativeHeading) && !s_allRigid && g_collar.head>=0 && g_collar.head<n && f.headF[1]<-.45f) {
+        const int head=g_collar.head;
+        const float headZ=bodyFollow ? Bw[head].m[3][2] : Mul(MountBone(bones[head]),W).m[3][2];
+        const float eyes=(std::min)(f.game.Position(Read3(f.eyeL)).z,f.game.Position(Read3(f.eyeR)).z);
+        collarDrop=fc2vr::shoulder::CollarDrop(f.headF[1],eyes-headZ,f.worldScale);
+        if(collarDrop>0) for(int i=0;i<n;++i) if(g_collar.weight[i]>0) {
+            if(!bodyFollow) Bw[i]=Mul(MountBone(bones[i]),W);
+            Bw[i].m[3][2]-=g_collar.weight[i]*collarDrop;
         }
     }
     // Foot planner runs once per native pose, after visual body yaw and before
@@ -4039,7 +4086,7 @@ static void Apply(uint8_t* skel) {
     // write back (model space)
     for (int i = 0; i < n && i < 512; ++i) {
         if(nativeWheel[i]) continue; // byte-exact native model, including opaque fourth-column values
-        if (!g_armMask[i] && g_follow[i] < 0 && !((s_allRigid || bodyFollow || (walkingPosed && walkingWritten[i])) && i != cam)) continue;
+        if (!g_armMask[i] && g_follow[i] < 0 && !((s_allRigid || bodyFollow || (collarDrop>0 && g_collar.weight[i]>0) || (walkingPosed && walkingWritten[i])) && i != cam)) continue;
         M4 r = Mul(Bw[i], Winv);
         float* dst = bones[i].model;
         float w3[4] = { dst[3], dst[7], dst[11], dst[15] };
@@ -4069,7 +4116,7 @@ static void Apply(uint8_t* skel) {
     RememberPresentation(skel,gfx,bones,n,W,O,f,bodySequence,presentationSupport,presentationContact,repairPinned || mortarPinned,bendHints,nativeView);
     if (g_boneSink) { static float mods[512 * 16]; int m = n < 512 ? n : 512; for (int i = 0; i < m; ++i) memcpy(mods + i * 16, bones[i].model, 64); float w[16]; memcpy(w, W.m, 64); for (int k=0;k<3;++k) w[12+k] += O[k]; g_boneSink(w, mods, m); }
     {   // v231: keep what was written to every arm / helper bone (model space) for the render-time comparison
-        Lock(); g_dgN = n < 512 ? n : 512; for (int i = 0; i < g_dgN; ++i) { g_dgWritten[i] = !nativeWheel[i] && (g_armMask[i] || g_follow[i] >= 0 || ((bodyFollow || (walkingPosed && walkingWritten[i])) && i!=cam)); if (g_dgWritten[i]) memcpy(g_dgModel[i], bones[i].model, 64); } g_dgSkel = skel; Unlock();
+        Lock(); g_dgN = n < 512 ? n : 512; for (int i = 0; i < g_dgN; ++i) { g_dgWritten[i] = !nativeWheel[i] && (g_armMask[i] || g_follow[i] >= 0 || ((bodyFollow || (collarDrop>0 && g_collar.weight[i]>0) || (walkingPosed && walkingWritten[i])) && i!=cam)); if (g_dgWritten[i]) memcpy(g_dgModel[i], bones[i].model, 64); } g_dgSkel = skel; Unlock();
     }
     {   // v231 diagnostic: world matrix used, drawn right hand and its controller target (world)
         Lock(); for (int k = 0; k < 3; ++k) { g_dgW[k] = W.m[3][k] + O[k]; g_dgHand[k] = Bw[rh].m[3][k] + O[k]; g_dgTarget[k] = grip[k] + O[k]; } ++g_dgSeq; Unlock();
@@ -4949,7 +4996,7 @@ struct GripUseTarget : fc2vr::interaction::GripOffer {
     uint8_t* player=nullptr;
     fc2vr::tracking::Vec3 point{};
     bool havePoint=false,weaponPickup=false,manualRepair=false;
-    ULONGLONG tick=0;
+    ULONGLONG tick=0,since=0;
 };
 static GripUseTarget g_gripTarget;
 // Only hands that made it through the ordinary free-grip arbitration can
@@ -4977,16 +5024,18 @@ static bool PalmAtFixture(const float* point) {
 }
 static bool g_gripMonitorInstalled=false;
 static std::atomic<ULONGLONG> g_emptyGripAt{0};
-bool GripInteractionOffered() {
-    if(!g_csInit || !g_gripMonitorInstalled || !ReadNotebookGripInteract()) return false;
-    const auto now=GetTickCount64();
-    const auto handAt=g_emptyGripAt.load(std::memory_order_relaxed);
-    if(!handAt || now-handAt>250) return false;
+bool InteractionOffered(unsigned minAgeMs) {
+    if(!g_csInit || !g_gripMonitorInstalled) return false;
     Lock();
-    const bool offered=g_gripTarget.player && g_gripTarget.player==g_playerEntR
-        && g_gripTarget.id!=UINT64_MAX && now-g_gripTarget.tick<=250;
+    const auto now=GetTickCount64();
+    const bool offered=g_gripTarget.Current(g_gripTarget.player && g_gripTarget.player==g_playerEntR,
+        g_gripTarget.tick,now) && now-g_gripTarget.since>=minAgeMs;
     Unlock();
     return offered;
+}
+bool GripInteractionOffered() {
+    const auto handAt=g_emptyGripAt.load(std::memory_order_relaxed);
+    return handAt && GetTickCount64()-handAt<=250 && ReadNotebookGripInteract() && InteractionOffered();
 }
 using fc2vr::interaction::GripSurface;
 // Decide from the physics part the hand actually hit. A compound building
@@ -6591,6 +6640,7 @@ static void HandInteract(uint8_t* pawn, uint8_t* pd) {
     controls::SetRightHandFree(weapon == nullptr);
     static double tPrev = 0; double tNow = NowSec(); float dt = tPrev > 0 ? (float)(tNow - tPrev) : 0.016f; tPrev = tNow;
     if (dt <= 0.0f || dt > 0.1f) dt = 0.016f;
+    if(barge_hatch::watching.load()) UpdateBargePose(playerEnt);
     if(g_c.handGrab)UpdateFalls(dt);
     const bool repairing=g_c.handGrab && TickVehicleRepair(pawn,playerEnt,f,weapon);
     // free left grip + tap right-stick click: weapon away (the game's holster lock, as for climbing) / back; selecting a weapon brings it back too
@@ -8249,13 +8299,16 @@ static void ObserveGripTarget(const uint8_t* monitor,uint8_t* player) {
             target.id=candidate;
             target.weaponPickup=WeaponPickup(h->ent);
             target.vehicleEntry=NativeVehicleEntry(h->ent,action);
-            target.manualRepair=action=="ratchet" && VehicleRepairRequested() && ReadRepairModel(h->ent).profile;
+            target.manualRepair=action=="ratchet" && VehicleRepairRequested() &&
+                (candidate==fc2vr::mission_hatch::Trigger ? barge_hatch::manualGraph.load() :
+                    ReadRepairModel(h->ent).profile!=nullptr);
             target.point=Read3(reinterpret_cast<const float*>(monitor+0x38));
             target.havePoint=std::isfinite(target.point.x) && std::isfinite(target.point.y) && std::isfinite(target.point.z);
         }
     }
     Lock();
     const bool changed=target.id!=g_gripTarget.id || target.player!=g_gripTarget.player;
+    target.since=(changed || target.tick-g_gripTarget.tick>250) ? target.tick : g_gripTarget.since;
     target.RememberVehicle(g_gripTarget.player==player?g_gripTarget:GripUseTarget{},candidate,target.tick);
     g_gripTarget=target;
     Unlock();
@@ -8413,6 +8466,10 @@ typedef bool (__fastcall *IsUsable_t)(void* self, void* edx, void* cand, void* u
 static float UseViewAngle(void* cand, const float* pos) {
     uint8_t* h = cand && !IsBadReadPtr(cand, 4) ? *(uint8_t**)cand : nullptr;
     uint8_t* e = h && !IsBadReadPtr(h + 0xC, 4) ? *(uint8_t**)(h + 0xC) : nullptr;
+    if (barge_hatch::ready && e && !g_swapQuery.offer.target && !IsBadReadPtr(h,sizeof(Handle)) &&
+        RepairId(reinterpret_cast<Handle*>(h))==fc2vr::mission_hatch::Trigger &&
+        !IsBadReadPtr(e+0x60,12) && fc2vr::mission_hatch::OnDeckOpening(
+            g_useHeadO,UseDirection(),reinterpret_cast<const float*>(e+0x60))) return 0.f;
     float c[3], rad = 0; bool have = false;
     float mn[3]{},mx[3]{};
     if(PhysicsBounds(e,mn,mx)) {
@@ -8503,6 +8560,8 @@ static bool RedirectKnownCall(uintptr_t site, uintptr_t want, void* fn, const ch
 static bool PatchCallSite(uintptr_t va, uintptr_t callee, void* fn, const char* what) {
     return RedirectKnownCall(A(va),A(callee),fn,what);
 }
+
+#include "arms_barge_hatch.inl"
 
 using PawnCommandState = uint8_t* (__fastcall*)(void*,void*);
 static PawnCommandState nativeShotCommandState=nullptr;
@@ -8794,6 +8853,7 @@ void Install(uintptr_t base, const Config& c, PatchFn patch) {
         bool m2 = patch(A(0x1010D780), proP, 6, (void*)&Hook_AimPos, (void**)&o_AimPos);
         bool m3 = patch(A(0x1010D850), pro, 6, (void*)&Hook_AimRot, (void**)&o_AimRot);
         LOG("arms: monocular tag ray hooks %d %d %d", m1, m2, m3);
+        if(m2 && c.useFromHead) LOG("barge mission: headset targeting ready=%d (%s)",barge_hatch::Install(patch),gameaddr::Name());
         // Both adapters own the same native monitor. Never detour it twice.
         const bool interaction=m2 && m3 && !upstreamInteraction && InstallInteractionUpdate(patch);
         LOG("arms: headset interaction targeting %d (requested %d, %s)",interaction,c.headInteraction,gameaddr::Name()); }

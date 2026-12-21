@@ -321,13 +321,13 @@ edit("source/core/logging.ixx", replace(
     '(GetThisModulePath() / L"FC2JackalFix.ini").string()'))
 
 def defaults(text):
-    for key, old, new in [("SprintAimBlur",1,0),("BeyondUltraGeometry",4,1),("BeyondUltraTerrain",3,1),("BeyondUltraShadows",1,0)]:
+    for key, old, new in [("SprintAimBlur",1,0),("BeyondUltraGeometry",4,0),("BeyondUltraTerrain",3,0),("BeyondUltraShadows",1,0)]:
         text = replace(f'"{key}", {old},', f'"{key}", {new},')(text)
     return text
 edit("source/core/settings.ixx", defaults)
 
 def ini(text):
-    for key, value in {"BeyondUltraGeometry":1,"BeyondUltraTerrain":1,"BeyondUltraShadows":0,"SprintAimBlur":0}.items():
+    for key, value in {"BeyondUltraGeometry":0,"BeyondUltraTerrain":0,"BeyondUltraShadows":0,"SprintAimBlur":0}.items():
         text, count = re.subn(rf"(?m)^({key}\s*=\s*)\d+", rf"\g<1>{value}", text)
         if count != 1:
             raise ValueError(key)

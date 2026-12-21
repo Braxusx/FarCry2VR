@@ -2,6 +2,7 @@
 // synthetic vehicles. Dunia is mapped without initialization; no game starts.
 #include "vehicle_speed.h"
 #include "vehicle_player.h"
+#include "arms.h"
 #include "gameaddr.h"
 #include <array>
 #include <cassert>
@@ -18,9 +19,51 @@ bool steam=false;
 uintptr_t selectedInstance=0;
 uintptr_t Rva(uintptr_t gog,uintptr_t steamRva){return steam?steamRva:gog;}
 }
-namespace {uintptr_t selected=0;bool lease=false;}
-namespace vehicle_player {bool IsPublishedHavok(uintptr_t h){return lease && h==selectedInstance;} bool MatchesWheeledImpl(uintptr_t impl){return lease && impl==selected;}}
 namespace {
+uintptr_t selected=0;
+bool lease=false;
+uint64_t driverSerial=1;
+unsigned healthReads=0;
+}
+namespace vehicle_player {
+bool IsPublishedHavok(uintptr_t h){return lease && h==selectedInstance;}
+bool MatchesWheeledImpl(uintptr_t impl){return lease && impl==selected;}
+DrivingLease CurrentDriver(){
+    return lease ? DrivingLease{selectedInstance,selected,driverSerial} : DrivingLease{};
+}
+}
+namespace arms {
+bool ReadVehicleHealth(uintptr_t entity,VehicleHealthSample&) {
+    assert(lease && entity==selected);
+    ++healthReads;
+    return false; // The optional diagnostic must not be required for a request.
+}
+}
+namespace {
+void CheckNitroRequest() {
+    vehicle_speed::NitroSettings settings;
+    settings.enabled=true;
+    settings.mode=fc2vr::nitro::Activation::UpUp;
+    vehicle_speed::SetNitroSettings(settings);
+    const auto request=[] {
+        for(float y:{0.f,1.f,0.f}) assert(!vehicle_speed::NitroInput(true,false,y).wake);
+        return vehicle_speed::NitroInput(true,false,1.f);
+    };
+    lease=false;
+    assert(!request().wake && healthReads==0);
+    lease=true;
+    if(vehicle_speed::Ready()) {
+        assert(request().wake && healthReads==1);
+        assert(!vehicle_speed::NitroInput(true,true,0.f).wake);
+        assert(request().wake && healthReads==2);
+        ++driverSerial;
+        assert(!vehicle_speed::NitroInput(true,false,0.f).wake);
+    } else {
+        assert(!request().wake && healthReads==0);
+    }
+    vehicle_speed::SetNitroSettings({});
+    assert(!request().wake);
+}
 uintptr_t base=0;unsigned patches=0;bool partial=false;
 using RatioFn=float(__fastcall*)(void*,void*,void*,const void*);
 using EngineFn=void(__fastcall*)(void*,void*,float,void*,const void*,const void*,float*);
@@ -159,5 +202,6 @@ int wmain(int argc,wchar_t** argv) {
     vehicle_speed::SetEnabled(true);selected=0x12345678;
     for(unsigned i=0;i<1000;++i){lease=(i&1)!=0;Setup(c,references.back());const auto before=c.aero.bytes;
         float out[8]{};aero(c.aero.ptr(),nullptr,.016f,c.havok.ptr(),out);assert(c.aero.bytes==before);}
+    CheckNitroRequest();
     std::printf("vehicle_speed: %u actual native force/gear/engine/transmission RPM+clutch cases, shared objects unchanged, partial=%d relocated=%d PASS\n",count,int(partial),int(reserved!=nullptr));
 }

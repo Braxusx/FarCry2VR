@@ -20,7 +20,9 @@
 #include "common/shoulder_frame.h"
 
 namespace fc2vr::tutorial { enum class Lesson : uint8_t; }
+#include "common/deck_motion.h"
 namespace arms {
+fc2vr::deck::Observation ReadBargePose();
 void SetLoadingTransition(bool loading);
 bool LoadingTransition();
 bool NotebookSettingAvailable(notebook::Id id);
@@ -405,6 +407,7 @@ void QueueNotebookGripInteract(bool on); // game owner applies; an existing held
 bool NotebookWeaponGripAvailable();
 bool NotebookGripInteractAvailable();
 bool ReadNotebookGripInteract();         // effective value, or latest queued desired value
+bool InteractionOffered(unsigned minAgeMs=0); // current native Use target, including button-only play
 bool GripInteractionOffered();           // fresh native Use target and an available empty tracked grip
 void SetMachete(float angle, float yaw, float roll);
 void GetMachete(float& angle, float& yaw, float& roll);
@@ -435,6 +438,7 @@ struct RepairVisual {
     fc2vr::vehicle_repair::ToolPose tool{};
     fc2vr::vehicle_repair::Point socket{}, ringRight{}, socketNormal{};
     bool shown=false, seated=false, finished=false, holding=false;
+    fc2vr::vehicle_repair::Point extension{};
 };
 bool VehicleRepairRequested();
 bool VehicleRepairSupported();

@@ -9,15 +9,15 @@ static std::array<void*,setup::OptionCount> g_setupChoices{};
 static void SetupButton(PageState& state,size_t row,Action action,const wchar_t* label) {
     auto& handler=g_setupRows[row];
     handler={g_handlerTable,&state,nullptr,action};
-    Native<AddButtonFn>(0x00ca2920)(state.object,label,1,&handler);
+    Native<AddButtonFn>(0x00ca2920)(state.object,Text(label),1,&handler);
 }
 
 static bool BuildSetup(PageState& state) {
     g_setupChoices={};
     if(g_setup.step==setup::Step::Style) {
         SetTitle(state,g_setup.automatic?L"VR controls":L"Choose your play style");
-        g_setupHandControl=Native<ChoiceFn>(0x008108a0)(state.object,L"Weapon hand","SETTING_LABEL_LIST",
-            "FCSE_SLOT_01",2,kWeaponHands,kChoiceValues,1,nullptr);
+        g_setupHandControl=Native<ChoiceFn>(0x008108a0)(state.object,Text(L"Weapon hand"),"SETTING_LABEL_LIST",
+            "FCSE_SLOT_01",2,Choices(state,0,kWeaponHands,2),kChoiceValues,1,nullptr);
         if(!BoundValue(g_setupHandControl)) return false;
         SetValue(g_setupHandControl,g_setupHand);
         Native<VisibleFn>(0x00aa0a90)(state.cells[0][0],1);
@@ -36,8 +36,8 @@ static bool BuildSetup(PageState& state) {
         if(field.page!=g_setup.step || !setup::FieldAvailable(field,g_callbacks.available)) continue;
         char slot[16];
         std::snprintf(slot,sizeof slot,"FCSE_SLOT_%02u",row+1);
-        auto* control=Native<ChoiceFn>(0x008108a0)(state.object,field.label,"SETTING_LABEL_LIST",slot,
-            static_cast<unsigned>(field.count),field.labels,kChoiceValues,1,nullptr);
+        auto* control=Native<ChoiceFn>(0x008108a0)(state.object,Text(field.label),"SETTING_LABEL_LIST",slot,
+            static_cast<unsigned>(field.count),Choices(state,row,field.labels,field.count),kChoiceValues,1,nullptr);
         if(!BoundValue(control)) return false;
         SetValue(control,g_setup.Draft()[field.option]);
         g_setupChoices[static_cast<size_t>(field.option)]=control;

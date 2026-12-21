@@ -117,7 +117,7 @@ struct Part {
     unsigned count=0;
     void Release() {if(vertices)vertices->Release();if(albedo)albedo->Release();*this={};}
 };
-static Part models[13][3];
+static Part models[14][3];
 static bool shaftFinishReady=false;
 static ID3D10VertexShader* vs=nullptr;
 static ID3D10PixelShader* ps=nullptr;
@@ -138,6 +138,23 @@ static ID3D10RenderTargetView* probeTarget=nullptr;
 static ID3D10ShaderResourceView* probeResult=nullptr;
 static ID3D10ShaderResourceView* probeSceneColor=nullptr;
 static uint64_t probeFrame=UINT64_MAX;
+static bool UploadPart(Part& part,const std::vector<Vertex>& data,const uint32_t* rgba,uint32_t width,uint32_t height) {
+    const UINT count=static_cast<UINT>(data.size());
+    D3D10_BUFFER_DESC vb{};
+    vb.ByteWidth=count*sizeof(Vertex);vb.Usage=D3D10_USAGE_IMMUTABLE;vb.BindFlags=D3D10_BIND_VERTEX_BUFFER;
+    const D3D10_SUBRESOURCE_DATA mesh{data.data(),0,0};
+    if(FAILED(g_dev10->CreateBuffer(&vb,&mesh,&part.vertices)))return false;
+    D3D10_TEXTURE2D_DESC td{};
+    td.Width=width;td.Height=height;td.MipLevels=td.ArraySize=1;td.SampleDesc.Count=1;
+    td.Format=DXGI_FORMAT_R8G8B8A8_UNORM;td.Usage=D3D10_USAGE_IMMUTABLE;td.BindFlags=D3D10_BIND_SHADER_RESOURCE;
+    const D3D10_SUBRESOURCE_DATA image{rgba,width*4,0};
+    ID3D10Texture2D* texture=nullptr;
+    if(FAILED(g_dev10->CreateTexture2D(&td,&image,&texture)))return false;
+    const auto hr=g_dev10->CreateShaderResourceView(texture,nullptr,&part.albedo);
+    texture->Release();
+    part.count=count;
+    return SUCCEEDED(hr);
+}
 static bool LoadPart(FILE* file,Part& part,float maxExtent=.35f) {
     uint32_t header[3];
     if(fread(header,sizeof header,1,file)!=1)return false;
@@ -151,20 +168,28 @@ static bool LoadPart(FILE* file,Part& part,float maxExtent=.35f) {
         for(float x:v.normal)if(!std::isfinite(x) || std::fabs(x)>1.01f)return false;
         for(float x:v.uv)if(!std::isfinite(x))return false;
     }
-    D3D10_BUFFER_DESC vb{};
-    vb.ByteWidth=count*sizeof(Vertex);vb.Usage=D3D10_USAGE_IMMUTABLE;vb.BindFlags=D3D10_BIND_VERTEX_BUFFER;
-    const D3D10_SUBRESOURCE_DATA mesh{data.data(),0,0};
-    if(FAILED(g_dev10->CreateBuffer(&vb,&mesh,&part.vertices)))return false;
-    D3D10_TEXTURE2D_DESC td{};
-    td.Width=width;td.Height=height;td.MipLevels=td.ArraySize=1;td.SampleDesc.Count=1;
-    td.Format=DXGI_FORMAT_R8G8B8A8_UNORM;td.Usage=D3D10_USAGE_IMMUTABLE;td.BindFlags=D3D10_BIND_SHADER_RESOURCE;
-    const D3D10_SUBRESOURCE_DATA image{rgba.data(),width*4,0};
-    ID3D10Texture2D* texture=nullptr;
-    if(FAILED(g_dev10->CreateTexture2D(&td,&image,&texture)))return false;
-    const auto hr=g_dev10->CreateShaderResourceView(texture,nullptr,&part.albedo);
-    texture->Release();
-    part.count=count;
-    return SUCCEEDED(hr);
+    return UploadPart(part,data,rgba.data(),width,height);
+}
+
+// Local Z runs from the socket to the engine. Build once alongside the ratchet.
+static bool LoadExtension(Part& part) {
+    std::vector<Vertex> mesh;
+    const auto sleeve=[&](float radius,float bottom,float top,int sides) {
+        for(int i=0;i<sides;++i) {
+            const float a=6.2831853f*i/sides,b=6.2831853f*(i+1)/sides;
+            const auto vertex=[&](float angle,float z) {
+                mesh.push_back({{radius*std::cos(angle),radius*std::sin(angle),z},
+                    {std::cos((a+b)*.5f),std::sin((a+b)*.5f),0},{}});
+            };
+            vertex(a,bottom);vertex(b,bottom);vertex(b,top);
+            vertex(b,top);vertex(a,top);vertex(a,bottom);
+        }
+    };
+    sleeve(.014f,-1.f,0.f,12);
+    sleeve(.024f,-.066f,0.f,6);
+    sleeve(.029f,-.98f,-.87f,6);
+    const uint32_t chrome=0xffc1bcb8;
+    return UploadPart(part,mesh,&chrome,1,1);
 }
 static bool LoadCrossbowShaft(Part& shaft) {
     char path[MAX_PATH];
@@ -239,6 +264,7 @@ static bool LoadRepairModels() {
         && LoadPart(file,models[10][2],.50f)
         && LoadPart(file,models[11][0]) && fgetc(file)==EOF && !ferror(file);
     fclose(file);
+    if(valid && !LoadExtension(models[13][0])) models[13][0].Release();
     if (!valid) for (unsigned i:{10u,11u}) for (auto& part:models[i]) part.Release();
     return valid;
 }
@@ -402,7 +428,7 @@ static void Draw(const arms::ReloadRoundVisual* props,unsigned count,const float
         if(kind>=sizeof models/sizeof models[0] || !models[kind][0].count)continue;
         values.surface[0]=kind==2?.18f:.24f;
         values.surface[1]=kind==5?12.f:20.f;
-        values.surface[2]=kind==7||kind==11?1.f:0.f;
+        values.surface[2]=kind==13?3.f:kind==7||kind==11?1.f:0.f;
         memcpy(values.world,props[i].matrix,sizeof values.world);
         if(kind!=10 && kind!=12 && !Upload(values))break;
         for(unsigned material=0;material<3;++material) {
@@ -461,6 +487,13 @@ static unsigned ReadRepairProps(arms::ReloadRoundVisual* props,bool showTarget) 
     };
     unsigned count=0;
     matrix(props[count++],10,visual.tool.x,visual.tool.y,visual.tool.z,visual.tool.tip);
+    if(visual.extension.z>0) {
+        // The lower end stays in the motor even at an oblique approach.
+        const auto axis=visual.extension;
+        const auto unit=[](Point v) {return v*(1.f/std::sqrt(Dot(v,v)));};
+        const auto side=unit(Cross({0,1,0},axis));
+        matrix(props[count++],13,side,unit(Cross(axis,side)),axis,visual.socket);
+    }
     if(showTarget && !visual.seated && !visual.finished) {
         const auto normal=visual.socketNormal;
         matrix(props[count++],11,visual.ringRight,Cross(normal,visual.ringRight),normal,visual.socket+normal*.012f);

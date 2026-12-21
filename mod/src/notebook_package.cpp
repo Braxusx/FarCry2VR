@@ -5,6 +5,7 @@
 #include "notebook_package.h"
 #include "common/notebook_model.h"
 #include "notebook_assets_generated.h"
+#include "notebook_display.h"
 #include "gameaddr.h"
 #include "log.h"
 #define WIN32_LEAN_AND_MEAN
@@ -240,7 +241,9 @@ bool Load() {
         LOG("notebook package: display configuration unavailable");
         return false;
     }
-    const auto bytes = notebook_assets::GetPackage(wide);
+    const auto language = fc2vr::language::DisplayLanguage();
+    LOG("notebook: VR Settings language %s", fc2vr::language::languageNames[static_cast<size_t>(language)]);
+    const auto bytes = notebook_assets::GetPackage(wide, language);
     if (!bytes.data || bytes.size < 13 || bytes.size > UINT32_MAX ||
         std::memcmp(bytes.data, "MAGMA", 5) != 0 || Read<uint32_t>(bytes.data, 5) != 0xAB0000CD ||
         Read<uint32_t>(bytes.data, 9) != 0x001EAB90) {

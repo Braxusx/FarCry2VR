@@ -41,9 +41,14 @@ inline bool Fresh(const Stamp& source, const Stamp& current, std::uint64_t nowMs
         && nowMs-source.receivedMs <= MaxAgeMs && nowMs >= current.receivedMs
         && nowMs-current.receivedMs <= MaxAgeMs;
 }
-inline bool BriefPublicationGap(const Stamp& last, std::uint64_t nowMs) {
+// A latched ATV grip already supports a 350 ms pause in the steering
+// integrator. This only preserves its baseline across a missed publication.
+// Fresh() still rejects every input older than 100 ms.
+constexpr std::uint64_t BarGapMs=350;
+inline bool BriefPublicationGap(const Stamp& last, std::uint64_t nowMs,std::uint64_t barGripMs=0) {
+    const bool bars=barGripMs && barGripMs<=last.receivedMs && last.receivedMs-barGripMs<=MaxAgeMs;
     return last.sequence && last.focused && last.synced && nowMs>=last.receivedMs
-        && nowMs-last.receivedMs>MaxAgeMs && nowMs-last.receivedMs<=GripGapMs;
+        && nowMs-last.receivedMs>MaxAgeMs && nowMs-last.receivedMs<=(bars?BarGapMs:GripGapMs);
 }
 struct PoseEvidence {
     bool active = false, positionValid = false, orientationValid = false;

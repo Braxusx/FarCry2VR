@@ -10,6 +10,23 @@ int main(int argc,char** argv) {
     using namespace notebook;
     struct Entry { Id id; Page page; };
     auto defaults=Defaults();
+    assert(!defaults[Id::HidePrompts]);
+    assert(defaults[Id::JackalFix] && Def(Id::JackalFix).page==Page::Picture);
+    const char* jackalKey=Def(Id::JackalFix).key;
+    std::string result;
+    using fc2vr::notebook_settings::PatchIni;
+    // A single notebook Apply spans two sections and must never touch saved holds.
+    const std::string before="\xef\xbb\xbf[VR]\r\nEnabled=9\r\nTrailerMode=0\r\n[Holds]\r\nEnabled=7\r\n";
+    assert(PatchIni(before,{{jackalKey,"0"},{"TrailerMode","1"}},result));
+    assert(result=="\xef\xbb\xbf[VR]\r\nEnabled=9\r\nTrailerMode=1\r\n[Holds]\r\nEnabled=7\r\n[JackalFix]\r\nEnabled=0\r\n");
+    assert(PatchIni("[jackalfix]\nEnabled = 0 ; keep\nenabled=0\n",{{jackalKey,"1"}},result));
+    assert(result=="[jackalfix]\nEnabled = 1 ; keep\nenabled=1\n");
+    assert(!PatchIni("[JackalFix]\n[JackalFix]\n",{{jackalKey,"1"}},result));
+    assert(PatchIni("[JackalFix]\nEnabled=1\nNativeShadowFilter=1\n",{{jackalKey,"0"}},result));
+    assert(result.find("NativeShadowFilter=1")!=std::string::npos);
+    assert(PatchIni("[BeyondUltra]\nBeyondUltraGeometry = 2  // keep\nBeyondUltraShadows=1\n[Other]\nBeyondUltraTerrain=3\n",
+        {{"BeyondUltra.BeyondUltraGeometry","0"},{"BeyondUltra.BeyondUltraTerrain","0"}},result));
+    assert(result=="[BeyondUltra]\nBeyondUltraGeometry = 0  // keep\nBeyondUltraShadows=1\nBeyondUltraTerrain=0\n[Other]\nBeyondUltraTerrain=3\n");
     const auto immersive=setup::ApplyTo(defaults,setup::Suggested(setup::Style::Immersive));
     assert(!Changed(immersive,defaults));
     assert(std::wcscmp(setup::ContinueLabel(defaults),L"Continue with hands-on controls")==0);
@@ -27,6 +44,8 @@ int main(int argc,char** argv) {
             return GetPrivateProfileStringA("VR",key,"",text,sizeof text,argv[1]) ? std::stof(text) : fallback;
         });
         assert(shipped.values==defaults.values);
+        assert(GetPrivateProfileIntA("JackalFix","Enabled",0,argv[1])==1);
+        assert(GetPrivateProfileIntA("JackalFix","NativeShadowFilter",1,argv[1])==0);
     }
     const auto smoothing=Id::HandSmoothing;
     assert(Def(smoothing).kind==Kind::Slider && Def(smoothing).page==Page::Controls);
@@ -146,6 +165,8 @@ int main(int argc,char** argv) {
         return GetPrivateProfileStringA("VR",key,"",text,sizeof text,path) ? std::stof(text) : fallback;
     });
     assert(ReadBindings(restored).values==edited.values);
+    assert(notebook_persistence::Save(path,{{jackalKey,"0"}},error));
+    assert(GetPrivateProfileIntA("JackalFix","Enabled",1,path)==0);
     assert(GetPrivateProfileIntA("Holds","Custom",0,path)==1);
     assert(DeleteFileA(path));
     std::puts("Scope and reload defaults, reload presets, explicit preferences and notebook persistence passed.");

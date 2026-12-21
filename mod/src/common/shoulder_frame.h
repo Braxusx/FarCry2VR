@@ -34,6 +34,38 @@ inline bool Anchor(tracking::Vec3 eyes,tracking::Vec3 headForward,tracking::Vec3
     if(!Finite(anchor)) return false;
     out=anchor;return true;
 }
+// A free wrist can reach farther than the authored first-person arm.
+// Share the extra reach across both segments so the clavicle doesn't have
+// to advance the whole distance. Leave ordinary reaches and invalid rigs alone.
+inline float ReachScale(float distance,float limit,float scale) {
+    if(!std::isfinite(distance) || !std::isfinite(limit) || !std::isfinite(scale) ||
+       scale<=0 || limit<.25f*scale || distance<=limit) return 1.f;
+    return std::clamp((distance-.05f*scale)/limit,1.f,1.36f);
+}
+
+// Cache only the skin branches that can follow the neck. The Camera is
+// also a child of Head. Moving it would feed the correction back into view.
+struct CollarMask {
+    int head=-1;
+    float weight[512]{};
+    template<class Parent,class Excluded>
+    void Build(int count,int headRoot,int camera,Parent parent,Excluded excluded) {
+        *this={};
+        if(count<=0 || count>512 || headRoot<0 || headRoot>=count) return;
+        const int h=parent(headRoot);
+        if(h<0 || h>=count || h==camera || excluded(h)) return;
+        const int neck=parent(h);
+        if(neck<=0 || neck>=count || neck==camera || excluded(neck)) return;
+        head=h;
+        for(int i=0;i<count;++i) {
+            for(int j=i,guard=0;j>=0 && j<count && guard<count;j=parent(j),++guard) {
+                if(j==camera || excluded(j)) break;
+                if(j==neck) { weight[i]=i==neck?.5f:1.f;break; }
+            }
+        }
+    }
+};
+
 // Give the eyes room above the native collar during steep downward looks.
 // Only the neck skin uses this shift. The tracked eyes and physics stay put.
 inline float CollarDrop(float headUp,float clearance,float scale) {

@@ -232,7 +232,34 @@ static void SidearmLesson() {
     assert(timing.Readable(Lesson::DriverSidearm,2700) && session.Presented(Lesson::DriverSidearm));
     assert(session.Update(13500,true,{Lesson::DriverSidearm})==Lesson::None);
 }
+static void QuadHandoff() {
+    using namespace fc2vr::tracking;
+    QuadSidearmHeading heading;
+    BodyPose pose{};
+    pose.sequence=pose.skeleton=pose.graphics=1;
+    pose.valid=true;pose.nativeView.driverSeat=7;
+    GameBasis eye;
+    auto sample=[&](double now,bool drawn,float chassis,float look) {
+        pose.timeMs=now;pose.root[4]=std::cos(chassis);pose.root[5]=std::sin(chassis);
+        eye.F={std::cos(look),std::sin(look),0};
+        eye.P={float(now),1,2};
+        heading.Update(7,drawn,pose,now,eye);
+        assert(eye.P.x==float(now));
+        return std::atan2(eye.F.y,eye.F.x);
+    };
+    sample(10,false,0,0);
+    assert(std::fabs(sample(21,true,.04f,.58f)-.04f)<.021f);
+    assert(std::fabs(sample(32,true,.08f,.08f)-.08f)<.001f);
+    assert(std::fabs(sample(43,false,.12f,-.41f)-.12f)<.021f);
+    for(int i=0;i<12;++i)
+        assert(std::fabs(sample(54+i*11,true,.12f,.66f)-.12f)<.021f);
+    pose.skeleton=2;
+    assert(std::fabs(sample(186,true,0,1)-1)<.001f);
+    assert(std::fabs(sample(400,false,0,-1)+1)<.001f);
+}
+
 int main() {
+    QuadHandoff();
     Handoff();Cancel();LeftWheel();SeatedCamera();ParkedDrawThenDrive();SidearmLesson();
     for(int hz:{45,72,90,120}) for(float speed:{5.f,15.f,24.f}) MovingCamera(hz,speed);
     for(int hz:{45,72,90,120}) {SpeedLoop(hz,5,0);SpeedLoop(hz,14,.45f);SpeedLoop(hz,28,1);}

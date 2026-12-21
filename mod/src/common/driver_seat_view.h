@@ -109,4 +109,44 @@ public:
         return true;
     }
 };
+
+// The quad can return a different look offset when the weapon camera
+// takes over. Bound only changes relative to the rider's heading, before
+// applying XR head rotation. Neither chassis rotation nor travel is filtered.
+class QuadSidearmHeading {
+    uintptr_t vehicle=0;
+    BodyOwner owner{};
+    double last=0,settleUntil=0;
+    float offset=0;
+    bool active=false,settling=false;
+public:
+    void Update(uintptr_t quad,bool drawing,const BodyPose& seat,double now,GameBasis& view) {
+        const auto current=OwnerFor(seat,now);
+        const auto& m=seat.root;
+        if(!quad || quad!=seat.nativeView.driverSeat || !current.skeleton ||
+            !(std::hypot(m[4],m[5])>.01f) || !(std::hypot(view.F.x,view.F.y)>.01f)) {
+            *this={};return;
+        }
+        const float axis=std::atan2(m[5],m[4]);
+        const float local=std::atan2(view.F.y,view.F.x)-axis;
+        const double step=now-last;
+        if(quad!=vehicle || !owner.Matches(current.skeleton,current.graphics) || step<0 || step>150) {
+            offset=local;settleUntil=0;settling=false;
+        } else {
+            if(drawing!=active) settleUntil=now+400;
+            const float delta=std::remainder(local-offset,6.28318531f);
+            // Reject a different camera's sustained look offset while armed.
+            // Ease small differences and the return to driving without ever
+            // snapping a residual back at the end of the handoff.
+            const float limit=.0018f*float(std::clamp(step,1.,24.));
+            settling=(drawing || now<settleUntil || settling) && std::fabs(delta)>limit;
+            if(settling) {
+                if(!drawing || std::fabs(delta)<.14f) offset+=std::copysign(limit,delta);
+                view.F={std::cos(axis+offset),std::sin(axis+offset),0};
+                view.R={view.F.y,-view.F.x,0};
+            } else offset=local;
+        }
+        last=now;active=drawing;vehicle=quad;owner=current;
+    }
+};
 }

@@ -71,11 +71,33 @@ The compiler checkout must match the pin and have no tracked JackAll edits. The
 generator does not download tools or install software. All generated files must
 stay outside this Git working tree:
 
-- `fc2vr.mgb`, `fc2vr_widescreen.mgb`: encoded native packages.
-- `notebook_assets_generated.h`: embedded byte arrays and
-  `notebook_assets::GetPackage(bool wide)`, returning `{data, size}`.
-- `manifest.json`: compiler revision, all fifteen page names, and source/output SHA-256 hashes, without
-  timestamps or machine-specific absolute paths.
+- `fc2vr.mgb` and `fc2vr_widescreen.mgb` contain the English packages. Each
+  translation adds a pair with a language suffix such as `_fr` or `_pl`.
+- `notebook_strings_generated.h` defines the language IDs and sorted label table.
+- `notebook_assets_generated.h` embeds the packages. `GetPackage(wide, language)`
+  returns the matching bytes for the current session.
+- `manifest.json` records the compiler revision, fifteen page names, the label
+  table hash and the source and binary hashes of every layout.
+
+## Updating a translation
+
+Each UTF-8 JSON file in this directory contains dynamic `labels` keyed by
+the exact English text and static `notes` for the authored pages. Keep the keys,
+format fields and controller button names intact. Keep the single-line footer
+short. The button guide has two narrow columns and uses explicit line breaks.
+
+The Western edition's font lacks several Central European characters. The
+generator derives alternate Czech, Hungarian and Polish labels and notes from
+the same catalogs. Only an exact match for the known Western archive index
+selects those variants or falls back to English for Chinese and Russian. Other
+installations receive the full translation. Always check a screenshot with the
+target fonts when adding a language.
+
+Run `--verify-only` to check the dictionaries and authored layouts. Then rebuild
+the assets using the pinned compiler. The generator checks bindings and decoded
+text for both aspects. Compile `mod/tests/notebook_language.cpp` with `mod/src`
+and the generated directory on the include path. The test checks every page,
+setting and value, plus setup options, locale precedence and package selection.
 
 Add the generated directory to the native mod's include search path. The header
 uses C++17 inline constants; nothing is loaded from disk when opening the page.

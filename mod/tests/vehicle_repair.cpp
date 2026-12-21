@@ -99,6 +99,13 @@ static void exerciseProfile(const Profile& profile, float expectedApproachHeight
 }
 
 int main() {
+    for(float height:{1.12f,1.6f,1.79f}) {
+        auto rig=HatchRig({0,0,0},{1,0,0},{0,1,0},{-.85f,1.3f,height});
+        check(rig.valid && rig.profile->ExposedEngine() && rig.SocketNormal().z==1,
+            "barge uses a deck socket without a hood or vehicle damage component");
+        check(std::fabs(height-rig.socket.z-.82f)<.001f,"seated and standing reach");
+    }
+    check(!HatchRig({},{},{},{0,0,1}).valid,"reject unreadable deck transform");
     constexpr float approachHeights[]{1.45f,1.475f,1.62f,1.72f,2.41f};
     static_assert(sizeof(approachHeights)/sizeof(float)==sizeof(Profiles)/sizeof(Profile));
     for (unsigned i=0; i<sizeof(Profiles)/sizeof(Profile); ++i)
@@ -108,6 +115,17 @@ int main() {
     check(MatchProfile(bones,3)==&FanBoat,"stock fan boat repair skeleton");
     bones[2].hash=0;
     check(!MatchProfile(bones,3),"unknown boat skeleton rejected");
+    int probes=0;
+    auto healthy=[&]{ ++probes; return NeedsRepair(100,100,0); };
+    auto damaged=[&]{ ++probes; return NeedsRepair(40,100,2); };
+    check(ClassifyOffer(MatchProfile(bones,3),healthy)==Offer::Native &&
+          ClassifyOffer(nullptr,damaged)==Offer::Native && probes==0,
+          "native mission prompts survive without querying vehicle health");
+    for(const Profile* profile:{&Profiles[0],&FanBoat}) {
+        check(ClassifyOffer(profile,healthy)==Offer::Hidden,"healthy manual repair target suppressed");
+        check(ClassifyOffer(profile,damaged)==Offer::Manual,"damaged manual repair target offered");
+    }
+    check(probes==4,"check health only on supported rigs");
     check(Near(FanBoat.socket,{.06f,-2.15912f,1.25f},.014f) && FanBoat.socket.y> -2.15912f,
         "fan boat socket sits on the deck-facing LOD0 engine surface");
     exerciseProfile(FanBoat,0);

@@ -5,7 +5,6 @@
 #include "assets/assets.h"
 #include "launch_target.h"
 #include "../../mod/src/notebook_persistence.h"
-#include "../../mod/src/common/xr_runtime_probe.h"
 #include "zip.h"
 #include "payload_ids.h"
 extern "C" {
@@ -226,8 +225,7 @@ Game Inspect(const std::wstring& dirIn) {
     }
     return g;
 }
-std::vector<Game> FindGames() {
-    std::vector<std::wstring> dirs;
+static std::vector<std::wstring> SteamLibraries() {
     // Steam: every library folder
     std::vector<std::wstring> steam;
     for (REGSAM v : { KEY_WOW64_32KEY, KEY_WOW64_64KEY }) {
@@ -248,7 +246,11 @@ std::vector<Game> FindGames() {
             libs.push_back(Widen(u)); pos = b + 1;
         }
     }
-    for (auto& l : libs) {
+    return libs;
+}
+std::vector<Game> FindGames() {
+    std::vector<std::wstring> dirs;
+    for (const auto& l : SteamLibraries()) {
         std::wstring dir = Join(l, L"steamapps\\common\\Far Cry 2");
         std::string acf;
         if (ReadFileAll(Join(l, L"steamapps\\appmanifest_19900.acf"), acf)) {
@@ -414,6 +416,19 @@ bool SaveIniSettings(const Game& g, const std::vector<std::pair<std::string,std:
     DWORD reason=ERROR_SUCCESS;
     if(notebook_persistence::Save(IniPath(g).c_str(),edits,reason)) return true;
     error="Couldn't save fc2vr.ini: "+ErrText(reason);
+    return false;
+}
+bool SetJackalEnabled(const Game& g, bool enabled, std::string& error) {
+    if (GameRunning()) { error="Close Far Cry 2 first."; return false; }
+    return SaveIniSettings(g,{{"JackalFix.Enabled",enabled?"1":"0"}},error);
+}
+bool UseLighterJackalSettings(const Game& g, std::string& error) {
+    if (GameRunning()) { error="Close Far Cry 2 first."; return false; }
+    DWORD reason=ERROR_SUCCESS;
+    const auto path=Join(g.bin,L"plugins\\FC2JackalFix.ini");
+    if (notebook_persistence::Save(path.c_str(),
+        {{"BeyondUltra.BeyondUltraGeometry","0"},{"BeyondUltra.BeyondUltraTerrain","0"}},reason)) return true;
+    error="Couldn't save FC2JackalFix.ini: "+ErrText(reason);
     return false;
 }
 // Prepare both names identically, including the PE checksum. Already large-aware
@@ -822,6 +837,75 @@ Report RunOperation(const Game& g, const char* op, bool deleteIni) {
     return RunChild(g, self, op, deleteIni, true);
 }
 
+// ------------------------------------------------------------ OpenXR discovery
+namespace vr {
+Preference LoadPreference() {
+    return Decode(GetPref(L"Launch", L"XrRuntimeMode", L""), GetPref(L"Launch", L"XrRuntime", L""));
+}
+void SavePreference(const Preference& pref) {
+    SetPref(L"Launch", L"XrRuntime", pref.mode == Mode::Manual ? pref.json : L"");
+    SetPref(L"Launch", L"XrRuntimeMode", pref.mode == Mode::Manual ? L"manual" :
+            pref.mode == Mode::System ? L"system" : L"auto");
+}
+
+static void RunningRuntimes(Scan& scan) {
+    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snapshot == INVALID_HANDLE_VALUE) return;
+    PROCESSENTRY32W entry{sizeof entry};
+    for (BOOL more = Process32FirstW(snapshot, &entry); more; more = Process32NextW(snapshot, &entry)) {
+        const auto* name = entry.szExeFile;
+        if (_wcsicmp(name, L"vrserver.exe") && _wcsicmp(name, L"vrcompositor.exe") &&
+            _wcsicmp(name, L"OculusDash.exe") && _wcsicmp(name, L"OVRServer_x64.exe")) continue;
+        std::wstring path;
+        HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, entry.th32ProcessID);
+        if (process) {
+            wchar_t image[32768];
+            DWORD n = _countof(image);
+            if (QueryFullProcessImageNameW(process, 0, image, &n)) path.assign(image, n);
+            CloseHandle(process);
+        }
+        // A process can be visible even when its path isn't. In that case
+        // keep the signal and look for a registered or installed manifest.
+        scan.Observe(name, path);
+    }
+    CloseHandle(snapshot);
+}
+
+Scan Discover(const Preference& pref) {
+    Scan scan;
+    RunningRuntimes(scan);
+    scan.saved = scan.Add(pref.json);
+    wchar_t inherited[32768];
+    DWORD n = GetEnvironmentVariableW(L"XR_RUNTIME_JSON", inherited, _countof(inherited));
+    if (n && n < _countof(inherited)) scan.inherited = scan.Add(inherited);
+    scan.inheritedSibling = scan.Sibling(scan.inherited);
+    scan.system = scan.Add(xrprobe::RegStr(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Khronos\\OpenXR\\1",
+                                          L"ActiveRuntime", KEY_WOW64_32KEY));
+    scan.systemSibling = scan.Sibling(scan.system);
+    if (!Usable(scan.systemSibling)) scan.systemSibling = scan.Sibling(xrprobe::Active64());
+    for (const auto& r : xrprobe::Installed()) {
+        if (Usable(r)) scan.Add(r.json);
+        else if (Named(r.json, L"steamxr_win64.json")) scan.Sibling(r);
+    }
+    scan.FindFallbacks();
+    if (!Usable(scan.steam)) {
+        for (const auto& lib : SteamLibraries()) {
+            auto r = scan.Add(Join(lib, L"steamapps\\common\\SteamVR\\steamxr_win32.json"));
+            if (Usable(r)) { scan.steam = r; break; }
+        }
+    }
+    if (!Usable(scan.link)) {
+        for (REGSAM view : {REGSAM(KEY_WOW64_32KEY), REGSAM(KEY_WOW64_64KEY)}) {
+            auto base = xrprobe::RegStr(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Oculus VR, LLC\\Oculus", L"Base", view);
+            if (base.empty()) continue;
+            auto r = scan.Add(Join(base, L"Support\\oculus-runtime\\oculus_openxr_32.json"));
+            if (Usable(r)) { scan.link = r; break; }
+        }
+    }
+    return scan;
+}
+} // namespace vr
+
 // ---------------------------------------------------------------- launch
 bool Launch(const Game& g, const LaunchOptions& o, std::string& err) {
     std::wstring exe = Join(g.bin, L"FarCry2VR.exe");
@@ -852,30 +936,34 @@ bool Launch(const Game& g, const LaunchOptions& o, std::string& err) {
     std::vector<wchar_t> buf(cmd.begin(), cmd.end()); buf.push_back(0);
     Log("launch: %s (core limit %d)", Narrow(cmd).c_str(), o.coreLimit);
     std::vector<wchar_t> environment;
-    const auto selectedRuntime = xrprobe::Inspect(o.xrRuntime);
-    const bool overrideRuntime = selectedRuntime.bits == xrprobe::Bits32;
-    if (!o.xrRuntime.empty() && !overrideRuntime) {
-        Log("launch: skipping saved OpenXR runtime %s (%s), using the default for 32-bit apps",
-            Narrow(o.xrRuntime).c_str(), xrprobe::BitsText(selectedRuntime.bits));
-    }
-    if (overrideRuntime || o.freecam || GetEnvironmentVariableW(L"FC2VR_FREECAM", nullptr, 0)) {
+    // Refresh at Play, including launches from a pinned shortcut. Do not reuse
+    // the Overview snapshot if SteamVR started while the launcher was open.
+    const auto scan = vr::Discover(o.runtime);
+    const auto choice = vr::Choose(o.runtime, scan);
+    const bool overrideRuntime = vr::Usable(choice.selected);
+    Log("OpenXR: mode=%s SteamVR running=%d Win32=%d Link active=%d saved=%s inherited=%s",
+        vr::ModeName(o.runtime.mode), scan.steamRunning, vr::Usable(scan.steam), scan.linkActive,
+        Narrow(o.runtime.json).c_str(), Narrow(scan.inherited.json).c_str());
+    if (!choice.warning.empty()) Log("OpenXR: %s", choice.warning.c_str());
+    Log("launch: OpenXR runtime %s (%s)", overrideRuntime ? Narrow(choice.selected.json).c_str() :
+        "Windows loader default, no verified 32-bit selection", choice.reason);
+    if (overrideRuntime || !scan.inherited.json.empty() || o.freecam || GetEnvironmentVariableW(L"FC2VR_FREECAM", nullptr, 0)) {
         const auto inherited = GetEnvironmentStringsW();
         if (!inherited) { err = ErrText(GetLastError()); return false; }
         std::vector<std::wstring> entries;
         constexpr wchar_t captureKey[] = L"FC2VR_FREECAM=";
         for (auto* p = inherited; *p; p += wcslen(p) + 1) {
             if (!_wcsnicmp(p, captureKey, _countof(captureKey) - 1)) continue;
-            if (overrideRuntime && !_wcsnicmp(p, L"XR_RUNTIME_JSON=", 16)) continue;
+            if (!_wcsnicmp(p, L"XR_RUNTIME_JSON=", 16)) continue;
             entries.emplace_back(p);
         }
         FreeEnvironmentStringsW(inherited);
         if (o.freecam) entries.emplace_back(L"FC2VR_FREECAM=1");
-        if (overrideRuntime) entries.emplace_back(L"XR_RUNTIME_JSON=" + o.xrRuntime);
+        if (overrideRuntime) entries.emplace_back(L"XR_RUNTIME_JSON=" + choice.selected.json);
         std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) { return _wcsicmp(a.c_str(), b.c_str()) < 0; });
         for (const auto& entry : entries) environment.insert(environment.end(), entry.c_str(), entry.c_str() + entry.size() + 1);
         if (entries.empty()) environment.push_back(0);
         environment.push_back(0);
-        if (overrideRuntime) Log("launch: OpenXR runtime %s", Narrow(o.xrRuntime).c_str());
     }
     BOOL created = CreateProcessW(exe.c_str(), buf.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
                                   environment.empty() ? nullptr : environment.data(), g.bin.c_str(), &si, &pi);
@@ -915,16 +1003,19 @@ std::wstring CollectLogs(const Game& g, std::string& err) {
           for (UINT i = 0; f->EnumAdapters1(i, &a) == S_OK; ++i) { DXGI_ADAPTER_DESC1 d; a->GetDesc1(&d); info += "GPU " + std::to_string(i) + ": " + Narrow(d.Description) + " (" + std::to_string((unsigned)(d.DedicatedVideoMemory >> 20)) + " MB)\r\n"; a->Release(); }
           f->Release(); } }
     info += "Windows OpenXR default (64-bit registry): " + Narrow(RegString(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Khronos\\OpenXR\\1", L"ActiveRuntime", KEY_WOW64_64KEY)) + "\r\n";
-    {   std::wstring source;
-        xrprobe::Runtime a = xrprobe::Active32(&source);
-        info += "OpenXR default for 32-bit apps from " + Narrow(source) + ": " + (a.json.empty() ? std::string("(none registered)") : Narrow(a.json)) + " (" + xrprobe::BitsText(a.bits) + ")\r\n";
-        for (auto& r : xrprobe::Installed()) info += "  installed: " + Narrow(r.json) + " (" + xrprobe::BitsText(r.bits) + ")\r\n";
-        std::wstring pick = GetPref(L"Launch", L"XrRuntime", L"");
-        info += "Launcher OpenXR runtime choice: " + (pick.empty() ? std::string("Windows default") : Narrow(pick)) + "\r\n";
-        if (!pick.empty()) {
-            const auto selected = xrprobe::Inspect(pick);
-            if (selected.bits != xrprobe::Bits32) info += std::string("  Falling back to the 32-bit default (saved choice: ") + xrprobe::BitsText(selected.bits) + ")\r\n";
-        }
+    {
+        const auto pref = vr::LoadPreference();
+        const auto scan = vr::Discover(pref);
+        const auto pick = vr::Choose(pref, scan);
+        info += "Windows OpenXR default (32-bit registry): " + Narrow(scan.system.json) + "\r\n";
+        info += "Inherited XR_RUNTIME_JSON: " + Narrow(scan.inherited.json) + "\r\n";
+        for (const auto& r : xrprobe::Installed()) info += "  registered: " + Narrow(r.json) + " (" + xrprobe::BitsText(r.bits) + ")\r\n";
+        for (const auto& r : scan.options) info += "  available for 32-bit: " + Narrow(r.json) + "\r\n";
+        info += "Launcher OpenXR preference: " + std::string(vr::ModeName(pref.mode)) + " " + Narrow(pref.json) + "\r\n";
+        info += "OpenXR at collection time (see launcher.log for Play): SteamVR running=" +
+                std::to_string(scan.steamRunning) + " Link active=" + std::to_string(scan.linkActive) + "\r\n";
+        info += "  " + pick.warning + pick.reason + " -> " +
+                (vr::Usable(pick.selected) ? Narrow(pick.selected.json) : "(no verified 32-bit runtime)") + "\r\n";
     }
     for (const auto& layer : xrprobe::RegisteredLayers32()) info += layer + "\r\n";
     info += "Game: " + Narrow(g.root) + " (" + (g.store == StoreSteam ? "Steam" : g.store == StoreGog ? "GOG" : g.store == StoreUbisoft ? "Ubisoft Connect" : "retail/custom") + ", Dunia " + (g.build == BuildSteam ? "Steam" : g.build == BuildGog ? "GOG" : "unknown") + ")\r\n";

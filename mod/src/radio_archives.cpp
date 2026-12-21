@@ -1,4 +1,5 @@
 #include "radio_archives.h"
+#include "game_language.h"
 #include "common/radio_archive.h"
 #include "log.h"
 #include "../../launcher/third_party/lzokay/lzokay.hpp"
@@ -39,14 +40,16 @@ struct ClipSpec {
     const char* entry;
     uint32_t hash, audio, subtitle, compressedCrc;
     Fingerprint pcm;
+    uint32_t russianCrc;
+    Fingerprint russianPcm;
 };
 // CRCs use signed 16-bit little-endian mono decoded by the pinned stb_vorbis.
 constexpr ClipSpec clips[]={
-    {"This Is Liberation Radio","404e7c25.spk",0x566f0f5e,0x004e7c25,4559561,0xbe124892,{22050,39601,0xea1f99df}},
-    {"The Enemy Is Everywhere","404e7c0b.spk",0x9194bd8e,0x004e7c0b,4559552,0x74ed4774,{22050,230672,0xb4fa993d}},
-    {"Lake Road Preserve","404e7bf8.spk",0x9f978aba,0x004e7bf8,4559557,0x3be5cfe1,{22050,347184,0x0834753c}},
-    {"We Play This Music","404e7c18.spk",0x286bb941,0x004e7c18,4559565,0x8ab07189,{22050,142648,0xe4a3c20f}},
-    {"This Is Your Country","004aee0c.sbao",0x78164f74,0x004aee0c,4910612,0xd1d9701e,{32000,446165,0xc54dc422}},
+    {"This Is Liberation Radio","404e7c25.spk",0x566f0f5e,0x004e7c25,4559561,0xbe124892,{22050,39601,0xea1f99df},0x90e6c0ee,{22050,34162,0x5841d4cf}},
+    {"The Enemy Is Everywhere","404e7c0b.spk",0x9194bd8e,0x004e7c0b,4559552,0x74ed4774,{22050,230672,0xb4fa993d},0xdcdfbff2,{22050,235552,0xd3bfe4de}},
+    {"Lake Road Preserve","404e7bf8.spk",0x9f978aba,0x004e7bf8,4559557,0x3be5cfe1,{22050,347184,0x0834753c},0x0a4657f4,{22050,357739,0x24bca961}},
+    {"We Play This Music","404e7c18.spk",0x286bb941,0x004e7c18,4559565,0x8ab07189,{22050,142648,0xe4a3c20f},0x36a5b4d6,{22050,151939,0xc8d346ad}},
+    {"This Is Your Country","004aee0c.sbao",0x78164f74,0x004aee0c,4910612,0xd1d9701e,{32000,446165,0xc54dc422},0xc52cda69,{32000,454826,0x420f9aeb}},
 };
 
 std::wstring Parent(const std::wstring& path) {
@@ -92,33 +95,9 @@ std::string ReadText(const std::wstring& path) {
     }
     return {bytes.begin(),bytes.end()};
 }
-std::string NormalizeLanguage(std::string name) {
-    for(auto& ch:name)if(ch>='A' && ch<='Z')ch+=32;
-    const auto separator=name.find_first_of("-_");
-    if(separator!=std::string::npos)name.resize(separator);
-    struct Alias { const char* code; const char* name; };
-    constexpr Alias aliases[]={{"en","english"},{"fr","french"},{"de","german"},{"it","italian"},
-        {"es","spanish"},{"pl","polish"},{"ru","russian"},{"ja","japanese"},{"cz","czech"},
-        {"cs","czech"},{"ko","korean"},{"pt","portuguese"},{"hu","hungarian"}};
-    for(const auto& alias:aliases)if(name==alias.code)return alias.name;
-    return !name.empty() && name.size()<=24 &&
-        name.find_first_not_of("abcdefghijklmnopqrstuvwxyz")==std::string::npos ? name : "";
-}
+using fc2vr::language::NormalizeLanguage;
 std::string DetectLanguage(const std::wstring& game) {
-    int argc=0;
-    auto argv=CommandLineToArgvW(GetCommandLineW(),&argc);
-    std::string requested;
-    for(int i=1;argv && i<argc;++i) {
-        std::wstring option=argv[i];
-        const auto equal=option.find(L'=');
-        std::wstring key=option.substr(0,equal);
-        for(auto& ch:key)ch=std::towlower(ch);
-        if(key!=L"-language" && key!=L"-audiolanguage" && key!=L"-gameprofile_language")continue;
-        const std::wstring value=equal!=std::wstring::npos ? option.substr(equal+1)
-            : i+1<argc ? argv[++i] : L"";
-        requested=NormalizeLanguage({value.begin(),value.end()});
-    }
-    if(argv)LocalFree(argv);
+    auto requested=fc2vr::language::CommandLanguage(true);
     if(!requested.empty())return requested;
 
     wchar_t documents[MAX_PATH]{};
@@ -134,6 +113,10 @@ std::string DetectLanguage(const std::wstring& game) {
             if(!requested.empty())return requested;
         }
     }
+    // Localized editions such as Buka keep the original English banks installed
+    // and change FC2Init.ini without updating the Steam library language.
+    requested=fc2vr::language::InitLanguage(game+L"\\bin\\FC2Init.ini");
+    if(!requested.empty() && requested!="english")return requested;
     const auto common=Parent(game),steamapps=Parent(common);
     if(!steamapps.empty() && _wcsicmp(common.c_str()+steamapps.size()+1,L"common")==0) {
         const auto manifest=ReadText(steamapps+L"\\appmanifest_19900.acf");
@@ -231,8 +214,12 @@ ArchivedAnnouncement LoadClip(const ClipSpec& spec,GameArchive& worlds,GameArchi
     }
     if(bytes.empty())return {};
     // Verify the stock compressed stream before parsing any Vorbis packets.
-    if(!ogg || ogg.U32(0)!=0x5367674f || Crc32(ogg)!=spec.compressedCrc) {
-        LOG("radio: %s/%s: Ogg fingerprint differs from verified English source",
+    // Some text-only packs rename the English banks. Accept those verified
+    // streams too, but never decode arbitrary audio based on its filename.
+    const auto compressed=ogg ? Crc32(ogg) : 0;
+    const bool russian=language=="russian" && compressed==spec.russianCrc;
+    if(!ogg || ogg.U32(0)!=0x5367674f || (!russian && compressed!=spec.compressedCrc)) {
+        LOG("radio: %s/%s: Ogg fingerprint differs from verified sources",
             language.c_str(),spec.entry);
         return {};
     }
@@ -240,7 +227,7 @@ ArchivedAnnouncement LoadClip(const ClipSpec& spec,GameArchive& worlds,GameArchi
     short* samples=nullptr;
     const int frames=stb_vorbis_decode_memory(ogg.data,static_cast<int>(ogg.size),&channels,&rate,&samples);
     const std::unique_ptr<short,decltype(&std::free)> pcm(samples,&std::free);
-    if(channels!=1 || !pcm || frames<=0 || !Matches(spec.pcm,uint32_t(rate),size_t(frames),
+    if(channels!=1 || !pcm || frames<=0 || !Matches(russian?spec.russianPcm:spec.pcm,uint32_t(rate),size_t(frames),
             {reinterpret_cast<const uint8_t*>(pcm.get()),size_t(frames)*sizeof(short)})) {
         LOG("radio: %s/%s: decoded PCM fingerprint failed",language.c_str(),spec.entry);
         return {};

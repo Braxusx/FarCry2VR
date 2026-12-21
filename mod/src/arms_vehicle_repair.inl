@@ -37,6 +37,9 @@ static constexpr uint32_t RepairPoseKey=0x79b18f6c;
 
 struct ManualRepair {
     repair::Repair action;
+    repair::Rig hatch{};
+    uint64_t withdrawnAt=0;
+    uint64_t loadingEpoch=0;
     uint64_t target=0;
     uint64_t sample=0;
     uint64_t closingSince=0;
@@ -384,6 +387,12 @@ static bool RepairHealthDamaged(void* health) {
     const int status=reinterpret_cast<RepairStatus>(RepairAddress(0x100646f0))(health);
     return repair::NeedsRepair(current,maximum,status);
 }
+static repair::Offer ClassifyRepairOffer(uint8_t* entity) {
+    return repair::ClassifyOffer(ReadRepairModel(entity).profile,[entity] {
+        auto* health=RepairHealth(entity);
+        return !RepairFullyHealthy(health) && RepairHealthDamaged(health);
+    });
+}
 static bool RepairOfferAllowed(const void* monitor,const void* candidate,const void* usage) {
     if(!VehicleRepairRequested() || !candidate || !usage || IsBadReadPtr(candidate,4) || IsBadReadPtr(usage,0x1c)) return true;
     const auto* text=static_cast<const uint8_t*>(usage);
@@ -396,22 +405,19 @@ static bool RepairOfferAllowed(const void* monitor,const void* candidate,const v
     auto* handle=*static_cast<Handle* const*>(candidate);
     if(!handle || IsBadReadPtr(handle,sizeof *handle)) return true;
     const auto id=RepairId(handle);
-    if(!id) return true;
+    if(!id || id==fc2vr::mission_hatch::Trigger) return true;
     const auto* self=static_cast<const uint8_t*>(monitor);
     if(!self || !g_playerEntR || IsBadReadPtr(self+0x10,4)) return true;
     const auto* owner=*reinterpret_cast<const uint8_t* const*>(self+0x10);
     const auto* player=owner && !IsBadReadPtr(owner+8,4)?*reinterpret_cast<Handle* const*>(owner+8):nullptr;
     if(!player || IsBadReadPtr(player,sizeof *player) || player->ent!=g_playerEntR) return true;
-    auto* health=RepairHealth(handle->ent);
-    if(!RepairFullyHealthy(health)) {
-        const auto model=ReadRepairModel(handle->ent);
-        if(!model.profile) return true;
-        if(RepairHealthDamaged(health)) {
-            AcquireSRWLockExclusive(&g_repairVisualLock);
-            g_repairOffer=id;g_repairOfferAt=GetTickCount64();g_repairOfferEpoch=g_loadingEpoch.load();
-            ReleaseSRWLockExclusive(&g_repairVisualLock);
-            return !VehicleRepairOwnsHands() || id!=g_repair.target;
-        }
+    const auto offer=ClassifyRepairOffer(handle->ent);
+    if(offer==repair::Offer::Native) return true;
+    if(offer==repair::Offer::Manual) {
+        AcquireSRWLockExclusive(&g_repairVisualLock);
+        g_repairOffer=id;g_repairOfferAt=GetTickCount64();g_repairOfferEpoch=g_loadingEpoch.load();
+        ReleaseSRWLockExclusive(&g_repairVisualLock);
+        return !VehicleRepairOwnsHands() || id!=g_repair.target;
     }
     static unsigned rejected=0;
     if(rejected++<6) LOG("vehicle repair: dismissed healthy vehicle ratchet offer");
@@ -433,9 +439,7 @@ static bool __fastcall CheckRepairPrompt(void* data,void* edx,void* pawn) {
     auto* owner=*reinterpret_cast<uint8_t**>(static_cast<uint8_t*>(data)+8);
     auto* handle=owner?*reinterpret_cast<Handle**>(owner+8):nullptr;
     if(!handle || !handle->ent) return true;
-    auto* health=RepairHealth(handle->ent);
-    if(RepairFullyHealthy(health)) return false;
-    return !ReadRepairModel(handle->ent).profile || RepairHealthDamaged(health);
+    return ClassifyRepairOffer(handle->ent)!=repair::Offer::Hidden;
 }
 static void InstallVehicleRepair(bool available,PatchFn patch,RepairPublish publisher) {
     // Validate each edition before installing the native repair predicate.
@@ -565,6 +569,33 @@ struct RepairTarget {
     }
 };
 
+// Only resolve on the player thread, after the native mission trigger
+// has actually queried this player. Never retain its entity across frames.
+static fc2vr::deck::Observation g_bargePose;
+static void UpdateBargePose(uint8_t* player) {
+    static fc2vr::deck::Watch watch;
+    fc2vr::deck::Observation pose;
+    const auto epoch=g_loadingEpoch.load();
+    const auto tick=uint64_t(QpcSec()*1000);
+    const bool eligible=player && !LoadingTransition() && !controls::VehicleMode();
+    if(eligible) {
+        RepairTarget hatch(fc2vr::mission_hatch::Trigger);
+        if(hatch.entity && !IsBadReadPtr(hatch.entity+0x30,64) && !IsBadReadPtr(player+0x60,12))
+            pose=fc2vr::deck::FromTrigger(reinterpret_cast<const float*>(hatch.entity+0x30),
+                reinterpret_cast<const float*>(player+0x60),epoch,tick);
+    }
+    Lock();g_bargePose=pose;Unlock();
+    if(!eligible || !watch.Continue(pose,epoch,tick)) {
+        watch={};
+        barge_hatch::watching.store(false);
+    }
+}
+fc2vr::deck::Observation ReadBargePose() {
+    if(!barge_hatch::watching.load() || !g_csInit || LoadingTransition()) return {};
+    Lock();const auto pose=g_bargePose;Unlock();
+    return pose.At(g_loadingEpoch.load(),uint64_t(QpcSec()*1000));
+}
+
 static bool TestSpawnPlacement(const fc2vr::weapon_test::TestSpawn& model,uint8_t* player,
     const float* feet,repair::Point forward,float (&position)[3]) {
     const float distance=model.halfLength+model.standOff;
@@ -675,7 +706,7 @@ static uint64_t FindRepairVehicle(repair::Point feet,repair::Point facing) {
     uint64_t best=0;
     float distance=2.f;
     const auto consider=[&](uint64_t id) {
-        if(!id || id==best) return;
+        if(!id || id==best || id==fc2vr::mission_hatch::Trigger) return;
         RepairTarget car(id);
         if(!car.entity || IsBadReadPtr(car.entity+0x60,12)
             || !repair::Near(RepairPoint(Read3(reinterpret_cast<const float*>(car.entity+0x60))),feet,5.f)
@@ -705,7 +736,7 @@ static void UpdateRepairApproach(uint8_t* player,const Frame& f) {
     repair::Point desired{};
     float feet[3];
     auto* body=PlayerCharComp(player);
-    if(f.headValid && body && CharGetPos(body,feet) && g_repairModels.load()) {
+    if(!g_repair.hatch.valid && f.headValid && body && CharGetPos(body,feet) && g_repairModels.load()) {
         const auto head=RepairPoint(f.game.Position(Read3(f.headO)));
         const auto facing=RepairPoint(f.game.Direction(Read3(f.headF)));
         const auto position=RepairPoint(Read3(feet));
@@ -780,6 +811,7 @@ static void AdvanceRepair(const RepairTarget& car,uint8_t* pawn,uint8_t* player)
         LOG("vehicle repair: dispatching completion for %llu at status %d",
             static_cast<unsigned long long>(car.id),after);
         NotifyRepairComplete(player);
+        LOG("vehicle repair: completion returned");
     }
 }
 
@@ -839,7 +871,15 @@ static bool TickVehicleRepair(uint8_t* pawn,uint8_t* player,const Frame& f,void*
             || (!requested && (f.twoHand || (!hands[0].grabIntent && !hands[1].grabIntent)))) return false;
         if(requested || g_repairNearby) {
             RepairTarget car(requested?requested:g_repairNearby);
-            if(!car.Bind() || !car.Eligible(pawn)) return false;
+            if(requested==fc2vr::mission_hatch::Trigger) {
+                if(!barge_hatch::manualGraph.load() || !car.entity || IsBadReadPtr(car.entity+0x30,64)) return false;
+                const auto* m=reinterpret_cast<const float*>(car.entity+0x30);
+                car.rig=repair::HatchRig(RepairPoint(Read3(m+12)),RepairPoint(Read3(m)),RepairPoint(Read3(m+4)),
+                    RepairPoint(f.game.Position(Read3(f.headO))));
+                if(!car.rig.valid) return false;
+                g_repair.hatch=car.rig;
+                g_repair.loadingEpoch=g_loadingEpoch.load();
+            } else if(!car.Bind() || !car.Eligible(pawn)) return false;
             const bool exposed=car.rig.profile->ExposedEngine();
             if(!requested) {
                 const auto atHood=[&](const repair::Hand& hand) {
@@ -850,7 +890,7 @@ static bool TickVehicleRepair(uint8_t* pawn,uint8_t* player,const Frame& f,void*
             if(exposed) {
                 g_repair.action.TakeExposedTool();
                 xr::Haptic(1,.3f,.035f);
-                LOG("vehicle repair: fan boat repair started from Use");
+                LOG("vehicle repair: %s repair started from Use",car.rig.profile->name);
             } else {
                 const auto& hinge=car.bones[car.rig.profile->hinge];
                 const float rest=std::atan2(hinge.model[6],hinge.model[5]);
@@ -873,7 +913,15 @@ static bool TickVehicleRepair(uint8_t* pawn,uint8_t* player,const Frame& f,void*
         return true;
     }
     g_repairHandsUntil=GetTickCount()+350;
-    if(!car.Bind()) {
+    const bool hatch=g_repair.hatch.valid;
+    if(hatch) {
+        car.rig=g_repair.hatch;
+        if(g_loadingEpoch.load()!=g_repair.loadingEpoch || !barge_hatch::manualGraph.load() ||
+            (head && !repair::Near(RepairPoint(f.game.Position(Read3(f.headO))),car.rig.socket,2.15f))) {
+            RetireRepair(player);
+            return true;
+        }
+    } else if(!car.Bind()) {
         g_repair.action.Suspend();
         PublishRepair(nullptr,0);
         return true;
@@ -890,7 +938,7 @@ static bool TickVehicleRepair(uint8_t* pawn,uint8_t* player,const Frame& f,void*
         HolsterKeepAway();
         controls::SetHandsAway(true);
     }
-    if(!g_repair.closingSince && !g_repair.action.Finished() && !RepairHealthDamaged(RepairHealth(car.entity))) {
+    if(!hatch && !g_repair.closingSince && !g_repair.action.Finished() && !RepairHealthDamaged(RepairHealth(car.entity))) {
         LOG("vehicle repair: target no longer damaged; closing repair session");
         g_repair.closingSince=now;
     }
@@ -939,11 +987,32 @@ static bool TickVehicleRepair(uint8_t* pawn,uint8_t* player,const Frame& f,void*
     if(update.seated || update.removed) xr::Haptic(1,.5f,.06f);
     if(update.opened) LOG("vehicle repair: hood fully opened by hand");
     if(update.seated) LOG("vehicle repair: %s ratchet seated at %s",car.rig.profile->name,
-        car.rig.profile->ExposedEngine()?"stern engine":car.rig.profile->grilleSocket?"front grille":"engine bay");
+        hatch?"deck hatch":car.rig.profile->ExposedEngine()?"stern engine":car.rig.profile->grilleSocket?"front grille":"engine bay");
     if(update.removed) LOG("vehicle repair: withdrew ratchet");
     if(update.ratchetReturn) PlayRepairCue(RepairCue::Return,car.handle);
-    if(update.stroke) AdvanceRepair(car,pawn,player);
-    if(car.rig.profile->ExposedEngine() && update.removed && g_repair.action.Finished()) {
+    if(update.stroke && hatch) {
+        PlayRepairCue(RepairCue::Drive,car.handle);
+        if(++g_repair.strokes==2) g_repair.action.Finish();
+        xr::Haptic(1,g_repair.action.Finished()?.75f:.4f,.075f);
+        LOG("vehicle repair: hatch stroke %u/2",g_repair.strokes);
+    } else if(update.stroke) AdvanceRepair(car,pawn,player);
+    if(hatch && update.removed && g_repair.action.Finished()) g_repair.withdrawnAt=now;
+    if(g_repair.withdrawnAt) {
+        // Only return Use to the same live, selected trigger. A player looking
+        // away while pulling the tool out gets a moment to look back.
+        Lock();const auto offer=g_gripTarget;Unlock();
+        const bool selected=head && offer.player==player && offer.manualRepair &&
+            offer.id==car.id && GetTickCount64()-offer.tick<100;
+        if(selected || now-g_repair.withdrawnAt>1800) {
+            RetireRepair(player);
+            if(selected && g_useCallback) {
+                g_useRequest=true;
+                g_useCallback();
+            }
+            LOG("vehicle repair: hatch returned to mission=%d",int(selected));
+            return true;
+        }
+    } else if(car.rig.profile->ExposedEngine() && update.removed && g_repair.action.Finished()) {
         RetireRepair(player);return true;
     }
     if(!g_repair.action.Active()) {
@@ -956,7 +1025,8 @@ static bool TickVehicleRepair(uint8_t* pawn,uint8_t* player,const Frame& f,void*
         const auto& action=g_repair.action;
         const auto ringRight=car.rig.right*(car.rig.profile->grilleSocket?.70f:1.f);
         car.Publish(action.HoodAngle(),g_repair.hoodRest,{action.Pose(),car.rig.socket,ringRight,car.rig.SocketNormal(),
-            action.ToolOut() && !weapon && (head || action.Seated()),action.Seated(),action.Finished(),action.HoldingSocket()});
+            action.ToolOut() && !weapon && (head || action.Seated()),action.Seated(),action.Finished(),action.HoldingSocket(),
+            hatch?car.rig.socket-car.rig.hinge:repair::Point{}});
         if(!g_repair.openingSound && action.HoodAngle()>.045f && RepairHoodPublished(false)) {
             if(!g_repair.openingSoundUntil) g_repair.openingSoundUntil=now+250;
             if(now<=g_repair.openingSoundUntil)

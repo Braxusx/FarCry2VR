@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -56,17 +57,17 @@ inline bool Same(const std::string& a,const std::string& b) {
     return true;
 }
 using Edits=std::vector<std::pair<std::string,std::string>>;
-// Edit just selected VR values, keeping unrelated sections (notably Holds),
+// Edit just selected values, keeping unrelated sections (notably Holds),
 // spelling, comments, BOM and line endings byte-for-byte. Duplicate target keys
 // are updated together so the loader cannot select an old duplicate value.
-inline bool PatchIni(const std::string& source,const Edits& edits,std::string& result) {
+inline bool PatchSection(const std::string& source,const std::string& section,const Edits& edits,std::string& result) {
     if(source.find('\0')!=std::string::npos || source.size()>1024*1024) return false;
     if(source.size()>=2 && ((uint8_t(source[0])==0xff && uint8_t(source[1])==0xfe)
         || (uint8_t(source[0])==0xfe && uint8_t(source[1])==0xff))) return false;
     for(const auto& e:edits) if(e.first.empty() || e.first.find_first_of("\r\n=[]")!=std::string::npos
         || e.second.find_first_of("\r\n")!=std::string::npos) return false;
     std::vector<bool> found(edits.size(),false);
-    result.clear(); bool inVR=false,hasVR=false;
+    result.clear(); bool inSection=false,foundSection=false;
     const std::string newline=source.find("\r\n")!=std::string::npos?"\r\n":"\n";
     size_t pos=0;
     if(source.compare(0,3,"\xef\xbb\xbf")==0) { result=source.substr(0,3); pos=3; }
@@ -82,17 +83,18 @@ inline bool PatchIni(const std::string& source,const Edits& edits,std::string& r
         std::string line=source.substr(pos,length);
         std::string content=Trim(line.back()=='\n'?line.substr(0,line.size()-1):line);
         if(!content.empty() && content[0]=='[') {
-            // Defer insertion until the end, after scanning all [VR] blocks.
+            // Defer insertion until all sections have been checked.
             const auto close=content.find(']');
-            inVR=close!=std::string::npos && Same(Trim(content.substr(1,close-1)),"VR");
-            if(inVR && hasVR) return false; // ambiguous Windows profile lookup: do not silently save an ineffective value
-            hasVR=hasVR || inVR;
-        } else if(inVR && !content.empty() && content[0]!=';' && content[0]!='#') {
+            inSection=close!=std::string::npos && Same(Trim(content.substr(1,close-1)),section);
+            if(inSection && foundSection) return false; // ambiguous Windows profile lookup: do not silently save an ineffective value
+            foundSection=foundSection || inSection;
+        } else if(inSection && !content.empty() && content[0]!=';' && content[0]!='#') {
             const auto equals=line.find('=');
             if(equals!=std::string::npos) for(size_t i=0;i<edits.size();++i) {
                 if(!Same(Trim(line.substr(0,equals)),edits[i].first)) continue;
                 size_t begin=equals+1; while(begin<line.size() && (line[begin]==' ' || line[begin]=='\t')) ++begin;
                 auto finish=line.find_first_of(";#\r\n",begin);
+                if(section=="BeyondUltra") finish=(std::min)(finish,line.find("//",begin));
                 if(finish==std::string::npos) finish=line.size();
                 while(finish>begin && (line[finish-1]==' ' || line[finish-1]=='\t')) --finish;
                 line.replace(begin,finish-begin,edits[i].second); found[i]=true; break;
@@ -101,9 +103,9 @@ inline bool PatchIni(const std::string& source,const Edits& edits,std::string& r
         result+=line; pos+=length;
     }
     if(std::find(found.begin(),found.end(),false)!=found.end()) {
-        // Append to the last VR block, never accidentally to Holds. A repeated
+        // Append to the target block, never accidentally to Holds. A repeated
         // section is avoided because Windows profile APIs can stop at the first.
-        if(hasVR) {
+        if(foundSection) {
             size_t lastStart=std::string::npos,insertAt=result.size(),p=0;
             while(p<result.size()) {
                 auto end=result.find('\n',p); if(end==std::string::npos) end=result.size();
@@ -111,7 +113,7 @@ inline bool PatchIni(const std::string& source,const Edits& edits,std::string& r
                 if(p==0 && text.compare(0,3,"\xef\xbb\xbf")==0) text=text.substr(3);
                 if(!text.empty() && text[0]=='[') {
                     auto close=text.find(']');
-                    if(close!=std::string::npos && Same(Trim(text.substr(1,close-1)),"VR")) { lastStart=p;insertAt=result.size(); }
+                    if(close!=std::string::npos && Same(Trim(text.substr(1,close-1)),section)) { lastStart=p;insertAt=result.size(); }
                     else if(lastStart!=std::string::npos && insertAt==result.size()) insertAt=p;
                 }
                 p=end==result.size()?end:end+1;
@@ -119,9 +121,31 @@ inline bool PatchIni(const std::string& source,const Edits& edits,std::string& r
             std::string tail=result.substr(insertAt);result.resize(insertAt);appendMissing();result+=tail;
         } else {
             if(!result.empty() && result.back()!='\n') result+=newline;
-            result+="[VR]"+newline; appendMissing();
+            result+="["+section+"]"+newline; appendMissing();
         }
     }
+    return true;
+}
+// Bare keys belong to [VR]. Qualify other keys as Section.Key so one Apply
+// can update multiple sections under the same writer lock and file replace.
+inline bool PatchIni(const std::string& source,const Edits& edits,std::string& result) {
+    std::map<std::string,Edits> sections;
+    for(const auto& [key,value]:edits) {
+        const auto dot=key.find('.');
+        if(dot==std::string::npos) sections["VR"].emplace_back(key,value);
+        else {
+            const auto section=key.substr(0,dot);
+            if(section.empty() || section.find_first_of("\r\n=[]")!=std::string::npos) return false;
+            sections[section].emplace_back(key.substr(dot+1),value);
+        }
+    }
+    std::string updated=source;
+    for(const auto& [section,values]:sections) {
+        std::string next;
+        if(!PatchSection(updated,section,values,next)) return false;
+        updated.swap(next);
+    }
+    result.swap(updated);
     return true;
 }
 }

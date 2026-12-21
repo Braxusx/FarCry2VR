@@ -10,6 +10,7 @@
 #include "dlss_fc2.h"
 #include "xr.h"
 #include "dlss_client.h"
+#include "common/dlss_region.h"
 #include "common/linear_depth_units.h"
 #include "log.h"
 #include "dlss_skin_impl.inl"
@@ -36,13 +37,39 @@ cbuffer C : register(b0) { row_major float4x4 M; float2 size; float nearMax; flo
                            float linMode; float linScale; float P10; float P14; float4 tanR; float radial; float camNear; float2 pad2;
                            float2 previousJitter; float previousP10; float previousP14;
                            float writeHistory; float historyValid; float readColor; float compareColor;
-                           float useSkinMotion; float3 pad3; };
+                           float useSkinMotion; float movingDeck; float2 pad3;
+                           row_major float4x4 toDeck; row_major float4x4 deckHistory; };
 struct VSO { float4 pos : SV_Position; };
 VSO vs(uint id : SV_VertexID) {
     float2 uv = float2((id << 1) & 2, id & 2);
     VSO o; o.pos = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1); return o;
 }
-struct PSO { float d : SV_Target0; float2 mv : SV_Target1; float b : SV_Target2; float2 scene : SV_Target3; };
+struct PSO { float d : SV_Target0; float2 mv : SV_Target1; float b : SV_Target2; float2 scene : SV_Target3;
+#ifdef BARGE_COLOR
+    float4 color : SV_Target4;
+#endif
+};
+#ifdef BARGE_COLOR
+// Work in the game's LDR colour space. The attacking boats can be only a
+// few shades darker than the daylight mist. Increase contrast in midtones
+// before reconstruction, with a bounded edge term and no extra image pass.
+static const float3 lumaWeights = float3(0.2126, 0.7152, 0.0722);
+float3 RiverDetail(int2 p, float3 rgb, float depth, float y) {
+    float distanceWeight = smoothstep(14, 42, depth) * (1 - smoothstep(105, 200, depth));
+    float midtones = smoothstep(0.16, 0.39, y) * (1 - smoothstep(0.64, 0.88, y));
+    float weight = distanceWeight * midtones;
+    [branch] if (weight > 0 && all(p > 0) && all(p < int2(size) - 1)) {
+        float3 sum = gSceneColor.Load(int3(p,0), int2(1,0)).rgb
+                   + gSceneColor.Load(int3(p,0), int2(-1,0)).rgb
+                   + gSceneColor.Load(int3(p,0), int2(0,1)).rgb
+                   + gSceneColor.Load(int3(p,0), int2(0,-1)).rgb;
+        float edge = y - dot(sum, 0.25 * lumaWeights);
+        float contrast = clamp(0.75 * (y - 0.62), -0.10, 0.05);
+        rgb += weight * (contrast + clamp(0.55 * edge, -0.03, 0.03));
+    }
+    return saturate(rgb);
+}
+#endif
 // Logarithmic view depth fits the game's near/far range in a small history target.
 float HistoryDepth(float depth, float p10, float p14) {
     float z = p14 / min(depth + p10, -1e-7);
@@ -65,6 +92,13 @@ PSO ps(VSO i) {
     float2 uv = (i.pos.xy + jit) / size;
     float4 c = float4(uv.x * 2 - 1, 1 - uv.y * 2, d, 1);
     float4 q = mul(c, M);
+    // Only the motor deck. The river below the floor, distant shore,
+    // near pass and separately tracked skinned draws keep their own motion.
+    [branch] if (movingDeck > 0.5 && !nearPass && d > nearMax) {
+        float4 h = mul(c, toDeck);
+        if (all(abs(h.xy) < float2(2.05, 3.4)*h.w) && h.z > -0.27*h.w && h.z < 2.6*h.w)
+            q = mul(c, deckHistory);
+    }
     float2 puv = uv;
     if (hist > 0.5 && abs(q.w) > 1e-12) { float2 n = q.xy / q.w; puv = float2(n.x * 0.5 + 0.5, 0.5 - n.y * 0.5); }
     PSO o;
@@ -89,9 +123,20 @@ PSO ps(VSO i) {
         }
     }
     o.scene = float2(0, 0);
+#ifdef BARGE_COLOR
+    o.color = gSceneColor.Load(int3(p, 0));
+    if (!nearPass && d > nearMax && d < 1 && linMode > 0.5) {
+        float z = P14 / min(d + P10, -1e-7);
+        o.color.rgb = RiverDetail(p, o.color.rgb, z, dot(o.color.rgb, lumaWeights));
+    }
+#endif
     if (writeHistory > 0.5) {
         float luma = 0;
+#ifdef BARGE_COLOR
+        luma = dot(o.color.rgb, lumaWeights);
+#else
         if (readColor > 0.5) luma = dot(gSceneColor.Load(int3(p, 0)).rgb, float3(0.2126, 0.7152, 0.0722));
+#endif
         o.scene = float2(HistoryDepth(d, P10, P14), luma);
         if (historyValid > 0.5 && o.b < 1) {
             // The stored samples include the previous jitter. DLSS vectors do not.
@@ -115,20 +160,24 @@ struct CB {
     float M[16], size[2], nearMax, useMask, jit[2], hist, pad;
     float linMode, linScale, P10, P14, tanR[4], radial, camNear, pad2[2];
     float previousJitter[2], previousP10, previousP14, writeHistory, historyValid, readColor, compareColor;
-    float useSkinMotion, pad3[3];
+    float useSkinMotion, movingDeck, pad3[2], toDeck[16], deckHistory[16];
 };
-static_assert(sizeof(CB) == 192);
+static_assert(sizeof(CB) == 320);
 ID3D10Texture2D* g_lin = nullptr; ID3D10ShaderResourceView* g_linSrv = nullptr;
 fc2vr::depth::LinearDepthUnits g_linUnits;
 D3D10_TEXTURE2D_DESC g_linDesc{};
 
 struct Eye10 {
+    fc2vr::deck::Pose deck{};
     UINT w = 0, h = 0; DXGI_FORMAT depthFmt = DXGI_FORMAT_UNKNOWN;
     ID3D10Texture2D* depthCopy = nullptr; ID3D10ShaderResourceView* depthSrv = nullptr;
     ID3D10Texture2D* out[3] = {}; ID3D10RenderTargetView* rtv[3] = {}; HANDLE shared[3] = {};
     ID3D11Texture2D* out11[3] = {};   // opened on the D3D11 device
     ID3D10RenderTargetView* historyTarget[2]{};
     ID3D10ShaderResourceView* historyView[2]{};
+    ID3D10RenderTargetView* bargeTarget = nullptr;
+    ID3D10Texture2D* bargeTexture = nullptr; // retained by bargeTarget
+    bool previousBarge = false;
     ID3D10Texture2D* sceneColor = nullptr;
     ID3D10ShaderResourceView* sceneColorView = nullptr;
     bool historyAttempted = false, historyReady = false, previousColor = false;
@@ -141,6 +190,7 @@ struct Eye10 {
     bool handover = false;   // v234 test 66: guides are keyed-mutex hand-over textures (no CPU wait for the GPU)
 };
 Eye10 g_e[2];
+ID3D10PixelShader* g_bargePS = nullptr;
 ID3D10VertexShader* g_vs = nullptr; ID3D10PixelShader* g_ps = nullptr; ID3D10Buffer* g_cb = nullptr;
 ID3D10DepthStencilState* g_dss = nullptr; ID3D10RasterizerState* g_rs = nullptr; ID3D10BlendState* g_bs = nullptr;
 ID3D10SamplerState* g_historySampler = nullptr;
@@ -164,6 +214,13 @@ bool Init10(ID3D10Device* dev) {
     bool ok = SUCCEEDED(dev->CreateVertexShader(bv->GetBufferPointer(), bv->GetBufferSize(), &g_vs)) &&
               SUCCEEDED(dev->CreatePixelShader(bp->GetBufferPointer(), bp->GetBufferSize(), &g_ps));
     Rel(bv); Rel(bp);
+    // Optional variant. Failure must leave normal DLSS and eye copies intact.
+    const D3D_SHADER_MACRO barge[] = {{"BARGE_COLOR","1"},{nullptr,nullptr}};
+    Rel(err);
+    hr = comp(kHlsl, sizeof(kHlsl)-1, "fc2vr_barge", barge, nullptr, "ps", "ps_4_0", 0, 0, &bp, &err);
+    if (SUCCEEDED(hr)) hr = dev->CreatePixelShader(bp->GetBufferPointer(), bp->GetBufferSize(), &g_bargePS);
+    if (FAILED(hr)) LOG("dlss: barge contrast unavailable (%08x): %s", unsigned(hr), err ? (const char*)err->GetBufferPointer() : "");
+    Rel(bp); Rel(err);
     D3D10_BUFFER_DESC bd = {}; bd.ByteWidth = sizeof(CB); bd.Usage = D3D10_USAGE_DEFAULT; bd.BindFlags = D3D10_BIND_CONSTANT_BUFFER;
     ok = ok && SUCCEEDED(dev->CreateBuffer(&bd, nullptr, &g_cb));
     D3D10_DEPTH_STENCIL_DESC dd = {}; dd.DepthEnable = FALSE; dd.StencilEnable = FALSE;
@@ -236,6 +293,7 @@ bool DepthProbe(ID3D10Device* dev, ID3D10Texture2D* src, float* lo, float* hi, b
     st->Release(); return ok;
 }
 void Release10(Eye10& e) {
+    Rel(e.bargeTarget); e.bargeTexture = nullptr; e.previousBarge = false;
     Rel(e.depthSrv); Rel(e.depthCopy);
     for (int i = 0; i < 3; ++i) { Rel(e.rtv[i]); if (e.handover) xr::ReleaseHandoverTexture(e.out[i]); Rel(e.out[i]); Rel(e.out11[i]); e.shared[i] = nullptr; }
     for (auto*& view : e.historyView) Rel(view);
@@ -389,12 +447,16 @@ bool ReadBack(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11Texture2D* t, i
     st->Release(); return ok;
 }
 bool Capture(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11Texture2D* color, ID3D11Texture2D* out,
-             ID3D11Texture2D* depth, ID3D11Texture2D* mv, ID3D11Texture2D* bias, int W, int H) {
-    int C = 1024; if (C > W) C = W; if (C > H) C = H;
+             ID3D11Texture2D* depth, ID3D11Texture2D* mv, ID3D11Texture2D* bias, int W, int H,
+             const fc2vr::dlss::Region& region) {
+    int C = 1024;
+    if (C > (int)region.width) C = region.width;
+    if (C > (int)region.height) C = region.height;
     D3D11_TEXTURE2D_DESC outputDesc{}; out->GetDesc(&outputDesc);
-    // The same center area of the eye can have different pixel dimensions at input and output.
-    const int OW = (int)lround((double)C * outputDesc.Width / W);
-    const int OH = (int)lround((double)C * outputDesc.Height / H);
+    // Match the same patch in both captures even for an asymmetric eye.
+    // A snapshot must not rebuild the feature or discard temporal history.
+    const int OW = (int)lround((double)C * outputDesc.Width / region.width);
+    const int OH = (int)lround((double)C * outputDesc.Height / region.height);
     const size_t renderPixels = (size_t)W * H, outputPixels = (size_t)OW * OH;
     const size_t pixels = renderPixels > outputPixels ? renderPixels : outputPixels;
     uint8_t* buf = (uint8_t*)malloc(pixels * 4);
@@ -402,7 +464,9 @@ bool Capture(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11Texture2D* color
     if (!buf || !rgb) { free(buf); free(rgb); return false; }
     auto crop = [&](ID3D11Texture2D* t, const wchar_t* name, int w, int h) {
         D3D11_TEXTURE2D_DESC td; t->GetDesc(&td);
-        if (!ReadBack(dev, ctx, t, ((int)td.Width - w) / 2, ((int)td.Height - h) / 2, w, h, 4, buf)) return false;
+        const int x = t == out ? ((int)td.Width - w) / 2 : int(region.x + (region.width - w) / 2);
+        const int y = t == out ? ((int)td.Height - h) / 2 : int(region.y + (region.height - h) / 2);
+        if (!ReadBack(dev, ctx, t, x, y, w, h, 4, buf)) return false;
         for (int i = 0; i < w * h; ++i) { rgb[i * 3] = buf[i * 4]; rgb[i * 3 + 1] = buf[i * 4 + 1]; rgb[i * 3 + 2] = buf[i * 4 + 2]; }
         return SaveBmp(name, w, h, rgb);
     };
@@ -531,22 +595,42 @@ float LinearDepthScale(float farPlane,bool requireKnown) {
     });
     return requireKnown && !g_linUnits.Known() ? 0.f : scale;
 }
-void PrepareEye10(ID3D10Device* dev, int ei, ID3D10Texture2D* depth, ID3D10Texture2D* color, const double vpCur[16], const double* vpPrev,
-                  float nearMaxDepth, float jitterX, float jitterY, float camNear, float camFar, const float tan4[4]) {
-    if (ei < 0 || ei > 1) return;
+// The XR bridge already owns both input textures while the guides are
+// drawn. Bind them directly instead of allocating and copying another pair.
+static bool BargeTargets(ID3D10Device* dev, UINT w, UINT h) {
+    for (int i=0; i<2; ++i) {
+        auto& eye=g_e[i];
+        auto* texture=xr::EyeTexture10(i);
+        if (!texture) return false;
+        if (eye.bargeTexture==texture && eye.bargeTarget) continue;
+        Rel(eye.bargeTarget); eye.bargeTexture=nullptr;
+        D3D10_TEXTURE2D_DESC desc{};
+        texture->GetDesc(&desc);
+        if (desc.Width!=w || desc.Height!=h || desc.Format!=DXGI_FORMAT_R8G8B8A8_UNORM ||
+            desc.SampleDesc.Count!=1 || !(desc.BindFlags & D3D10_BIND_RENDER_TARGET) ||
+            FAILED(dev->CreateRenderTargetView(texture,nullptr,&eye.bargeTarget))) return false;
+        eye.bargeTexture=texture;
+    }
+    return true;
+}
+bool PrepareEye10(ID3D10Device* dev, int ei, ID3D10Texture2D* depth, ID3D10Texture2D* color, const double vpCur[16], const double* vpPrev,
+                  float nearMaxDepth, float jitterX, float jitterY, float camNear, float camFar, const float tan4[4],fc2vr::deck::Pose deck) {
+    if (ei < 0 || ei > 1) return false;
     Eye10& e = g_e[ei];
     e.fresh = false;
-    if (!Wanted() || !depth || !dev) return;
-    if (!Init10(dev)) { DisableAfterFailure(); return; }
-    if (!Ensure10(dev, e, depth)) { DisableAfterFailure(); Release10(e); return; }
+    if (!Wanted() || !depth || !dev) return false;
+    if (!Init10(dev)) { DisableAfterFailure(); return false; }
+    if (!Ensure10(dev, e, depth)) { DisableAfterFailure(); Release10(e); return false; }
     CB cb = {};
     if (vpPrev && g_debug != 3) {
         double inv[16], m[16];
         Inv4(vpCur, inv);
+        cb.movingDeck=fc2vr::deck::Reproject(deck,e.deck,inv,vpPrev,cb.toDeck,cb.deckHistory)?1.f:0.f;
         for (int r = 0; r < 4; ++r) for (int c = 0; c < 4; ++c) { double s = 0; for (int k = 0; k < 4; ++k) s += inv[r * 4 + k] * vpPrev[k * 4 + c]; m[r * 4 + c] = s; }
         for (int i = 0; i < 16; ++i) cb.M[i] = (float)m[i];
         cb.hist = 1;
     } else { cb.M[0] = cb.M[5] = cb.M[10] = cb.M[15] = 1; cb.hist = 0; }
+    e.deck=deck;
     cb.size[0] = (float)e.w; cb.size[1] = (float)e.h;
     cb.nearMax = nearMaxDepth; cb.useMask = g_c.mask ? 1.0f : 0.0f;
     cb.jit[0] = jitterX; cb.jit[1] = jitterY;
@@ -576,8 +660,15 @@ void PrepareEye10(ID3D10Device* dev, int ei, ID3D10Texture2D* depth, ID3D10Textu
     cb.previousP10 = e.previousP10; cb.previousP14 = e.previousP14;
     const bool writeHistory = g_c.mask && EnsureHistory(dev, e);
     const unsigned writeIndex = e.historyIndex ^ 1;
+    const bool onDeck=deck.Visible() && g_bargePS && useLinearDepth && g_debug==0;
+    if (writeHistory || onDeck) SetSceneColor(dev, e, color);
+    const bool barge=onDeck && e.sceneColorView && BargeTargets(dev,e.w,e.h);
+    if (barge!=e.previousBarge) {
+        LOG("dlss: barge contrast eye=%d active=%d",ei,int(barge));
+        e.previousBarge=barge;
+        e.historyReady=false;
+    }
     if (writeHistory) {
-        SetSceneColor(dev, e, color);
         cb.writeHistory = 1;
         cb.historyValid = e.historyReady && cb.hist && !e.reset && e.previousLinearDepth == useLinearDepth;
         cb.readColor = e.sceneColorView != nullptr;
@@ -604,8 +695,8 @@ void PrepareEye10(ID3D10Device* dev, int ei, ID3D10Texture2D* depth, ID3D10Textu
         }
     }
     dev->UpdateSubresource(g_cb, 0, nullptr, &cb, 0, 0);
-    ID3D10RenderTargetView* targets[] = { e.rtv[0], e.rtv[1], e.rtv[2], e.historyTarget[writeIndex] };
-    dev->OMSetRenderTargets(writeHistory ? 4 : 3, targets, nullptr);
+    ID3D10RenderTargetView* targets[] = { e.rtv[0], e.rtv[1], e.rtv[2], writeHistory ? e.historyTarget[writeIndex] : nullptr, barge ? e.bargeTarget : nullptr };
+    dev->OMSetRenderTargets(barge ? 5 : (writeHistory ? 4 : 3), targets, nullptr);
     D3D10_VIEWPORT vp = { 0, 0, e.w, e.h, 0.0f, 1.0f };
     dev->RSSetViewports(1, &vp);
     dev->RSSetState(g_rs);
@@ -614,12 +705,12 @@ void PrepareEye10(ID3D10Device* dev, int ei, ID3D10Texture2D* depth, ID3D10Textu
     dev->OMSetBlendState(g_bs, bf, 0xffffffff);
     dev->IASetInputLayout(nullptr);
     dev->IASetPrimitiveTopology(D3D10_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    dev->VSSetShader(g_vs); dev->GSSetShader(nullptr); dev->PSSetShader(g_ps);
+    dev->VSSetShader(g_vs); dev->GSSetShader(nullptr); dev->PSSetShader(barge ? g_bargePS : g_ps);
     dev->PSSetConstantBuffers(0, 1, &g_cb);
     if (writeHistory) dev->PSSetSamplers(0, 1, &g_historySampler);
     ID3D10ShaderResourceView* srvs[] = {
         useLinearDepth ? nullptr : e.depthSrv, useLinearDepth ? g_linSrv : nullptr,
-        writeHistory ? e.sceneColorView : nullptr, cb.historyValid ? e.historyView[e.historyIndex] : nullptr, skinMotion
+        (writeHistory || barge) ? e.sceneColorView : nullptr, cb.historyValid ? e.historyView[e.historyIndex] : nullptr, skinMotion
     };
     dev->PSSetShaderResources(0, 5, srvs);
     dev->Draw(3, 0);
@@ -639,16 +730,21 @@ void PrepareEye10(ID3D10Device* dev, int ei, ID3D10Texture2D* depth, ID3D10Textu
     // DLSS reads the offset as where the content moved (the Dishonored VR helper tests proved the negation)
     const float sg = -1.0f;
     e.jx = sg * jitterX; e.jy = sg * jitterY;
+    return barge;
 }
 
-static fc2vr::dlss::EyeInputs InputsFor(const Eye10& eye, ID3D11Texture2D* color) {
+using fc2vr::dlss::Region;
+static fc2vr::dlss::EyeInputs InputsFor(const Eye10& eye, ID3D11Texture2D* color, const Region& region) {
     fc2vr::dlss::EyeInputs in;
+    if (region.width!=eye.w || region.height!=eye.h) {
+        in.sourceX=region.x; in.sourceY=region.y; in.sourceW=eye.w; in.sourceH=eye.h;
+    }
     in.color = color; in.depth = eye.out11[0]; in.motion = eye.out11[1]; in.bias = g_c.mask ? eye.out11[2] : nullptr;
     in.reset = eye.reset; in.jitterX = eye.jx; in.jitterY = eye.jy; in.sharpness = g_c.sharpness;
     return in;
 }
 
-ID3D11Texture2D* Evaluate11(ID3D11Device* dev, ID3D11DeviceContext* ctx, int ei, ID3D11Texture2D* color, ID3D11Texture2D* nextEye) {
+ID3D11Texture2D* Evaluate11(ID3D11Device* dev, ID3D11DeviceContext* ctx, int ei, ID3D11Texture2D* color, ID3D11Texture2D* nextEye, const XrRect2Di* visible, unsigned& dstX, unsigned& dstY) {
     if (ei < 0 || ei > 1 || !Wanted() || !color) return nullptr;
     Eye10& e = g_e[ei];
     if (!e.fresh) return nullptr;
@@ -670,18 +766,46 @@ ID3D11Texture2D* Evaluate11(ID3D11Device* dev, ID3D11DeviceContext* ctx, int ei,
     if (cd.Width != e.w || cd.Height != e.h) { e.historyReady = false; static int n = 0; if (n++ < 3) LOG("dlss: colour %ux%u differs from depth %ux%u", cd.Width, cd.Height, e.w, e.h); return nullptr; }
     const int want = g_preset < 0 ? g_c.preset : g_preset;
     const uint32_t ow = g_outW ? g_outW : e.w, oh = g_outH ? g_outH : e.h;
-    if (!g_client.built(ei, e.w, e.h, ow, oh, cd.Format) || e.builtPreset != want) {
-        if (!g_client.build(ei, e.w, e.h, ow, oh, cd.Format, want, why, sizeof why, false, g_c.autoExposure != 0)) {
+    // Full-frame passes (reflections, depth and motion) stay unchanged. Only
+    // trim DLSS inputs after they are complete. Avoid rebuilding temporal
+    // history every frame on headsets with a changing FOV.
+    static fc2vr::dlss::StereoRegions layout;
+    const Region full{0,0,e.w,e.h,0,0,ow,oh};
+    Region planned[2]={full,full};
+    if (visible && !g_c.autoExposure) {
+        for (int i=0;i<2;++i) {
+            const auto& r=visible[i];
+            planned[i]=fc2vr::dlss::VisibleRegion(e.w,e.h,ow,oh,r.offset.x,r.offset.y,r.extent.width,r.extent.height);
+        }
+    }
+    layout.select(full,planned);
+    const auto& part=layout.eyes[ei];
+    if (!g_client.built(ei, part.width, part.height, part.outWidth, part.outHeight, cd.Format) || e.builtPreset != want) {
+        // Some drivers restrict feature sizes. A rejected window must not
+        // cost the player DLSS. Keep both eyes on full frames after a retry.
+        auto build = [&] {
+            return g_client.build(ei, part.width, part.height, part.outWidth, part.outHeight,
+                                  cd.Format, want, why, sizeof why, false, g_c.autoExposure != 0);
+        };
+        bool ok = build();
+        if (!ok && !(part == full) && g_client.running()) {
+            LOG("dlss: eye %d window unavailable: %s - retrying full size", ei, why);
+            layout.eyes[0] = layout.eyes[1] = full;
+            ok = build();
+        }
+        if (!ok) {
             LOG("dlss: eye %d build failed: %s - DLSS off", ei, why); DisableAfterFailure(); return nullptr;
         }
         e.builtPreset = want; e.prepared = 0; e.reset = true;
     }
-    const auto in = InputsFor(e, color);
+    const auto in = InputsFor(e, color, part);
     auto& right = g_e[1];
     if (ei == 0 && nextEye && right.fresh && right.builtPreset == want && right.out11[0] && right.out11[1] && right.out11[2]) {
         D3D11_TEXTURE2D_DESC rd; nextEye->GetDesc(&rd);
-        if (rd.Width == right.w && rd.Height == right.h && g_client.built(1, right.w, right.h, ow, oh, rd.Format)) {
-            const fc2vr::dlss::EyeInputs pair[] = {in, InputsFor(right, nextEye)};
+        const auto& other=layout.eyes[1];
+        if (rd.Width == right.w && rd.Height == right.h && right.w==e.w && right.h==e.h &&
+            g_client.built(1, other.width, other.height, other.outWidth, other.outHeight, rd.Format)) {
+            const fc2vr::dlss::EyeInputs pair[] = {in, InputsFor(right, nextEye, other)};
             e.prepared = right.prepared = g_client.prepareStereoInputs(ctx, pair);
         }
     }
@@ -694,7 +818,7 @@ ID3D11Texture2D* Evaluate11(ID3D11Device* dev, ID3D11DeviceContext* ctx, int ei,
     e.reset = false;
     if (g_capArmed && ei == 0) {
         g_capArmed = false;
-        const bool saved = Capture(dev, ctx, color, g_client.output_texture(ei), e.out11[0], e.out11[1], in.bias, (int)e.w, (int)e.h);
+        const bool saved = Capture(dev, ctx, color, g_client.output_texture(ei), e.out11[0], e.out11[1], in.bias, (int)e.w, (int)e.h, part);
         if (SnapshotEnabled()) {
             g_snapshotSaved = saved && in.bias;
             if (g_notify) g_notify(g_snapshotSaved ? "DLSS snapshot saved" : "DLSS snapshot failed. Hold Y again");
@@ -708,8 +832,9 @@ ID3D11Texture2D* Evaluate11(ID3D11Device* dev, ID3D11DeviceContext* ctx, int ei,
             st.gpuN[0] ? st.gpuMsSum[0] / st.gpuN[0] : -1.0, st.gpuN[1] ? st.gpuMsSum[1] / st.gpuN[1] : -1.0,
             (unsigned long long)st.refused[0], (unsigned long long)st.refused[1]);
     }
+    dstX=part.dstX; dstY=part.dstY;
     return g_client.output_texture(ei);
 }
-void Shutdown() { g_client.stop(); for (auto& e : g_e) Release10(e); dlss_skin::Shutdown(); }
+void Shutdown() { g_client.stop(); for (auto& e : g_e) Release10(e); Rel(g_bargePS); dlss_skin::Shutdown(); }
 void OnProcessExit() { g_client.onProcessExit(); }
 }

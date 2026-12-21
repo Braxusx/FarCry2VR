@@ -197,7 +197,27 @@ static void testMountedHeadTravelAndCollar() {
         "looking straight down still defines visual body yaw");
     check(HeadFacing({0,0,-1},{-1,0,0},forward,right) && forward.x==-1 && right.y==1,
         "turning while looking down rotates the visual body");
+    using fc2vr::shoulder::ReachScale;
+    check(ReachScale(.48f,.51f,1)==1 && ReachScale(.55f,.51f,1)==1
+        && ReachScale(.8f,0,1)==1 && ReachScale(4,.51f,1)==1.36f,"ordinary reaches and overextension bounds");
+    const float reach=ReachScale(.735f,.51f,1);
+    check(std::fabs(.735f-reach*.51f-.05f)<.001f && reach==ReachScale(1.47f,1.02f,2),
+        "Frank's extended wrist retains its target with five centimetres of shoulder travel");
     using fc2vr::shoulder::CollarDrop;
+    fc2vr::shoulder::CollarMask collar;
+    // torso, neck, head, Head Root, camera, camera child, clavicle, sleeve, arm helper
+    int parents[]{-1,0,1,2,3,3,5,2,7,3};
+    auto build=[&](int root) { collar.Build(10,root,5,[&](int i){return parents[i];},
+        [](int i){return i==7 || i==9;}); };
+    build(4);
+    check(collar.head==3 && collar.weight[2]==.5f && collar.weight[3]==1 && collar.weight[4]==1,
+        "neck and head follow the same bounded collar correction");
+    for(int i:{0,1,5,6,7,8,9}) check(!collar.weight[i],"spine, camera subtree and arm helpers stay native");
+    const float down=CollarDrop(-std::sin(50.f*.01745329252f),.015f,1.f);
+    check(down>.06f && down<.07f && CollarDrop(-.34f,.015f,1.f)==0,
+        "steep hatch view gains clearance while shallow view remains unchanged");
+    build(-1);
+    check(collar.head<0 && !collar.weight[3],"unknown replacement skeleton cannot inherit the previous mask");
     check(CollarDrop(0,0,1)==0 && CollarDrop(-1,.12f,1)==0,"clear collars and normal looks retain the authored pose");
     check(std::fabs(CollarDrop(-1,.015f,1)-.07f)<.0001f && CollarDrop(-1,-.2f,1)==.16f,
         "the collar clears a downward eye pose with bounded displacement");

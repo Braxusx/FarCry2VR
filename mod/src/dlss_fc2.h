@@ -17,6 +17,8 @@
 // the eye tangents); the guides use the unjittered matrices, and the offset goes to DLSS.
 #pragma once
 #include <stdint.h>
+#include "common/deck_motion.h"
+struct XrRect2Di;
 struct ID3D10Device;
 struct ID3D10Texture2D;
 struct ID3D11Device;
@@ -59,12 +61,13 @@ void BeginFrame(float* sx, float* sy);
 // After eye e is rendered. vpCur/vpPrev: this eye's unjittered view-projection (row vectors, row major)
 // of this frame and the previous one (vpPrev null = no history: reset). nearMaxDepth: the largest depth
 // the near pass writes.
-void PrepareEye10(ID3D10Device* dev, int e, ID3D10Texture2D* depthTex, ID3D10Texture2D* colorTex, const double vpCur[16], const double* vpPrev,
-                  float nearMaxDepth, float jitterX, float jitterY, float camNear, float camFar, const float tan4[4]);
+// True only if this pass also wrote the submitted eye colour (skip CopyEye).
+bool PrepareEye10(ID3D10Device* dev, int e, ID3D10Texture2D* depthTex, ID3D10Texture2D* colorTex, const double vpCur[16], const double* vpPrev,
+                  float nearMaxDepth, float jitterX, float jitterY, float camNear, float camFar, const float tan4[4],fc2vr::deck::Pose deck);
 // The engine's linear depth colour target (R32F, found by main's census); used for the depth when set.
 void SetLinearDepth(ID3D10Texture2D* t);
 // Called by xr::EndFrame (D3D11) per eye after the D3D10 work is visible: the DLSS result, or null.
-ID3D11Texture2D* Evaluate11(ID3D11Device* dev, ID3D11DeviceContext* ctx, int e, ID3D11Texture2D* color, ID3D11Texture2D* nextEye);
+ID3D11Texture2D* Evaluate11(ID3D11Device* dev, ID3D11DeviceContext* ctx, int e, ID3D11Texture2D* color, ID3D11Texture2D* nextEye, const XrRect2Di* visible, unsigned& dstX, unsigned& dstY);
 void Shutdown();
 void OnProcessExit();
 }

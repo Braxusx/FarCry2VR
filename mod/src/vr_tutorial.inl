@@ -1,5 +1,7 @@
 // Included by main.cpp after the common OpenXR menu drawing code.
 #include "common/objective_notice.h"
+#include "common/russian_tutorial.h"
+#include "notebook_display.h"
 namespace vr_help=fc2vr::tutorial;
 
 static bool g_monocularHelp=true;
@@ -52,9 +54,12 @@ static const wchar_t* __fastcall Hook_TutorialLookup(void* self,void* edx,uint32
     const uint32_t key=sectionFirst?second:first,header=vr_help::Crc("TU10_HEADER");
     const auto* languageProbe=sectionFirst?o_TutorialLookup(self,edx,first,header,third):
         o_TutorialLookup(self,edx,header,second,third);
-    if(!languageProbe || std::wcscmp(languageProbe,L"PICK UP")!=0) return native;
+    if(!languageProbe) return native;
+    const bool english=std::wcscmp(languageProbe,L"PICK UP")==0;
+    if(!english && (fc2vr::language::DisplayLanguage() != fc2vr::language::Language::Russian || *languageProbe < L'\u0400' || *languageProbe > L'\u04ff')) return native;
     try {
-        auto text=vr_help::HandedText(vr_help::NativeText(key,ReadTutorialSettings()),xr::LeftHanded());
+        auto text=english ? vr_help::HandedText(vr_help::NativeText(key,ReadTutorialSettings()),xr::LeftHanded())
+                          : vr_help::RussianCarText(key,ReadTutorialSettings());
         if(text.empty()) return native;
         // UI owners can keep the pointer after the lookup returns.
         static std::mutex lock;
@@ -254,6 +259,8 @@ static void PresentFieldNote(const xr::FrameViews& fv,double now,vr_help::Lesson
     const V3 pos=center+forward*1.55f+V3{0,-0.41f,0};
     g_tutorialPose={QuatFromBasis(Norm(Cross(up,back)),up,back),{pos.x,pos.y,pos.z}};
     auto card=vr_help::Instructions(selected,settings);
+    if(selected==Lesson::Repair && fc2vr::language::DisplayLanguage() == fc2vr::language::Language::Russian)
+        card={L"Ремонт вручную", L"Откройте капот, если он есть. Установите ключ, отпустите и снова возьмитесь за рукоятку. Качайте её в стороны. После ремонта снимите ключ."};
     if(pickup.target) {
         const auto* incoming=PickupName(pickup.incoming);
         const auto* outgoing=PickupName(pickup.outgoing);

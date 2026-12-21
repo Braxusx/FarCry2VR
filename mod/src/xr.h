@@ -65,9 +65,10 @@ void CopyEye(int eye, ID3D10Texture2D* src, bool visibleOnly=false);
 void EndFrame(const FrameViews& fv, bool submittedEyes, bool loadingPanel=false,float mountCover=0);
 // Part of eye e's swapchain image to show this frame (pixels); reset by EndFrame.
 void SetEyeRect(int e, int x, int y, int w, int h);
-// Called at the submit for each eye image (D3D11, after the game's D3D10 work is visible): return a texture to
-// show instead of it (same size and format family), or null for the eye image itself.
-typedef ID3D11Texture2D* (*EyeFilter)(ID3D11Device* dev, ID3D11DeviceContext* ctx, int eye, ID3D11Texture2D* eyeImage, ID3D11Texture2D* nextEye);
+// After D3D10 handover, return a replacement image or null to use the game image.
+// If visible points to both submitted rectangles, a padded subimage may be
+// returned at (dstX,dstY). Otherwise the replacement must cover the full eye.
+typedef ID3D11Texture2D* (*EyeFilter)(ID3D11Device* dev, ID3D11DeviceContext* ctx, int eye, ID3D11Texture2D* eyeImage, ID3D11Texture2D* nextEye, const XrRect2Di* visible, unsigned& dstX, unsigned& dstY);
 void SetEyeFilter(EyeFilter f);
 void SetPlainSharing(bool on);
 void SetFrameAheadLimit(bool on);   // v234 test 69: at most one frame of GPU work in flight with the GPU hand-over
@@ -98,6 +99,8 @@ void EndFrameScope(const FrameViews& fv, ID3D10Texture2D* src, const XrPosef& po
 ID3D10Texture2D* HudTexture();
 // Show the HUD as a quad this frame (call between BeginFrame and EndFrame). pose in LOCAL space, width in metres.
 void SetHudLayer(const XrPosef& pose, float width, bool viewSpace = false, float contentAspect = 0, bool menu = false); // 0: texture aspect; otherwise logical UI width/height
+ID3D10Texture2D* PromptTexture();
+void SetInteractionPrompt(float distance, bool native);
 
 // Reticle layer: eye-sized texture; the central `frac` of it is shown as a quad (LOCAL space), `width` metres wide.
 ID3D10Texture2D* ReticleTexture();
@@ -164,6 +167,8 @@ bool InputCurrent();
 bool SteamVrRuntime();   // OpenXR identity, independent of the headset driver
 void SetWeaponHoldForInputGap(bool held);
 bool WeaponHoldInputGap();
+void SetBarGripTime(uint64_t receivedMs);
+bool ResumablePublicationGap(const InputStamp& last,uint64_t now);
 bool InputPublicationPaused();
 bool HeadCurrent(const InputStamp& source);
 bool AcceptedInputCurrent(const InputStamp& source, int hand);   // accepted snapshot, not permission to refresh a raw pose

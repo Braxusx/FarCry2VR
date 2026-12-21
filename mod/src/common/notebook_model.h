@@ -24,6 +24,7 @@ enum class Id {
     OutpostCooldown, MalariaAttacks, UnlimitedPills, ProtectBuggy, ProtectGlider, ProtectATV, WeaponHand, RadioControls, RadioDisplay,
     BindSprint, BindPrimary, BindSecondary, BindSpecial, BindMelee, BindFlashlight, BindThrowable,
     GpsAlerts, NitroEnabled, NitroPercent, NitroBurst, NitroCooldown, NitroGesture, NitroSoundVolume,
+    JackalFix,
     Count
 };
 constexpr size_t kSettingCount=size_t(Id::Count);
@@ -139,7 +140,7 @@ inline constexpr Definition kDefinitions[]={
     {Id::MapHealth,Page::Hud,"MapHealth",L"Map health and syrettes",Kind::Toggle,0,1,1,1},
     {Id::MapClock,Page::Hud,"MapClock",L"Map clock",Kind::Toggle,0,1,1,1},
     {Id::Clock24,Page::Hud,"MapClock24h",L"24-hour clock",Kind::Toggle,0,1,0,1},
-    {Id::HidePrompts,Page::Hud,"HideInteractionPrompts",L"Hide interaction icons",Kind::Toggle,0,1,1,1},
+    {Id::HidePrompts,Page::Hud,"HideInteractionPrompts",L"Hide interaction icons",Kind::Toggle,0,1,0,1},
     {Id::HideHurt,Page::Hud,"HideHurtOverlay",L"Hide damage feedback",Kind::Toggle,0,1,0,1},
     {Id::CullMode,Page::Picture,"CullMode",L"Stereo visibility",Kind::Choice,0,3,1,1,kCullLabels},
     {Id::ShadowExpanded,Page::Picture,"ShadowExpanded",L"Shadow coverage",Kind::Choice,0,1,0,1,kCoverageLabels},
@@ -173,7 +174,8 @@ inline constexpr Definition kDefinitions[]={
     {Id::NitroCooldown,Page::Nitro,"PlayerVehicleNitroCooldownSeconds",L"Cooldown (seconds)",Kind::Slider,0,300,30,1},
     {Id::NitroGesture,Page::Nitro,"PlayerVehicleNitroGesture",L"Left stick activation",Kind::Choice,0,2,0,1,kNitroGestures},
     {Id::NitroSoundVolume,Page::Nitro,"PlayerVehicleNitroSoundVolume",L"Sound volume",Kind::Slider,0,
-        fc2vr::nitro_audio::MaxVolume,fc2vr::nitro_audio::DefaultVolume,1}
+        fc2vr::nitro_audio::MaxVolume,fc2vr::nitro_audio::DefaultVolume,1},
+    {Id::JackalFix,Page::Picture,"JackalFix.Enabled",L"Jackal Fix (restart required)",Kind::Toggle,0,1,1,1}
 };
 static_assert(sizeof(kDefinitions)/sizeof(kDefinitions[0])==kSettingCount,"Every setting needs metadata");
 constexpr bool DefinitionsMatchIds() {
@@ -233,6 +235,7 @@ template<class ReadFloat> inline int ConfiguredArcHands(ReadFloat read) {
 template<class ReadFloat> inline Values ReadConfiguredValues(ReadFloat read) {
     auto value=Defaults();
     for(const auto& d:kDefinitions) {
+        if(d.id==Id::JackalFix) continue; // Loaded from [JackalFix] at process startup.
         if(d.id==Id::ThrowArc) {
             value[d.id]=ConfiguredArcHands(read);
             continue;

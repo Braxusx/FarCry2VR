@@ -66,7 +66,7 @@ def resources(exe):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("launcher", type=Path)
-    parser.add_argument("--expected", type=Path, help="folder containing all five uncompressed build inputs")
+    parser.add_argument("--expected", type=Path, help="folder containing all seven uncompressed build inputs")
     args = parser.parse_args()
     manifest = {}
     for name, data in resources(args.launcher).items():

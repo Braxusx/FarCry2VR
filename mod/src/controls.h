@@ -64,6 +64,9 @@ bool Active();   // VR controllers currently drive the game's gamepad
 uint8_t WheelHands(bool presentation=false); // bit0 left, bit1 right; zero outside driving
 uintptr_t BoatDriver();
 uintptr_t WheelDriver();
+uintptr_t QuadDriverSeat();
+bool QuadTransition(); // native occupant on the cinematic map, no steering authority
+bool DriverHasHandlebars(uintptr_t vehicle);
 void SetDriverSidearmGraphReady(bool verified);
 bool DriverSidearmAvailable();
 void SetDriverSidearmEnabled(bool enabled);

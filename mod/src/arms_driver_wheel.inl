@@ -1,3 +1,8 @@
+namespace cockpit_wheel {
+// Resolve the two bar contacts together, before projecting the grip targets.
+static void BarContacts(uintptr_t vehicle,const void* skeleton,const void* graphics,
+    M4 (&wrists)[2],fc2vr::tracking::Vec3 (&offsets)[2]);
+}
 struct WheelGripFingers {
     int ids[15]{};
     M4 relative[15]{};
@@ -50,17 +55,22 @@ static bool SteeringRim(uintptr_t vehicle,const void* skeleton,const void* graph
     }
     // The gun animation keys both wrists and the camera. The last driving pose
     // defines the rim in seat space, so the current vehicle still carries it.
-    Vec3 palms[2]{};
+    const bool handlebars=controls::DriverHasHandlebars(vehicle);
+    Vec3 palms[2]{},offsets[2]{pose.palmOffsets[0],pose.palmOffsets[1]};
+    for(int side=0;side<2;++side) wheelWrists[side]=pose.wrists[side];
+    if(handlebars) cockpit_wheel::BarContacts(vehicle,skeleton,graphics,wheelWrists,offsets);
     for(int side=0;side<2;++side) {
-        wheelWrists[side]=Mul(pose.wrists[side],world);
-        XformPt(wheelWrists[side],&pose.palmOffsets[side].x,&palms[side].x);
+        wheelWrists[side]=Mul(wheelWrists[side],world);
+        XformPt(wheelWrists[side],&offsets[side].x,&palms[side].x);
     }
     const auto axes=Mul(pose.camera,world);
     const auto direction=[&](int axis) {
         return Add(Add(Scale(Read3(axes.m[0]),g_perm[axis][0]),Scale(Read3(axes.m[1]),g_perm[axis][1])),
             Scale(Read3(axes.m[2]),g_perm[axis][2]));
     };
-    if(!fc2vr::wheel::DriverRim(palms[0],palms[1],fc2vr::wheel::RimUnit(direction(0)),
+    if(handlebars) {
+        if(!fc2vr::wheel::DriverHandlebars(palms[0],palms[1],direction(0),direction(1),frame.leftHanded,rim)) return false;
+    } else if(!fc2vr::wheel::DriverRim(palms[0],palms[1],fc2vr::wheel::RimUnit(direction(0)),
         fc2vr::wheel::RimUnit(direction(2)),fc2vr::wheel::RimUnit(direction(1)),rim)) return false;
     if(!armed && vehicle==controls::DriverSidearmSeat()) {
         pose.bones=bones;
@@ -86,7 +96,7 @@ static bool SteeringRim(uintptr_t vehicle,const void* skeleton,const void* graph
         if(!DriverSidearmAnimating(vehicle)) last=pose;
         ReleaseSRWLockExclusive(&poseLock);
     }
-    handCorrection=cockpit_wheel::HandCorrection(vehicle,rim.nativePhase[1]);
+    handCorrection=handlebars?0.f:cockpit_wheel::HandCorrection(vehicle,rim.nativePhase[1]);
     auto input=rim;
     for(float& phase:input.nativePhase) phase+=handCorrection;
     input.center=frame.inputReference.LocalPosition(Scale(frame.game.ReferencePosition(rim.center),1.f/frame.worldScale));
@@ -99,8 +109,12 @@ static bool SteeringRim(uintptr_t vehicle,const void* skeleton,const void* graph
         static thread_local uintptr_t reported=0;
         if(reported!=vehicle) {
             reported=vehicle;
-            LOG("wheel rim: local center %.3f %.3f %.3f, radius %.3f, phase %.2f %.2f",
-                input.center.x,input.center.y,input.center.z,input.radius,input.nativePhase[0],input.nativePhase[1]);
+            if(input.handlebars) {
+                const auto left=fc2vr::wheel::HandlePosition(input,0),right=fc2vr::wheel::HandlePosition(input,1);
+                LOG("ATV grips: local left %.3f %.3f %.3f, right %.3f %.3f %.3f",
+                    left.x,left.y,left.z,right.x,right.y,right.z);
+            } else LOG("wheel rim: local center %.3f %.3f %.3f, radius %.3f, phase %.2f %.2f",
+                       input.center.x,input.center.y,input.center.z,input.radius,input.nativePhase[0],input.nativePhase[1]);
         }
     }
     return true;
