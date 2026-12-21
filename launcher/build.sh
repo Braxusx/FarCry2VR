@@ -6,6 +6,12 @@ TC=${TC:?set TC to the llvm-mingw bin folder}
 cd "$(dirname "$0")"
 CXX=$TC/i686-w64-mingw32-clang++
 RC=$TC/i686-w64-mingw32-windres
+# Windows reads the assembly identity separately from VERSIONINFO.
+version=$(awk '/^#define FC2VR_FILE_VERSION / {print $3}' ../version.h | tr ',' '.' | tr -d '\r')
+if [ -z "$version" ] || ! grep -Fq "name=\"Braxus.FarCry2VR.Launcher\" version=\"$version\"" src/launcher.manifest; then
+  echo "Update launcher/src/launcher.manifest to match FC2VR_FILE_VERSION ($version)" >&2
+  exit 1
+fi
 IM=third_party/imgui
 mkdir -p build/obj
 $RC -I src -I payload_lzma src/launcher.rc -O coff -o build/obj/launcher.res
