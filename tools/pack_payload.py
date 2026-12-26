@@ -3,6 +3,7 @@
 64 MiB dictionary, real uncompressed size in the header - the launcher's LzmaDec reads it).
 
 launcher/payload/ must contain:
+  FC2VRCheck.exe - startup requirements helper
   dinput8.dll            - the mod (mod/build.sh -> mod/build/dinput8.dll)
   fc2vr_dlss_host64.exe  - the DLSS helper (mod/build.sh with NGX set)
   openxr_loader.dll      - Win32 Khronos loader built with tools/build_openxr_loader.py
@@ -13,7 +14,7 @@ import lzma, os, struct, sys
 root = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'launcher')
 src, dst = os.path.join(root, 'payload'), os.path.join(root, 'payload_lzma')
 os.makedirs(dst, exist_ok=True)
-for name in ['dinput8.dll', 'fc2vr_dlss_host64.exe', 'openxr_loader.dll', 'nvngx_dlss.dll', 'fc2vr.ini', 'FC2JackalFixVR.asi', 'FC2JackalFix.ini']:
+for name in ['FC2VRCheck.exe', 'dinput8.dll', 'fc2vr_dlss_host64.exe', 'openxr_loader.dll', 'nvngx_dlss.dll', 'fc2vr.ini', 'FC2JackalFixVR.asi', 'FC2JackalFix.ini']:
     p = os.path.join(src, name)
     if not os.path.exists(p):
         sys.exit('missing ' + p)

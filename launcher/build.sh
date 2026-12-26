@@ -14,6 +14,10 @@ if [ -z "$version" ] || ! grep -Fq "name=\"Braxus.FarCry2VR.Launcher\" version=\
 fi
 IM=third_party/imgui
 mkdir -p build/obj
+printf '1 24 "launcher.manifest"\n' > build/obj/check.rc
+$RC -I src build/obj/check.rc -O coff -o build/obj/check.res
+$CXX -std=c++17 -DUNICODE -D_UNICODE -DNOMINMAX -D_WIN32_WINNT=0x0A00 -I ../mod/src -static -O2 -s -mwindows -municode src/vr_check.cpp build/obj/check.res -ladvapi32 -lcomctl32 -lshell32 -lole32 -luuid -lxmllite -lshlwapi -o payload/FC2VRCheck.exe
+python3 ../tools/pack_payload.py
 $RC -I src -I payload_lzma src/launcher.rc -O coff -o build/obj/launcher.res
 TCC=$TC/i686-w64-mingw32-clang
 [ build/obj/LzmaDec.o -nt src/lzma/LzmaDec.c ] || $TCC -O2 -c src/lzma/LzmaDec.c -o build/obj/LzmaDec.o
@@ -28,6 +32,6 @@ done
 $CXX -std=c++17 -O2 -Wall -Wno-unused-function -DUNICODE -D_UNICODE -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 -DNOMINMAX -I $IM -I $IM/backends -I src \
   -ffp-contract=off src/assets/*.cpp build/obj/lzokay.o src/app.cpp src/bindings.cpp src/game.cpp src/updates.cpp src/release_info.cpp src/theme.cpp src/zip.cpp src/sysreport.cpp build/obj/LzmaDec.o build/obj/imgui*.o build/obj/launcher.res \
   -s -mwindows -municode -static -static-libgcc -static-libstdc++ \
-  -ld3d11 -ldxgi -ld3dcompiler -ldwmapi -lshcore -lole32 -loleaut32 -luuid -lshell32 -ladvapi32 -lgdi32 -luser32 -lpowrprof -lversion -lbcrypt -lwinhttp -lwindowscodecs \
+  -ld3d11 -ldxgi -ld3dcompiler -ldwmapi -lshcore -lole32 -loleaut32 -luuid -lshell32 -ladvapi32 -lgdi32 -luser32 -lpowrprof -lversion -lbcrypt -lwinhttp -lwindowscodecs -lcomctl32 -lxmllite -lshlwapi \
   -o build/FarCry2VR-Launcher.exe
 ls -la build/FarCry2VR-Launcher.exe

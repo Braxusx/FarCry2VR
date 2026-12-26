@@ -50,7 +50,7 @@ SRWLOCK nitroLock=SRWLOCK_INIT;
 struct NitroState {
     fc2vr::nitro::Gesture gesture;
     vehicle_player::DrivingLease driver;
-    uint64_t pendingUntil=0,until=0,cooldownUntil=0,recoverUntil=0,inputAt=0,observeAt=0;
+    uint64_t startedAt=0,pendingUntil=0,until=0,cooldownUntil=0,recoverUntil=0,inputAt=0,observeAt=0;
     const char* waiting=nullptr;
     bool notify=false;
 } nitro;
@@ -81,6 +81,35 @@ BoostFrame ReadBoost(uintptr_t havok) {
     return frame;
 }
 
+// The chase task sets both factors every update. Let the engine restore them
+// itself on its next update after braking, leaving the vehicle or timing out.
+using SetFactor=void(__fastcall*)(void*,void*,float);
+void *originalPower=nullptr,*originalGearing=nullptr;
+std::atomic<bool> chaseReady{false};
+bool NeutralizeChase(void* impl) {
+    if(!chaseReady.load() || !NitroEnabled())return false;
+    const auto driver=nitroHavok.load();
+    if(!driver || vehicle_player::MatchesWheeledImpl(reinterpret_cast<uintptr_t>(impl)))return false;
+    const auto burst=ReadBoost(driver);
+    return burst.boost && !burst.pending;
+}
+void __fastcall ChasePower(void* impl,void* edx,float value) {
+    if(value>1.f && NeutralizeChase(impl)) {
+        static std::atomic<unsigned> reports{};
+        if(reports++<8) LOG("vehicle nitro: chase power %.3f -> stock",double(value));
+        value=1.f;
+    }
+    reinterpret_cast<SetFactor>(originalPower)(impl,edx,value);
+}
+void __fastcall ChaseGearing(void* impl,void* edx,float value) {
+    if(value>0.f && value<1.f && NeutralizeChase(impl)) {
+        static std::atomic<unsigned> reports{};
+        if(reports++<8) LOG("vehicle nitro: chase ratio %.3f -> stock",double(value));
+        value=1.f;
+    }
+    reinterpret_cast<SetFactor>(originalGearing)(impl,edx,value);
+}
+
 void NotePending(const BoostFrame& frame,const char* reason) {
     if(!frame.pending) return;
     AcquireSRWLockExclusive(&nitroLock);
@@ -96,6 +125,7 @@ bool BeginBoost(const BoostFrame& frame,uintptr_t havok,float speed,float limit,
         && now<nitro.pendingUntil && now-nitro.inputAt<=250;
     if(current) {
         nitro.pendingUntil=0;
+        nitro.startedAt=now;
         nitro.until=now+1000u*nitroSettings.burstSeconds;
         nitro.cooldownUntil=nitro.until+1000u*nitroSettings.cooldownSeconds;
         nitro.recoverUntil=nitro.until+NitroRecoveryMs;
@@ -291,12 +321,37 @@ bool Install(HMODULE module,PatchFn patch) {
         if(engine) aero=patch(base+layout->aero,aeroPro,sizeof aeroPro,reinterpret_cast<void*>(&Aero),&originalAero);
     }
     ready.store(ratio && engine && aero,std::memory_order_release);
+    if(aero) {
+        const uintptr_t power=image.steam?0x4aacf0:0x49d0c0, gearing=power+0x20;
+        constexpr uint8_t p[]={0xf3,0x0f,0x10,0x81,0xe0,1,0,0};
+        constexpr uint8_t g[]={0xf3,0x0f,0x10,0x81,0xdc,1,0,0};
+        constexpr uint8_t pTail[]={0xf3,0x0f,0x59,0x44,0x24,4,0xf3,0x0f,0x11,0x81,0xc4,1,0,0,0xc2,4,0};
+        constexpr uint8_t gTail[]={0x8b,0x81,0x84,1,0,0,0x8b,0x48,0x2c,0xf3,0x0f,0x59,0x44,0x24,4,0xf3,0x0f,0x11,0x41,0x10,0xc2,4,0};
+        chaseReady=image.Match(power,p) && image.Match(gearing,g)
+            && image.Match(power+8,pTail) && image.Match(gearing+8,gTail)
+            && patch(base+power,p,sizeof p,reinterpret_cast<void*>(&ChasePower),&originalPower)
+            && patch(base+gearing,g,sizeof g,reinterpret_cast<void*>(&ChaseGearing),&originalGearing);
+        LOG("vehicle nitro: chase factor guards=%d",int(chaseReady.load()));
+    }
     LOG("vehicle speed: guard=%d ratio=%d engine=%d aero=%d multiplier=1.30",int(verified),int(ratio),int(engine),int(aero));
     ReleaseSRWLockExclusive(&installLock);return Ready();
 }
 bool Ready(){return ready.load(std::memory_order_acquire);}
 void SetEnabled(bool value){enabled.store(value,std::memory_order_release);}
 bool NitroEnabled(){return Ready() && nitroEnabled.load(std::memory_order_relaxed);}
+// Begin the lift only once the aero callback has accepted the impulse.
+uint64_t LiftStart(uintptr_t havok,uintptr_t entity) {
+    if(!havok || !entity || nitroHavok.load()!=havok || !NitroEnabled())return 0;
+    const auto driver=vehicle_player::CurrentDriver();
+    AcquireSRWLockShared(&nitroLock);
+    const auto now=GetTickCount64();
+    const bool active=driver.havok==havok && driver.entity==entity &&
+        driver.serial==nitro.driver.serial && nitro.driver.havok==havok &&
+        !nitro.pendingUntil && now<nitro.until && now-nitro.inputAt<=250 && now-nitro.startedAt<1800;
+    const auto started=active?nitro.startedAt:0;
+    ReleaseSRWLockShared(&nitroLock);
+    return started;
+}
 void SetNitroSettings(NitroSettings settings) {
     settings.percent=std::clamp(settings.percent,10,100);
     settings.burstSeconds=std::clamp(settings.burstSeconds,5,30);

@@ -1,8 +1,8 @@
 # Native VR notebook layouts
 
-These XML files author fifteen native Magma pages: VR Settings, Comfort, Hands,
+These XML files author sixteen native Magma pages: VR Settings, Comfort, Hands,
 HUD and notebook, Reloading, Button mapping, Movement, Vehicles, Weapons and holsters, Picture and capture, Gameplay modifiers,
-Button guide, Sights and scopes, Enemy Alert Detection On GPS, and Nitro Boost. They contain widget declarations, layout, links, and texture **paths**.
+Button guide, Sights and scopes, Enemy Alert Detection On GPS, Nitro Boost and Mods. They contain widget declarations, layout, links, and texture **paths**.
 They do not contain extracted game textures, fonts, packages, or executable code.
 The native page adapter supplies the title, row labels, values, and callbacks.
 
@@ -24,12 +24,12 @@ this does not imply endorsement by FCSE's author.
   `FC2VR_HUD`, `FC2VR_RELOAD`, `FC2VR_BINDINGS`, `FC2VR_MOVEMENT`,
   `FC2VR_VEHICLES`, `FC2VR_WEAPONS`, `FC2VR_PICTURE`, `FC2VR_GAMEPLAY`,
   `FC2VR_BTNHELP`, `FC2VR_SIGHTS`, `FC2VR_GPS`, and `FC2VR_NITRO`. The legacy `MAINMENU_FC2VR_PAGE_PC` registry
-  remains an alias for the root only. All fifteen names fit in 15 bytes.
+  remains an alias for the root only. All sixteen names fit in 15 bytes.
 - Each page has its own authored elements, label-list FullLink, and value/slider
   FullLinks. Control instances duplicate their `common.mgb` templates rather
   than sharing live controls with another page. This gives each submenu its own
   native widget storage; the runtime adapter still owns navigation and values.
-- Pool reservations scale with the fifteen authored pages to preserve the original
+- Pool reservations scale with the sixteen authored pages to preserve the original
   per-page allocation headroom during native package construction.
 - Each page also owns a plain `FCVR_NOTE` text element. It uses the installed notebook font and sits outside the focus list for instructions and the button guide.
 - Label list: `SETTING_LABEL_LIST`, resolving through `p_menu_nav` to the game's
@@ -76,7 +76,7 @@ stay outside this Git working tree:
 - `notebook_strings_generated.h` defines the language IDs and sorted label table.
 - `notebook_assets_generated.h` embeds the packages. `GetPackage(wide, language)`
   returns the matching bytes for the current session.
-- `manifest.json` records the compiler revision, fifteen page names, the label
+- `manifest.json` records the compiler revision, sixteen page names, the label
   table hash and the source and binary hashes of every layout.
 
 ## Updating a translation
@@ -103,7 +103,7 @@ Add the generated directory to the native mod's include search path. The header
 uses C++17 inline constants; nothing is loaded from disk when opening the page.
 
 Validation covers the authored widget ABI on every page, independent page-local
-control links, both layout variants, all fifteen page registries, local link
+control links, both layout variants, all sixteen page registries, local link
 resolution, format parsing, and byte-identical binary/XML/binary
 roundtrips. This establishes package integrity, **not** actual in-headset layout,
 native Back behavior, slider/controller navigation, or compatibility with every

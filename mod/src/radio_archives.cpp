@@ -1,3 +1,4 @@
+#include "gear_resource.h"
 #include "radio_archives.h"
 #include "game_language.h"
 #include "common/radio_archive.h"
@@ -238,6 +239,15 @@ ArchivedAnnouncement LoadClip(const ClipSpec& spec,GameArchive& worlds,GameArchi
     return {spec.name,uint32_t(rate),std::vector<int16_t>(pcm.get(),pcm.get()+frames)};
 }
 } // namespace
+
+bool LoadWatchAssets(const std::wstring& bin,Bytes& mesh,Bytes& dial,Bytes& strap) {
+    mesh=gear::Resource(801);
+    if(mesh.size()!=117878)return false;
+    GameArchive worlds(Parent(bin)+L"\\Data_Win32\\worlds","worlds");
+    dial=worlds.Read(0x674a7b6c,"watchdial01_d_mip0");
+    strap=worlds.Read(0xe8d22a09,"c_reuben_glasseswatch_d");
+    return !dial.empty() && !strap.empty();
+}
 
 std::vector<ArchivedAnnouncement> LoadGameAnnouncements(const std::wstring& bin) {
     const auto game=Parent(bin);

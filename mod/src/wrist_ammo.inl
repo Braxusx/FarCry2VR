@@ -3,17 +3,23 @@
 namespace wrist_ammo {
 using Microsoft::WRL::ComPtr;
 struct Panel { V3 center{},right{},up{}; float width=0; };
+struct Watch {
+    Panel face{};
+    V3 normal{};
+    float seconds{},turn{};
+    bool gripping{};
+};
 struct MapPanels {
     Panel clock{},health{};
     bool Visible() const {return clock.width>0 || health.width>0;}
 };
 static constexpr float FirearmAspect=float(xr::WAmmoH)/xr::WAmmoW;
 struct Params {
-    float center[4],right[4],up[4],distance[4],depthMapping[4];
+    float center[4],right[4],up[4],distance[4],depthMapping[4],watch[4],front[4],lighting[4];
 };
 static const char shader[]=R"(
 cbuffer PanelData : register(b0) {
-    float4 center, right, up, distanceToEye, depthMapping;
+    float4 center, right, up, distanceToEye, depthMapping, watch, front, lighting;
 }
 Texture2D<float> scene : register(t0);
 Texture2D<float4> digits : register(t1);
@@ -27,10 +33,87 @@ Pixel VS(uint vertex:SV_VertexID) {
     p.distance=distanceToEye.x+dot(xy,distanceToEye.yz);
     return p;
 }
-float4 PS(Pixel p):SV_Target {
+void SceneClip(Pixel p) {
     float z=scene.Load(int3(p.position.xy*depthMapping.xy,0))*depthMapping.z;
     if(z>0) clip(z-p.distance+depthMapping.w);
+}
+float4 PS(Pixel p):SV_Target {
+    SceneClip(p);
     return digits.Sample(linearClamp,p.uv);
+}
+Texture2D<float4> leather : register(t2);
+struct ModelPixel {
+    float4 position:SV_Position;
+    float2 uv:TEXCOORD0;
+    float distance:TEXCOORD1;
+    float3 n:TEXCOORD2;
+    nointerpolation float part:TEXCOORD3;
+};
+float2 Turn(float2 a,float angle) {
+    float c=cos(angle),s=sin(angle);
+    return float2(a.x*c+a.y*s,a.y*c-a.x*s);
+}
+ModelPixel WatchVS(float4 vertex:POSITION,float2 uv:TEXCOORD0,float3 normal:NORMAL) {
+    float part=vertex.w;
+    float3 v=vertex.xyz;
+    float angle=0;
+    if(part==3 || part==4) {
+        angle=6.2831853*frac(watch.x/(part==3?43200:3600));
+        v.y-=.010613935;
+    } else if(part==5) angle=.4474;
+    else if(part>=6 && part<=8) {
+        angle=watch.y;
+        v.y-=.003205585;
+    }
+    v.xz=Turn(v.xz,angle);
+    normal.xz=Turn(normal.xz,angle);
+    if(part==5)v+=float3(-.02135677,-.00334787,.01043321);
+    float3 offset=float3(v.x,v.z,-v.y-.010613935);
+    // On the back of the left wrist, the thumb is toward six o'clock.
+    // Ease the band outward at the bend, keeping the lugs and underside fixed.
+    if(part==9 && watch.z>0) {
+        float bend=smoothstep(.007,.027,v.y)*smoothstep(.015,.032,-v.z);
+        offset.y-=.004*bend;
+    }
+    ModelPixel p;
+    p.position=center+right*offset.x+up*offset.y+front*offset.z;
+    p.distance=distanceToEye.x+dot(offset,distanceToEye.yzw);
+    p.n=float3(normal.x,normal.z,-normal.y);
+    p.uv=uv;p.part=part;
+    return p;
+}
+float4 WatchPS(ModelPixel p):SV_Target {
+    float depth=scene.Load(int3(p.position.xy*depthMapping.xy,0))*depthMapping.z;
+    if(depth>0)clip(depth-p.distance+.001);
+    float3 n=normalize(p.n);
+    // Subtle local relief on the matte finish. Keep the luminous markings independent.
+    float diffuse=.70+.30*saturate(dot(n,float3(-.52,.57,.63)));
+    float3 color;
+    if(p.part==9) {
+        float grain=dot(leather.Sample(linearClamp,p.uv).rgb,float3(.299,.587,.114));
+        color=float3(.93,.96,1.0)*(.026+.33*grain)*diffuse;
+    } else if(p.part==1 || p.part==3 || p.part==4 || p.part==7) {
+        float4 texel=digits.Sample(linearClamp,frac(p.uv));
+        float3 dial=texel.rgb*float3(.54,.75,1.14)+float3(0,.008,.028);
+        float3 lume=float3(.11*texel.r,.92*texel.g,.51*texel.g)*texel.g;
+        color=lerp(float3(.053,.059,.071)*diffuse,lerp(dial,lume,smoothstep(.10,.39,texel.g)),texel.a);
+        if(p.part==7)color=lerp(float3(.05,.06,.08)*diffuse,float3(1,.56,.14),texel.a);
+    } else if(p.part==6) {
+        color=float3(.058,.062,.072)*diffuse;
+    } else {
+        float variation=.92+.08*sin(110*p.uv.x)*sin(121*p.uv.y);
+        float3 finish=p.part==8?float3(.035,.056,.112):float3(.084,.089,.099);
+        color=finish*variation*diffuse+.036*pow(saturate(dot(n,lighting.xyz)),8);
+    }
+    // The watch is composited after world lighting. Against blue night shadows
+    // neutral charcoal reads as brown. Adapt only the housing and strap, using
+    // the same live clock for both eyes, independent of the selected wait.
+    if(p.part!=1 && p.part!=3 && p.part!=4 && p.part!=7) {
+        float hour=watch.x/3600.0;
+        float daylight=smoothstep(5.0,7.0,hour)*(1.0-smoothstep(18.0,20.0,hour));
+        color*=lerp(float3(.46,.54,.76),float3(1,1,1),daylight);
+    }
+    return float4(color,1);
 }
 // The held screen's final tile uses the world overlay pass. The wrist HUD's
 // linear depth texture can describe a different pass at the same pixel.
@@ -40,7 +123,9 @@ float4 HandheldPS(Pixel p):SV_Target {
     return ink;
 })";
 
+#include "watch_model.inl"
 struct Graphics {
+    WatchModel model;
     ComPtr<ID3D10VertexShader> vs;
     ComPtr<ID3D10PixelShader> ps, handheldPs;
     ComPtr<ID3D10Query> handheldSamples[2];
@@ -85,9 +170,9 @@ template<unsigned Width,unsigned Height> struct Artwork {
 static Artwork<xr::WAmmoW,xr::WAmmoH> firearm;
 static Artwork<64,256> slider,radioButtons;
 static Artwork<48,48> radioToggle;
-static Artwork<16,12> pursuitCar,pursuitPistol;
-static void SetPursuitArtwork(Artwork<16,12>& artwork,const char* const (&rows)[12]) {
-    static constexpr uint32_t outline=0xff230b12, paint=0xff3429f2, glass=0xffdaf6ff;
+static Artwork<16,12> pursuitCar,pursuitBoat,pursuitPistol,quietPistol,investigationPistol;
+static void SetPursuitArtwork(Artwork<16,12>& artwork,const char* const (&rows)[12],uint32_t paint=0xff3429f2) {
+    static constexpr uint32_t outline=0xff230b12, glass=0xffdaf6ff;
     for(unsigned y=0;y<12;++y) for(unsigned x=0;x<16;++x) {
         const char c=rows[y][x];
         artwork.pixels[y*16+x]=c=='#'?outline:c=='r'?paint:c=='w'?glass:0;
@@ -123,8 +208,25 @@ static void InitPursuitArtwork() {
         ".####...........",
         "................",
     };
+    static constexpr const char* boat[]{
+        "..####..........",
+        ".#rrrr#.........",
+        "#rw##wr#........",
+        "#r#rr#r#..##....",
+        "#rw##wr#..#r#...",
+        ".#rrrr#..#rr#...",
+        "..#rr#...#rr####",
+        "##rrrrrrrrrrrrr#",
+        "#rrrrrrrrrrrrr#.",
+        ".##rrrrrrrrrr#..",
+        "...##########...",
+        "................",
+    };
+    SetPursuitArtwork(pursuitBoat,boat);
     SetPursuitArtwork(pursuitCar,car);
     SetPursuitArtwork(pursuitPistol,pistol);
+    SetPursuitArtwork(investigationPistol,pistol,0xff18eaff);
+    SetPursuitArtwork(quietPistol,pistol,0xff42f235);
 }
 static constexpr int RadioTitleWidth=624,RadioTitleHeight=96;
 static constexpr float RadioTitleAspect=float(RadioTitleHeight)/RadioTitleWidth;
@@ -165,7 +267,7 @@ static bool Init(ID3D10Device* dev) {
     mask.VS=mask.GS=mask.PS=mask.IAInputLayout=mask.IAPrimitiveTopology=mask.OMRenderTargets=1;
     mask.OMDepthStencilState=mask.OMBlendState=mask.RSViewports=mask.RSRasterizerState=1;
     mask.VSConstantBuffers[0]=mask.PSConstantBuffers[0]=mask.PSSamplers[0]=1;
-    mask.PSShaderResources[0]=3;
+    mask.PSShaderResources[0]=7;mask.IAVertexBuffers[0]=1;
     firearm.Reset();grenade.Reset();mapClock.Reset();mapHealth.Reset();slider.Reset();radioButtons.Reset();radioToggle.Reset();radioTitle.Reset();InitPursuitArtwork();
     g.ready=create && SUCCEEDED(create(dev,&mask,&g.saved))
         && SUCCEEDED(dev->CreateVertexShader(v->GetBufferPointer(),v->GetBufferSize(),&g.vs))
@@ -178,6 +280,20 @@ static bool Init(ID3D10Device* dev) {
     if(g.ready && SUCCEEDED(dev->CreatePixelShader(h->GetBufferPointer(),h->GetBufferSize(),&g.handheldPs))) {
         const D3D10_QUERY_DESC query{D3D10_QUERY_OCCLUSION,0};
         for(auto& samples:g.handheldSamples) dev->CreateQuery(&query,&samples);
+    }
+    if(g.ready) {
+        ComPtr<ID3D10Blob> wc,wp;
+        auto& model=g.model;
+        if(SUCCEEDED(compile(shader,sizeof shader-1,"watch",nullptr,nullptr,"WatchVS","vs_4_0",0,0,&wc,nullptr))
+            && SUCCEEDED(compile(shader,sizeof shader-1,"watch",nullptr,nullptr,"WatchPS","ps_4_0",0,0,&wp,nullptr))) {
+            D3D10_INPUT_ELEMENT_DESC elements[]{
+                {"POSITION",0,DXGI_FORMAT_R32G32B32A32_FLOAT,0,0,D3D10_INPUT_PER_VERTEX_DATA,0},
+                {"TEXCOORD",0,DXGI_FORMAT_R32G32_FLOAT,0,16,D3D10_INPUT_PER_VERTEX_DATA,0},
+                {"NORMAL",0,DXGI_FORMAT_R32G32B32_FLOAT,0,24,D3D10_INPUT_PER_VERTEX_DATA,0}};
+            dev->CreateInputLayout(elements,3,wc->GetBufferPointer(),wc->GetBufferSize(),&model.layout);
+            dev->CreateVertexShader(wc->GetBufferPointer(),wc->GetBufferSize(),&model.vs);
+            dev->CreatePixelShader(wp->GetBufferPointer(),wp->GetBufferSize(),&model.ps);
+        }
     }
     LOG("wrist ammo: depth-tested panel %s",g.ready?"ready":"unavailable");
     return g.ready;
@@ -196,10 +312,11 @@ static bool PrepareEye(bool usesSceneDepth=true) {
     return true;
 }
 static void Draw(const Panel& weapon,const Panel& throwable,const Panel& volume,const Panel& buttons,const Panel& toggle,const Panel& title,
+        const Watch& watch,
         const MapPanels& map,const arms::GpsPursuitMarker* markers,unsigned markerCount,const float* vp,V3 eye,V3 forward,float farPlane,int eyeIndex) {
     const bool handheld=markerCount && markers[0].handheld;
     const bool usesSceneDepth=g_eyeLinTex && (!handheld || markers[0].worldDepth || map.Visible() || weapon.width>0 || throwable.width>0
-        || volume.width>0 || buttons.width>0 || toggle.width>0 || title.width>0);
+        || volume.width>0 || buttons.width>0 || toggle.width>0 || title.width>0 || watch.face.width>0);
     if((!handheld && !usesSceneDepth) || !PrepareEye(usesSceneDepth)) return;
     auto& g=gpu;
     D3D10_TEXTURE2D_DESC color{},depth{};
@@ -230,11 +347,47 @@ static void Draw(const Panel& weapon,const Panel& throwable,const Panel& volume,
         data.depthMapping[0]=float(depth.Width)/color.Width;data.depthMapping[1]=float(depth.Height)/color.Height;
         data.depthMapping[2]=dlssfc2::LinearDepthScale(farPlane);
         data.depthMapping[3]=.001f;
+
         g_dev10->UpdateSubresource(g.constants.Get(),0,nullptr,&data,0,0);
         g_dev10->PSSetShaderResources(1,1,&ink);
         g_dev10->Draw(4,0);
     };
     if(usesSceneDepth) {
+        auto& m=g.model;
+        if(watch.face.width>0 && m.Prepare(g_dev10,color)) {
+            const auto& f=watch.face;
+            Params data{};
+            for(int i=0;i<4;i++) {
+                const V3 col{vp[i],vp[i+4],vp[i+8]};
+                data.center[i]=Dot(f.center,col)+vp[i+12];
+                data.right[i]=Dot(f.right,col);data.up[i]=Dot(f.up,col);data.front[i]=Dot(watch.normal,col);
+            }
+            data.distance[0]=Dot(f.center-eye,forward);
+            data.distance[1]=Dot(f.right,forward);data.distance[2]=Dot(f.up,forward);data.distance[3]=Dot(watch.normal,forward);
+            data.depthMapping[0]=float(depth.Width)/color.Width;data.depthMapping[1]=float(depth.Height)/color.Height;
+            data.depthMapping[2]=dlssfc2::LinearDepthScale(farPlane);
+            data.watch[0]=watch.seconds;data.watch[1]=watch.turn;
+            data.watch[2]=wristwatch::OnTop()?1.f:0.f;
+            const V3 light=Norm(V3{.35f,-.4f,1.f});
+            data.lighting[0]=Dot(f.right,light);data.lighting[1]=Dot(f.up,light);data.lighting[2]=Dot(watch.normal,light);
+            g_dev10->UpdateSubresource(g.constants.Get(),0,nullptr,&data,0,0);
+            g_dev10->ClearDepthStencilView(m.depth.Get(),D3D10_CLEAR_DEPTH,1,0);
+            g_dev10->OMSetRenderTargets(1,g.target.GetAddressOf(),m.depth.Get());
+            g_dev10->OMSetDepthStencilState(m.test.Get(),0);
+            g_dev10->IASetInputLayout(m.layout.Get());
+            UINT stride=sizeof(WatchModel::Vertex),offset=0;
+            g_dev10->IASetVertexBuffers(0,1,m.vertices.GetAddressOf(),&stride,&offset);
+            g_dev10->IASetPrimitiveTopology(D3D10_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            g_dev10->VSSetShader(m.vs.Get());g_dev10->PSSetShader(m.ps.Get());
+            ID3D10ShaderResourceView* maps[]{m.dial.Get(),m.strap.Get()};
+            g_dev10->PSSetShaderResources(1,2,maps);
+            g_dev10->Draw(7809,0);
+            if(Dot(eye-f.center,watch.normal)>.01f && data.distance[0]>.03f)wristwatch::MarkDrawn();
+            g_dev10->OMSetRenderTargets(1,g.target.GetAddressOf(),nullptr);
+            g_dev10->OMSetDepthStencilState(g.noDepth.Get(),0);
+            g_dev10->IASetInputLayout(nullptr);g_dev10->IASetPrimitiveTopology(D3D10_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+            g_dev10->VSSetShader(g.vs.Get());g_dev10->PSSetShader(g.ps.Get());
+        }
         if(weapon.width>0) drawPanel(weapon,FirearmAspect,firearm.Bind(g_dev10));
         if(throwable.width>0) drawPanel(throwable,float(xr::GrenH)/xr::GrenW,grenade.Bind(g_dev10));
         if(volume.width>0)drawPanel(volume,4,slider.Bind(g_dev10));
@@ -266,9 +419,6 @@ static void Draw(const Panel& weapon,const Panel& throwable,const Panel& volume,
             reported=passed!=0;
         }
     }
-    ID3D10ShaderResourceView* pistol=nullptr;
-    for(unsigned i=0;car && i<markerCount;++i)
-        if(markers[i].onFoot) { pistol=pursuitPistol.Bind(g_dev10); break; }
     for(unsigned i=0;car && i<markerCount;++i) {
         const auto& marker=markers[i];
         V3 center{marker.center[0],marker.center[1],marker.center[2]};
@@ -280,7 +430,7 @@ static void Draw(const Panel& weapon,const Panel& throwable,const Panel& volume,
         center=center+normal*(facing*surfaceOffset);
         const bool measure=handheld && samples && !pending && !reported && g.handheldAttempts[eyeIndex]<8;
         if(measure) samples->Begin();
-        drawPanel({center,right,up,marker.width},.75f,marker.onFoot ? pistol : car);
+        drawPanel({center,right,up,marker.width},.75f,marker.onFoot ? (marker.alerted ? pursuitPistol : marker.yellow ? investigationPistol : quietPistol).Bind(g_dev10) : marker.boat ? pursuitBoat.Bind(g_dev10) : car);
         if(measure) {
             samples->End();
             pending=true;

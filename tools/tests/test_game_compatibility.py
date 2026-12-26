@@ -167,7 +167,7 @@ def main():
     catalog = (Path(__file__).resolve().parents[2] / "launcher/src/assets/catalog.cpp").read_text()
     assets = dict(re.findall(r'\{"(fc2vr_[^"]+\.(?:bin|wav))",\s*\d+,\s*"([a-f0-9]{64})"', catalog))
     source_ids = {int(i, 16) for i in re.findall(r'\{"[^"]+", (0x[0-9a-f]+)u,', catalog)}
-    assert len(assets) == 21 and source_ids
+    assert len(assets) == 22 and "fc2vr_nitro_start.wav" in assets and source_ids
     sound = 0xb83d7f2f
     assert sound in source_ids
     with tempfile.TemporaryDirectory(prefix="fc2-compat-") as tmp:

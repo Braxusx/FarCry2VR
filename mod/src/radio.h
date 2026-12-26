@@ -19,6 +19,11 @@ int Activate(Action action);
 bool ControlsEnabled();
 void SetControlsEnabled(bool enabled);
 bool Powered();
+void SetAfterExit(bool);
+bool TrackVehicle();
+void PublishVehicle(float metres,const float* position);
+void UpdateListener(const float* head,const float* right,const float* forward);
+void ClearVehicle(bool destroyed=false);
 // The worker requests priority only after it has audio buffered. The game
 // thread acknowledges that the native music gain has been lowered.
 bool MusicPriorityRequested();
@@ -31,6 +36,6 @@ int TrackCount();  // Negative while unavailable or scanning. Zero means the sca
 // vehicleSeat: the action map is a driver or passenger seat. paused: menu, loading or cutscene.
 // stickAllowed: the right stick belongs to the radio gesture now (driver seat, live input).
 // Returns 1 next track, -1 previous track, 2 radio on, 3 radio off (for haptics), 0 otherwise.
-int Update(int seatMode, bool vehicleSeat, bool paused, bool stickAllowed, float stickX, float stickY, uint64_t nowMs);
+int Update(int seatMode, bool vehicleSeat, bool paused, bool stickAllowed, float stickX, float stickY, uint64_t nowMs, bool transition=false);
 bool StickClaimed();                               // a radio hold is in progress (keep the stick off steering)
 }

@@ -148,6 +148,7 @@ struct HandState {
     bool fitInputsActive=false;
     float trigger = 0, squeeze = 0;
     XrVector2f stick{ 0, 0 };
+    XrVector2f walkOnly{}; // Live on-foot axes during a peer profile reset. Never buttons.
     uint32_t extraButtons = 0; // Frame D-pad left/right, right X/Y, bumpers and View
     bool frameLayout = false, indexLayout = false;
     bool stickClick = false, btn1 = false /* A or X */, btn2 = false /* B or Y */, menu = false /* left only */;

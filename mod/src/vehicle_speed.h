@@ -12,6 +12,7 @@ bool Install(HMODULE,PatchFn);
 bool Ready();
 void SetEnabled(bool);
 bool NitroEnabled();
+uint64_t LiftStart(uintptr_t havok,uintptr_t entity);
 struct NitroSettings {
     bool enabled=false;
     int percent=50, burstSeconds=10, cooldownSeconds=30;

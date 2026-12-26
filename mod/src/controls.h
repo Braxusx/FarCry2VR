@@ -78,6 +78,7 @@ struct DirectWheelPose {
     uintptr_t vehicle=0;
     uint64_t hold=0;
     float degrees=0;
+    bool tiller=false;
 };
 bool ReadDirectWheel(DirectWheelPose& pose);
 void PublishWheelRim(uintptr_t vehicle,const fc2vr::authority::Stamp& source,const fc2vr::wheel::Rim& rim);
@@ -103,6 +104,7 @@ bool MonocularOut();              // the monocular is out (the game's aim button
 bool FlashlightOn();
 bool TakeShadowTestToggle();     // render thread: consume a fresh request before drawing either eye
 bool TakeRecenterRequest();      // Once per completed controller recenter chord
+bool TakeBodyResetRequest();
 bool MonocularAtFace();           // ... and held at the eye: scope view, the trigger tags       // the right controller's trigger (0..1), last frame
 void CaptureAlignmentInput(bool on);
 void SetMenuMode(bool on);
@@ -127,6 +129,9 @@ float TurnSpeed();
 float TurnExtra();               // v224: extra turn the mod adds (stick direction x speed above 1)
 void SetWatchActive();           // the safehouse watch is in its time-setting mode (call every frame it is)
 bool WatchActive();
+bool BedWatchControls(); // Exact native watch action map, without the stick debounce.
+bool RadioSeat();
+uint64_t OccupiedSeatKey();
 void* MountedVehicleHandle(void* pawn); // borrowed, native game thread only
 bool PlayerVehicleTrackingAvailable();
 void PublishPlayerVehicle(void* pawn,bool allowed); // native camera tick only
@@ -144,6 +149,7 @@ bool HandPresentationControls();  // visual alignment, including peaceful on-foo
 bool FreecamControls();
 bool WalkingBriefing();          // peaceful on-foot interiors with native movement and Use
 bool OwnsPhysicalCrouch(uintptr_t pawnData);
+void RequestStandingReset();
 void ApplyPhysicalCrouch(void* pawn,uint8_t* playerData,bool tracked,float drop);
 void ApplyBriefingCrouch(void* pawn,uint8_t* playerData);
 bool WeaponSwapAiming();

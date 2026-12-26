@@ -18,6 +18,9 @@ static constexpr uint32_t kLocalMap[][2] = {
     {0x0007d8b0,0x0007e1b0},
     {0x0007d8c0,0x0007e1c0},
     {0x0007d980,0x0007e280},
+    {0x00087c22,0x000886f2}, // 1.2.6 interaction profile
+    {0x00088271,0x00088d41}, // 1.2.6 interaction profile
+    {0x000896c9,0x0008a2f9}, // 1.2.6 interaction profile
     {0x0008a520,0x0008b1e0},
     {0x0009c630,0x0009d3c0},
     {0x0009d640,0x0009e460},
@@ -53,6 +56,9 @@ static constexpr uint32_t kLocalMap[][2] = {
     {0x0014d24f,0x0014dc2f},
     {0x0014d925,0x0014e305},
     {0x0014d93a,0x0014e31a},
+    {0x00153b56,0x00154536}, // 1.2.6 interaction profile
+    {0x00153c4a,0x0015462a}, // 1.2.6 interaction profile
+    {0x00153cf0,0x001546d0}, // 1.2.6 interaction profile
     {0x00187990,0x00189d40}, // native navbar action
     {0x001926d0,0x00194900},
     {0x00192c16,0x00194e46},
@@ -99,6 +105,10 @@ static constexpr uint32_t kLocalMap[][2] = {
     {0x0043b7e0,0x00449530},
     {0x0043b920,0x00449550},
     {0x0044dfc0,0x0045bb70},
+    {0x00458e50,0x00466b00}, // 1.2.6 interaction profile
+    {0x00459b00,0x004677b0}, // 1.2.6 interaction profile
+    {0x00459b15,0x004677c5}, // 1.2.6 interaction profile
+    {0x00459bfa,0x004678aa}, // 1.2.6 interaction profile
     {0x004801a0,0x0048dd30},
     {0x0048529d,0x00492e4d},
     {0x00485901,0x004934f1},
@@ -110,10 +120,12 @@ static constexpr uint32_t kLocalMap[][2] = {
     {0x004b9e49,0x004c7509},
     {0x004c4600,0x004d1d90},
     {0x004cfd30,0x004dd4f0},
+    {0x004d20c0,0x004df830}, // 1.2.6 interaction profile
     {0x004d2a40,0x004e01b0},
     {0x004d2a50,0x004e01c0},
     {0x004d5530,0x004e2cc0},
     {0x004dd270,0x004eaa80},
+    {0x00504e07,0x00513057}, // 1.2.6 interaction profile
     {0x0050afc9,0x00518fe9},
     {0x0050d290,0x0051b230},
     {0x0050d2f1,0x0051b291},
@@ -124,6 +136,11 @@ static constexpr uint32_t kLocalMap[][2] = {
     {0x00511990,0x0051f920},
     {0x005182f0,0x005261b0},
     {0x0051836b,0x0052622b},
+    {0x00521d50,0x0052fd00}, // 1.2.6 interaction profile
+    {0x00523d70,0x00531cf0}, // 1.2.6 interaction profile
+    {0x0052416b,0x005320eb}, // 1.2.6 interaction profile
+    {0x00524630,0x005325b0}, // 1.2.6 interaction profile
+    {0x00524e52,0x00532dd2}, // 1.2.6 interaction profile
     {0x00545663,0x00553533},
     {0x00545871,0x00553741},
     {0x0056f500,0x0057cf70},
@@ -171,6 +188,7 @@ static constexpr uint32_t kLocalMap[][2] = {
     {0x00813340,0x00820100},
     {0x00813390,0x00820150},
     {0x00814400,0x008211c0},
+    {0x0086a200,0x004dd1d0}, // 1.2.6 interaction profile
     {0x00871ec0,0x0087ed50},
     {0x00a85110,0x00a963a0},
     {0x00a8b450,0x00a9c470}, // Magma list cell at point
@@ -209,7 +227,9 @@ static constexpr uint32_t kLocalMap[][2] = {
     {0x00d9f810,0x00e25be8}, // CWeaponIEDStrategy primary vtable
     {0x00d9fc00,0x00e25ff0},
     {0x00d9fc8c,0x00e2607c},
+    {0x00ddd540,0x00e65830}, // 1.2.6 interaction profile
     {0x00ddd6c0,0x00e659b0},
+    {0x00ddef00,0x00e67208}, // 1.2.6 interaction profile
     {0x00ddf088,0x00e67390},
     {0x00de9180,0x00e716e0},
     {0x00dea4ac,0x00e729dc},
@@ -225,19 +245,25 @@ static constexpr uint32_t kLocalMap[][2] = {
     {0x00eef898,0x00f968a0},
     {0x00eef978,0x00f96980},
     {0x00ef0720,0x00f97728},
+    {0x00ef0f04,0x00f97f0c}, // 1.2.6 interaction profile
     {0x00f239d1,0x00fd42d1},
     {0x00f2d948,0x00fde248},
     {0x00f2d95c,0x00fde25c},
     {0x00f2d960,0x00fde260},
     {0x00f2d978,0x00fde278},
+    {0x00f2d998,0x00fde298}, // 1.2.6 interaction profile
+    {0x00f2d9b0,0x00fde2b0}, // 1.2.6 interaction profile
     {0x00f2e01c,0x00fde91c},
     {0x00f2e02c,0x00fde92c},
     {0x00f2e43c,0x00fded3c}, // native message box manager singleton
     {0x00f2f07c,0x00fdf97c},
     {0x00f2f090,0x00fdf990},
     {0x00f32878,0x00fe3178},
+    {0x01561350,0x01611f60}, // 1.2.6 interaction profile
+    {0x015630a4,0x01613cb4}, // 1.2.6 interaction profile
     {0x01593b68,0x01644778},
     {0x01594270,0x01644e80},
+    {0x01595004,0x01645c24}, // 1.2.6 interaction profile
     {0x01595228,0x01645e48},
 };
 struct LocalGuard { uint32_t rva; unsigned size; const char* gog; const char* steam; const char* relocations; };

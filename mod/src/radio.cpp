@@ -4,6 +4,8 @@
 #include "radio_archives.h"
 #include "log.h"
 #include "common/radio_dial.h"
+#include "common/radio_exterior.h"
+#include "common/radio_spatial.h"
 #include <windows.h>
 #include <objbase.h>
 #include <mfapi.h>
@@ -165,15 +167,20 @@ struct Output {
         if (!client || FAILED(client->GetCurrentPadding(&padding))) return -1;
         return int(frames - padding);
     }
-    bool Write(const float* data, UINT32 n, float volume) {
+    float previousVolume=-1.f;
+    fc2vr::radio::SpatialMix spatial;
+    bool Write(const float* data, UINT32 n, float volume,bool outside,fc2vr::radio::Direction direction) {
         BYTE* p = nullptr;
         if (FAILED(render->GetBuffer(n, &p))) return false;
         float* out = reinterpret_cast<float*>(p);
-        for (UINT32 i = 0; i < n * 2; ++i) out[i] = data[i] * volume;
+        // Interpolate gain per stereo frame to avoid clicks between position samples.
+        if(previousVolume<0) previousVolume=volume;
+        spatial.Render(out,data,n,rate,outside,direction,previousVolume,volume);
+        previousVolume=volume;
         return SUCCEEDED(render->ReleaseBuffer(n, 0));
     }
     void Pause() { if (client && running) { client->Stop(); running = false; } }
-    void Flush() { if (client) { Pause(); client->Reset(); } }
+    void Flush() { if (client) { Pause(); client->Reset(); } spatial={}; }
 };
 
 // ---- decoder: Media Foundation source reader, any channel layout to stereo float ----------
@@ -319,9 +326,19 @@ TrackChange TakeTrackChange() {
     ReleaseSRWLockExclusive(&g_trackChangeLock);
     return change;
 }
-std::atomic<bool> g_power{false}, g_inVehicle{false}, g_paused{false}, g_quit{false}, g_claimed{false};
+std::atomic<bool> g_power{false}, g_quit{false}, g_claimed{false};
+enum class Playback { Silent, Paused, Cabin, Exterior };
+std::atomic<Playback> g_playback{Playback::Silent};
 std::atomic<bool> g_controlsEnabled{true}, g_rearmStick{false};
 std::atomic<float> g_volume{.6f};
+std::atomic<bool> g_afterExit{false};
+std::atomic<float> g_exteriorGain{0};
+SRWLOCK g_sourceLock=SRWLOCK_INIT;
+fc2vr::radio::Point g_car{};
+std::atomic<float> g_pan{0},g_rear{0};
+std::atomic<uint64_t> g_listenerTick{0};
+std::atomic<uint64_t> g_sourceTick{0};
+fc2vr::radio::ExteriorRoute g_route;
 std::atomic<bool> g_musicPriority{false};
 std::atomic<bool> g_nativeMusicWaiting{false};
 std::atomic<uint64_t> g_lastUpdate{0};   // the game stopped polling input (alt-tab, freeze): fall silent
@@ -427,10 +444,15 @@ DWORD WINAPI Run(LPVOID) {
         // unsigned subtraction report a stale poll when it just happened.
         const uint64_t lastUpdate = g_lastUpdate.load();
         const uint64_t inputAge = GetTickCount64() - lastUpdate;
+        const auto playback=g_playback.load();
+        const auto sourceTick=g_sourceTick.load();
+        const bool outside=playback==Playback::Exterior && g_afterExit.load() && sourceTick
+            && GetTickCount64()-sourceTick<=750;
+        const float gain=outside ? g_exteriorGain.load() : 1.f;
         const char* pauseReason = !ControlsEnabled() ? "radio controls disabled" :
             !g_power.load() ? "power off" :
-            !g_inVehicle.load() ? "outside vehicle" :
-            g_paused.load() ? "menu, loading or cutscene" :
+            playback==Playback::Paused ? "menu, loading or cutscene" :
+            playback!=Playback::Cabin && !outside ? "outside vehicle" :
             inputAge > 750 ? "input poll expired" : nullptr;
         if (pauseReason) {
             if (out.running)
@@ -462,9 +484,11 @@ DWORD WINAPI Run(LPVOID) {
             g_musicPriority.store(false);
             continue;
         }
+        const bool audible=gain>0.f;
+        if(out.running) g_musicPriority.store(audible);
         if (!out.running && UINT32(space) < out.frames) {
-            g_musicPriority.store(true);
-            if (g_nativeMusicWaiting.load()) { Sleep(5); continue; }
+            g_musicPriority.store(audible);
+            if (audible && g_nativeMusicWaiting.load()) { Sleep(5); continue; }
             if (FAILED(out.client->Start())) {
                 interrupted = true;
                 out.Close();
@@ -497,11 +521,20 @@ DWORD WINAPI Run(LPVOID) {
             continue;
         }
         UINT32 room = UINT32(space);
-        const float volume = g_volume.load();
+        // Limit queued audio during head tracking without resetting the device.
+        if(g_afterExit.load()) {
+            const UINT32 queued=out.frames-room;
+            const UINT32 goal=std::max<UINT32>(1024,out.rate/20);
+            room=std::min(room,goal>queued ? goal-queued : 0u);
+        }
+        fc2vr::radio::Direction direction{};
+        if(outside && GetTickCount64()-g_listenerTick.load()<250)
+            direction={g_pan.load(),g_rear.load()};
+        const float volume = g_volume.load()*gain;
         while (room >= 256) {
             const UINT32 n = dec.Read(mix.data(), std::min<UINT32>(room, 4096));
             if (!n) { draining = true; break; }
-            if (!out.Write(mix.data(), n, volume)) {
+            if (!out.Write(mix.data(), n, volume,outside,direction)) {
                 interrupted = true;
                 out.Close();
                 g_musicPriority.store(false);
@@ -573,6 +606,39 @@ void SetControlsEnabled(bool enabled) {
     g_controlsEnabled.store(enabled);
 }
 bool Powered() { return ControlsEnabled() && g_power.load(); }
+void SetAfterExit(bool enabled) {
+    g_afterExit.store(enabled);
+    if(!enabled) g_sourceTick.store(0);
+    LOG("radio: after exit=%d",int(enabled));
+}
+bool TrackVehicle() { return g_afterExit.load() && Powered() && g_count.load()>0; }
+void PublishVehicle(float metres,const float* position) {
+    AcquireSRWLockExclusive(&g_sourceLock);
+    g_car={position[0],position[1],position[2]};
+    ReleaseSRWLockExclusive(&g_sourceLock);
+    g_exteriorGain.store(fc2vr::radio::ExteriorGain(metres));
+    g_sourceTick.store(GetTickCount64());
+}
+void UpdateListener(const float* head,const float* right,const float* forward) {
+    if(!g_sourceTick.load()) return;
+    AcquireSRWLockShared(&g_sourceLock);
+    const auto car=g_car;
+    ReleaseSRWLockShared(&g_sourceLock);
+    auto point=[](const float* p){return fc2vr::radio::Point{p[0],p[1],p[2]};};
+    const auto d=fc2vr::radio::Bearing(car,point(head),point(right),point(forward));
+    g_pan.store(d.pan);
+    g_rear.store(d.rear);
+    const auto now=GetTickCount64();
+    g_listenerTick.store(now);
+}
+void ClearVehicle(bool destroyed) {
+    g_listenerTick.store(0);
+    g_sourceTick.store(0);
+    if(destroyed && g_afterExit.load() && g_power.exchange(false)) {
+        RequestTrackChange(0); // flush buffered audio and reset the track
+        LOG("radio: vehicle destroyed, power off");
+    }
+}
 bool MusicPriorityRequested() { return g_musicPriority.load(); }
 void SetMusicPriorityStatus(bool available, bool suppressed) {
     g_nativeMusicWaiting.store(available && !suppressed);
@@ -592,11 +658,10 @@ bool StickClaimed() {
     return ControlsEnabled() && !g_rearmStick.load() && g_claimed.load(std::memory_order_relaxed);
 }
 
-int Update(int seatMode, bool vehicleSeat, bool paused, bool stickAllowed, float stickX, float stickY, uint64_t nowMs) {
+int Update(int seatMode, bool vehicleSeat, bool paused, bool stickAllowed, float stickX, float stickY, uint64_t nowMs, bool transition) {
     if (!g_settings.enabled) return 0;
-    // A vehicle transition that ends on foot must stay paused until the next
-    // seat. Only the seat lease ends here; the audio thread keeps its track.
-    if (!vehicleSeat && seatMode == 0 && (paused || g_paused.load())) g_presence = {};
+    // End cabin presence on foot. Exterior audio has its own vehicle source.
+    if (!vehicleSeat && seatMode == 0 && (paused || g_playback.load()==Playback::Paused)) g_presence = {};
     const bool in = g_presence.Update(seatMode, vehicleSeat, nowMs);
     if (!ControlsEnabled()) stickAllowed = false;
     if (g_rearmStick.load()) {
@@ -613,8 +678,12 @@ int Update(int seatMode, bool vehicleSeat, bool paused, bool stickAllowed, float
     if(gesture==fc2vr::radio::Power)event=Activate(Action::Power);
     else if(gesture==fc2vr::radio::Next)event=Activate(Action::Next);
     else if(gesture==fc2vr::radio::Previous)event=Activate(Action::Previous);
-    g_inVehicle.store(in);
-    g_paused.store(paused);
+    const bool outside=g_route.Update(vehicleSeat,transition,TrackVehicle() && g_sourceTick.load()!=0);
+    const Playback playback=paused && !(outside && transition) ? Playback::Paused :
+        outside ? Playback::Exterior : in ? Playback::Cabin : Playback::Silent;
+    const auto previous=g_playback.exchange(playback);
+    if((previous==Playback::Exterior)!=(playback==Playback::Exterior))
+        LOG("radio: exterior playback=%d transition=%d",int(playback==Playback::Exterior),int(transition));
     g_lastUpdate.store(nowMs);
     return event;
 }

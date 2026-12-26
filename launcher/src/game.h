@@ -35,6 +35,7 @@ struct State {
     bool foreignDinput = false;   // a dinput8.dll that isn't ours (another mod)
     bool unreadableDinput = false; // Windows couldn't read the proxy to verify ownership
     bool backupPresent = false;   // the original dinput8.dll we moved aside
+    std::string layerWarning;
     bool iniExists = false;
     bool vrExe = false;           // FarCry2VR.exe present
     bool useOriginalExe = false;  // installer recorded that the copy could not be created
@@ -60,6 +61,7 @@ Blob Payload(int id);
 
 std::vector<Game> FindGames();
 Game Inspect(const std::wstring& dir);   // accepts the game folder or its bin folder
+void ResetLayers(const Game& g);
 State Check(const Game& g);
 bool GameRunning();
 
@@ -70,11 +72,12 @@ Report RunOperation(const Game& g, const char* op, bool deleteIni);
 Report RunPackageInstaller(const Game& game, const std::wstring& package, bool elevate);
 
 struct LaunchOptions {
-    bool freecam = false, godMode = false, unlimitedAmmo = false, noJam = false;
-    bool allWeapons = false, skipIntro = true, originalExe = false;
+    bool godMode = false, unlimitedAmmo = false, noJam = false;
+    bool allWeapons = false, unlimitedDiamonds = false, skipIntro = true, originalExe = false;
     int coreLimit = 16;
     vr::Preference runtime;
 };
+bool StartupCheck(void*,const Game&,LaunchOptions&,std::string&);
 bool Launch(const Game& g, const LaunchOptions& o, std::string& err);
 
 // launcher preferences (%LOCALAPPDATA%\FarCry2VR\launcher.ini)

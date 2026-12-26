@@ -1,3 +1,4 @@
+#include "common/seat_center.h"
 // main.cpp - Far Cry 2 VR (Steam v1.03, Dunia.dll SHA256 6353936a...862765, DX10 renderer)
 //
 // Loaded as a dinput8.dll proxy from FarCry2\bin. Stereo is produced inside the engine:
@@ -10,6 +11,7 @@
 #include <x86intrin.h>
 #include <vector>
 #include <windows.h>
+#include "load_limiter.h"
 #include <d3d10_1.h>
 #include <wrl/client.h>
 #include <dxgi.h>
@@ -20,21 +22,27 @@
 #include <cstring>
 #include <algorithm>
 #include "xr.h"
+#include "common/safehouse_sleep.h"
+#include "radio_archives.h"
 #include "controls.h"
 #include "radio.h"
 #include "common/radio_dial.h"
 #include "arms.h"
+#include "wristwatch.h"
 #include "physical_scope_draw.h"
 #include "common/physical_scope.h"
 #include "common/optic_trials.h"
 #include "common/setting_lease.h"
 #include "log.h"
+#include "xr_layer_session.h"
 #include "diag.h"
+#include "dxdiag_startup.h"
 #include "gameaddr.h"
 #include "perf.h"
 #include "hang.h"
 #include "dlss_fc2.h"
 #include "dlss_skin.h"
+#include "road_vertex.h"
 #include "body_yaw_fixture.h"
 #include "grass_facing_dx10.h"
 namespace sounddiag { void Tick(); }
@@ -46,7 +54,10 @@ namespace sounddiag { void Tick(); }
 #include "common/mounted_view.h"
 #include "common/driver_seat_view.h"
 #include "common/physical_crouch.h"
+#include "common/prone.h"
+#include "common/prone_clothing.h"
 #include "common/view_comfort.h"
+#include "common/reset_height.h"
 #include "common/ride_detector.h"
 #include "common/quad_view.h"
 #include "common/diagnostic_gate.h"
@@ -91,6 +102,7 @@ static CRITICAL_SECTION g_logCs;
 static FILE* g_log = nullptr;
 volatile bool g_diagLog = false;
 static char g_dir[MAX_PATH] = "";
+#include "map_alternative.inl"
 
 void LogWrite(const char* fmt, ...) {
     if (!g_log) return;
@@ -169,7 +181,7 @@ struct Config {
     int   scopeInstant = 1; int scopeNeedsGrip = 1;   // scope view only with the left hand on the weapon   // scoped weapons: scope view opens/closes with the face distance, no raise animation
     int   scopeRound = 1; float scopeRoundSize = 0.8f, scopeHudX = 0.83f, scopeHudY = 0.925f;   // round scope window, ammo crop
     int   scopeFromWeapon = 1; float scopeSmoothing = 0.06f; float scopeForward = 1.0f;   // v234 test 87: the scope camera this far along the sight line (m)   // scope view follows the weapon (s of smoothing)
-    int   testCheats = 0; int   reticleDot = 1; float reticleDistance = 10.0f, reticleSize = 0.06f;   // aiming dot
+    int   reticleDot = 1; float reticleDistance = 10.0f, reticleSize = 0.06f;   // aiming dot
     int   ammoPanel = 1; float ammoPanelWidth = 0.055f, ammoPanelRight = 0.05f, ammoPanelRight2 = 0.06f, ammoPanelUp = 0.04f, ammoPanelFwd = 0.06f, ammoPanelYaw = 20.0f, ammoPanelTilt = 15.0f;
     int   vrTutorials = 1, grenPanel = 1; float grenPanelWidth = 0.045f, grenPanelLeft = 0.06f, grenPanelUp = 0.02f, grenPanelFwd = 0.0f, grenPanelSecs = 3.0f, grenPanelTilt = 30.0f;
     int   mapClock = 1, mapClock24 = 0; float mapClockWidth = 0.07f, mapClockUp = 0.0f;
@@ -223,11 +235,22 @@ static std::atomic<bool> g_rescueFilterReady{false};
 // Fixed for this process. The notebook can stage a different choice for next launch.
 namespace jackalfix_vr { static bool requested; }
 static notebook::Values g_notebookValues;
+using CheatBridge=unsigned (__cdecl*)(unsigned,unsigned);
+static std::atomic<CheatBridge> g_cheatBridge{nullptr};
+static constexpr notebook::Id cheatIds[]={notebook::Id::CheatGodMode,notebook::Id::CheatUnlimitedAmmo,notebook::Id::CheatNoGunJam,notebook::Id::CheatUnlockAllWeapons,notebook::Id::CheatUnlimitedDiamonds};
+static unsigned CheatBit(notebook::Id id) {
+    for(unsigned i=0;i<std::size(cheatIds);++i)if(id==cheatIds[i])return 1u<<i;
+    return 0;
+}
 static notebook::Mask g_notebookRenderChanged=0;
 static std::atomic<bool> g_notebookMalariaReady{false},g_notebookVehicleReady{false};
 static std::atomic<bool> g_notebookShadowFitReady{false},g_notebookShadowShareReady{false},g_notebookUiMaskReady{false};
 static bool NotebookSettingAvailable(notebook::Id id) {
     using notebook::Id;
+    if(const unsigned bit=CheatBit(id)) {
+        auto bridge=g_cheatBridge.load();
+        return bridge && (bridge(0,0)&(bit<<8));
+    }
     if(!controls::NotebookSettingAvailable(id) || !arms::NotebookSettingAvailable(id)) return false;
     if(id==Id::MalariaAttacks || id==Id::UnlimitedPills) return g_notebookMalariaReady.load();
     if(id==Id::ProtectBuggy || id==Id::ProtectGlider || id==Id::ProtectATV) return g_notebookVehicleReady.load();
@@ -237,6 +260,8 @@ static bool NotebookSettingAvailable(notebook::Id id) {
     if(id==Id::ManualCrossbowReload) return crossbow_reload::Ready();
     if(id==Id::OutpostCooldown) return outposts::Ready();
     if(id==Id::GpsAlerts) return arms::GpsPursuitAvailable();
+    if(id==Id::FanEnabled || id==Id::FanPercent || id==Id::FanBurst)
+        return gameaddr::Verified();
     if(notebook::Def(id).page==notebook::Page::Nitro || id==Id::VehicleSpeedBoost) return vehicle_speed::Ready();
     if(id==Id::VehicleDamageReduction) return vehicle_durability::Ready();
     if(id==Id::GripInteract) return arms::NotebookGripInteractAvailable();
@@ -256,6 +281,10 @@ static notebook::Values ReadNotebookSettings() {
     // The pump setting reads the persisted choice while the frame producer applies it.
     auto value=g_notebookValues;
     ReleaseSRWLockShared(&g_notebookLock);
+    if(auto bridge=g_cheatBridge.load()) {
+        const unsigned bits=bridge(0,0);
+        for(auto id:cheatIds)value[id]=(bits&CheatBit(id))!=0;
+    }
     controls::ReadNotebookControls(value);
     arms::ReadNotebookSettings(value);
     value[notebook::Id::GripInteract]=arms::ReadNotebookGripInteract()?1:0;
@@ -308,6 +337,14 @@ static bool SaveNotebookSettings(const char* name,const notebook::Values& value,
     notebook::Merge(g_notebookValues,value,changed);
     g_notebookRenderChanged|=changed;
     ReleaseSRWLockExclusive(&g_notebookLock);
+    if(auto bridge=g_cheatBridge.load()) {
+        unsigned mask=0,bits=0;
+        for(auto id:cheatIds)if(changed&notebook::Bit(id)) {
+            mask|=CheatBit(id);
+            if(value[id])bits|=CheatBit(id);
+        }
+        if(mask){const auto applied=bridge(mask,bits); LOG("VR gameplay cheats: changed=%02x requested=%02x",mask,applied&31u);}
+    }
     controls::QueueNotebookControls(value,changed);
     arms::QueueNotebookSettings(value,changed);
     if(changed&notebook::Bit(notebook::Id::GripInteract))
@@ -316,6 +353,13 @@ static bool SaveNotebookSettings(const char* name,const notebook::Values& value,
         arms::QueueManualPump(value[notebook::Id::ManualPump]!=0);
     if(changed&notebook::Bit(notebook::Id::SpasPump))
         arms::SetManualSpasPump(value[notebook::Id::SpasPump]!=0);
+    const auto watchPosition=notebook::Bit(notebook::Id::WristwatchPosition);
+    const auto mapSetting=notebook::Bit(notebook::Id::MapAlternative);
+    if(changed & mapSetting) map_alt::Enable(value[notebook::Id::MapAlternative]!=0);
+    if(changed & watchPosition)
+        wristwatch::SetOnTop(value[notebook::Id::WristwatchPosition]!=0);
+    if(changed & notebook::Bit(notebook::Id::Wristwatch))
+        wristwatch::SetEnabled(value[notebook::Id::Wristwatch]!=0);
     if(finishSetup) g_playSetupVersion=std::max(g_playSetupVersion,notebook::setup::Version);
     LOG("notebook: saved page=%s changed=%016llx:%016llx",name,static_cast<unsigned long long>(changed.high),static_cast<unsigned long long>(changed.low));
     return true;
@@ -346,6 +390,7 @@ static void ApplyPlayerVehicleSettings(const notebook::Values& value) {
 }
 static void ApplyNitroSettings(const notebook::Values& value) {
     using notebook::Id;
+    arms::ConfigureFanNitro(g_cfg.enable==1,value);
     vehicle_speed::SetNitroSettings({g_cfg.enable==1 && value[Id::NitroEnabled]!=0,
         value[Id::NitroPercent],value[Id::NitroBurst],value[Id::NitroCooldown],
         fc2vr::nitro::Activation(value[Id::NitroGesture])});
@@ -378,6 +423,12 @@ static void InstallNotebookSettings() {
         value[notebook::Id::PhysicalScopes],value[notebook::Id::ManualCrossbowReload],value[notebook::Id::RifleReload]);
     g_cfg.radioDisplay=value[notebook::Id::RadioDisplay]!=0;
     radio::SetControlsEnabled(value[notebook::Id::RadioControls]!=0);
+    radio::SetAfterExit(value[notebook::Id::RadioAfterExit]!=0);
+    map_alt::Enable(value[notebook::Id::MapAlternative]!=0);
+    fc2vr::prone::hideBody=value[notebook::Id::HideBody]!=0;
+    fc2vr::prone::enabled=value[notebook::Id::GoingProne]!=0;
+    wristwatch::SetOnTop(value[notebook::Id::WristwatchPosition]!=0);
+    wristwatch::SetEnabled(value[notebook::Id::Wristwatch]!=0);
     g_notebookValues=value;
     // Opening a page never rewrites custom values. Apply saves changed fields
     // only; siblings, startup settings, private Holds and Sights remain intact.
@@ -416,6 +467,8 @@ static void LoadConfig() {
     // Retired Pala stage capture (4) and unknown modes must remain inactive.
     if (g_cfg.profile < 0 || g_cfg.profile > 3) g_cfg.profile = 0;
     g_cfg.devKeys = (int)IniF("DevKeys", 0);
+    road_vertex::enabled = IniF("RoadVertexFix",1)!=0;
+    LOG("road vertex fix: %s (shader matching at creation)",road_vertex::enabled?"on":"off");
     g_cfg.vehicleViewSmooth = IniF("VehicleViewSmoothing", 0.2f); g_cfg.vehicleViewPrev = (int)IniF("VehicleViewPrevious", 1);
     g_cfg.autoVehicleTrace = (int)IniF("AutoVehicleTrace", 0);
     g_cfg.onFootTrace = (int)IniF("OnFootTrace", 0);
@@ -849,9 +902,36 @@ static void TickFitWorld() {
     }
 }
 static fc2vr::controllers::QuestPreset g_handAlignment;
+// Render-thread history. Reset even dormant seat and mounted views together
+// so their first frame after a crash cannot blend from the previous seat.
+static struct BodyViewHistory {
+    fc2vr::tracking::PoseFrameBuilder builder;
+    fc2vr::tracking::PoseFrameBuilder gameplayBuilder;
+    fc2vr::tracking::TurnIntent turnIntent;
+    fc2vr::tracking::QuadView quadView;
+    fc2vr::tracking::RideDetector detector;
+    fc2vr::tracking::DriverSeatView driverView;
+    fc2vr::tracking::QuadSidearmHeading quadHeading;
+    fc2vr::tracking::ShotViewComfort shotComfort;
+    fc2vr::tracking::PivotEntryEye pivotEntryEye;
+    fc2vr::tracking::MountedViewHeight mountedHeight;
+    fc2vr::tracking::MountedSeatView seatView;
+    fc2vr::tracking::GunnerEyeHeight gunnerEye;
+    fc2vr::tracking::CrouchEyeHeight crouchEye;
+    fc2vr::prone::View proneView;
+    fc2vr::tracking::MountedHandoffView handoff;
+    float seatOffset[3]{};
+    bool seatValid=false;
+    double seatTime=0;
+    V3 offsets[2]{},previous[2]{},repair{};
+    bool smoothed=false;
+    double carryTime=0,repairTime=0;
+    uint64_t carrySequence=~0ull,repairSequence=~0ull;
+} g_bodyView;
+
 static PoseFrame PreparePoseFrame(uint32_t sequence, uint8_t* rc, bool stabilize,float headY) {
-    static fc2vr::tracking::PoseFrameBuilder builder;
-    static fc2vr::tracking::PoseFrameBuilder gameplayBuilder;
+    auto& builder=g_bodyView.builder;
+    auto& gameplayBuilder=g_bodyView.gameplayBuilder;
     fc2vr::tracking::SteadyInput input;
     input.nowMs = NowMs();
     using fc2vr::tracking::MountTransfer;
@@ -862,20 +942,20 @@ static PoseFrame PreparePoseFrame(uint32_t sequence, uint8_t* rc, bool stabilize
         && !controls::MountedWeapon() && transfer==MountTransfer::None && havePlayer;
     if(arms::Swimming()) input.eligible=false;
     input.playerPosition = {pos[0],pos[1],pos[2]};
-    static fc2vr::tracking::TurnIntent turnIntent;
+    auto& turnIntent=g_bodyView.turnIntent;
     input.turning = turnIntent.Update(input.nowMs,fabsf(xr::Hand(1).stick.x)>0.15f,input.eligible);
     const auto body = arms::ReadBodyPoses();
     // Timestamp after the copy: a worker can publish between input.nowMs and
     // this snapshot. Its rig identity is still current, not a future sample.
     const auto bodyOwner=fc2vr::tracking::OwnerFor(body.latest,NowMs());
-    static fc2vr::tracking::QuadView quadView;
+    auto& quadView=g_bodyView.quadView;
     const bool leavingQuad=quadView.Update(input.nowMs,controls::QuadDriverSeat(),controls::VehicleMode(),
         controls::CinematicControls(),controls::LoadingControls() || arms::LoadingTransition() ||
         controls::MenuControls() || controls::MountedWeapon() || transfer!=MountTransfer::None);
     if(g_diagLog) diag::QuadPace(leavingQuad,controls::CinematicControls(),controls::QuadTransition());
     {   // The intro uses the default action map. A passive ride is still a ride
         // while stopped; require an input/posture/owner transition to leave it.
-        static fc2vr::tracking::RideDetector detector;
+        auto& detector=g_bodyView.detector;
         const xr::HandState& L = xr::Hand(0); bool stick = fabsf(L.stick.x) > 0.2f || fabsf(L.stick.y) > 0.2f;
         const bool riding=detector.Update(input.nowMs,input.playerPosition,body.latest.skeleton,body.latest.graphics,
             havePlayer && body.latest.valid,stick,controls::VehicleMode()!=0,
@@ -887,6 +967,18 @@ static PoseFrame PreparePoseFrame(uint32_t sequence, uint8_t* rc, bool stabilize
         if (riding!=g_riding) LOG("steady camera: %s (ride continuity)",riding ? "riding (off)" : "on foot");
         g_riding=riding;
         controls::SetPassiveRide(detector.PassengerControls() && controls::VehicleMode()==0);
+        static uint64_t prevMs=0;
+        static float prevPos[3]{};
+        static unsigned prior=~0u;
+        const unsigned state=unsigned(havePlayer)+2*riding+4*detector.PassengerControls()+8*controls::PassiveRide();
+        const auto dt=input.nowMs-prevMs;
+        if(dt>=250 || state!=prior){
+            const bool valid=prevMs && (prior&1) && havePlayer && dt && dt<=750;
+            float scale=valid?1000.f/dt:0.f;
+            DLOG("body t=%llu player=%d pos=%.3f,%.3f,%.3f velocityValid=%d estimatedVelocity=%.2f,%.2f,%.2f cameraRide=%d detectedPassenger=%d passive=%d",
+                (unsigned long long)input.nowMs,int(havePlayer),pos[0],pos[1],pos[2],int(valid),(pos[0]-prevPos[0])*scale,(pos[1]-prevPos[1])*scale,(pos[2]-prevPos[2])*scale,int(riding),int(detector.PassengerControls()),int(controls::PassiveRide()));
+            prevMs=input.nowMs;prior=state;for(int k=0;k<3;k++)prevPos[k]=pos[k];
+        }
         if (g_riding) input.eligible=false;
     }
     GameBasis gb = BasisFromGameCam(rc);
@@ -949,7 +1041,7 @@ static PoseFrame PreparePoseFrame(uint32_t sequence, uint8_t* rc, bool stabilize
         // v232 vehicles and rides: the Camera bone moves against the seated body (driver / passenger animation, ~10 mm
         // of jerk per frame), so the view shook against the car. The view rides on the skeleton's world matrix (the
         // seat) plus the Camera bone's offset from it, low-passed in the seat's frame (VehicleViewSmoothing, seconds).
-        {   static float ls[3]; static bool have = false; static double lt = 0;
+        {   auto& ls=g_bodyView.seatOffset;auto& have=g_bodyView.seatValid;auto& lt=g_bodyView.seatTime;
             const auto driver=controls::DriverSidearmSeat();
             const double seatNow=driver?NowMs():input.nowMs;
             const auto seat = g_cfg.vehicleViewMatchNative
@@ -975,14 +1067,14 @@ static PoseFrame PreparePoseFrame(uint32_t sequence, uint8_t* rc, bool stabilize
                 float ex = p[0] - gb.P.x, ey = p[1] - gb.P.y, ez = p[2] - gb.P.z;
                 if (ex * ex + ey * ey + ez * ez < 0.5f * 0.5f) { gb.P = { p[0], p[1], p[2] }; anchor = fc2vr::tracking::AnchorFor(seat,true,true); }
             } else have = false;
-            static fc2vr::tracking::DriverSeatView driverView;
+            auto& driverView=g_bodyView.driverView;
             // A hierarchy update can arrive between input.nowMs and the copied pose history.
             const auto scene=driver && (!g_cfg.vehicleViewMatchNative || !seat.valid)
                 ? body.MatchCamera(nativeOrigin,seatNow) : seat;
             const bool drawing=arms::DriverSidearmAnimating(driver);
             const bool adjusted=driverView.Update(driver,drawing,body,scene,seatNow,nativeOrigin,gb,anchor);
             if(adjusted) have=false; // restart ordinary smoothing from the holstered driving pose
-            static fc2vr::tracking::QuadSidearmHeading quadHeading;
+            auto& quadHeading=g_bodyView.quadHeading;
             quadHeading.Update(driver==controls::QuadDriverSeat()?driver:0,drawing || adjusted,body.latest,seatNow,gb);
             if (veh && g_cfg.vehicleViewMatchNative) {
                 static unsigned matched=0,missed=0;
@@ -998,7 +1090,7 @@ static PoseFrame PreparePoseFrame(uint32_t sequence, uint8_t* rc, bool stabilize
     }
     quadView.Apply(gb);
     const GameBasis beforeComfort=gb;
-    static fc2vr::tracking::ShotViewComfort shotComfort;
+    auto& shotComfort=g_bodyView.shotComfort;
     // Weapon impulses are a comfort rule independent of optional running bob.
     const bool recoilComfort=stabilize && havePlayer && !arms::IsolatesOnFootShotView() && controls::LocomotionControls() && !g_riding
         && !controls::VehicleMode() && !controls::MountedWeapon() && !plantedMortar
@@ -1015,7 +1107,8 @@ static PoseFrame PreparePoseFrame(uint32_t sequence, uint8_t* rc, bool stabilize
     frame.nativeOrigin=nativeOrigin;
     frame.bodyOwner=bodyOwner;
     {   // v232: when SteadyCamera stops applying (riding, a vehicle), its offset fades out instead of jumping
-        static V3 carry[2]{},lastOff[2]{};static bool wasSmoothed=false;static double lt=0;static uint64_t lastSeq=~0ull;
+        auto& carry=g_bodyView.offsets;auto& lastOff=g_bodyView.previous;
+        auto& wasSmoothed=g_bodyView.smoothed;auto& lt=g_bodyView.carryTime;auto& lastSeq=g_bodyView.carrySequence;
         GameBasis* bases[2]={&frame.game,&frame.gameplay};
         if (sequence != lastSeq) {
             lastSeq = sequence; double tn = input.nowMs; float dt = lt > 0 ? (float)((tn - lt) * 0.001) : 1; lt = tn;
@@ -1034,7 +1127,7 @@ static PoseFrame PreparePoseFrame(uint32_t sequence, uint8_t* rc, bool stabilize
             for(int i=comfort.active?1:0;i<2;++i) bases[i]->P=frame.raw.P+carry[i];
         }
     }
-    static fc2vr::tracking::PivotEntryEye pivotEntryEye;
+    auto& pivotEntryEye=g_bodyView.pivotEntryEye;
     const bool mountLoading=controls::LoadingControls() || arms::LoadingTransition();
     const bool mountPending=transfer==MountTransfer::Enter || controls::TurretMountViewPending()
         || controls::TurretMountGripPending();
@@ -1048,7 +1141,7 @@ static PoseFrame PreparePoseFrame(uint32_t sequence, uint8_t* rc, bool stabilize
     {   // Keep the mounted view's standing height out of barrel-pitch animation.
         // Apply after comfort carry, to presentation only. The native gun camera
         // still supplies SetMountedCamera, the world sight line and mounted shots.
-        static fc2vr::tracking::MountedViewHeight mountedHeight;
+        auto& mountedHeight=g_bodyView.mountedHeight;
         const auto matched=mounted || mountPaused ? body.MatchCamera(nativeOrigin,input.nowMs) : fc2vr::tracking::BodyPose{};
         // Firing adds recoil to the render camera, so it no longer identifies
         // a Camera bone within 1 mm. Root translation is still authoritative:
@@ -1056,8 +1149,8 @@ static PoseFrame PreparePoseFrame(uint32_t sequence, uint8_t* rc, bool stabilize
         // correction and relearning the gun's current elevation.
         const auto& rootSample=matched.valid ? matched : body.latest;
         const bool active=mountedHeight.Update(frame.game,rootSample,NowMs(),mounted,mountPaused,rootSample.nativeView.pawnData,havePlayer ? pos+2 : nullptr);
-        static fc2vr::tracking::MountedSeatView seatView;
-        static fc2vr::tracking::GunnerEyeHeight gunnerEye;
+        auto& seatView=g_bodyView.seatView;
+        auto& gunnerEye=g_bodyView.gunnerEye;
         const auto& stance=body.latest.nativeView;
         if(mountLoading) gunnerEye={};
         else if(stance.valid && havePlayer) {
@@ -1077,9 +1170,7 @@ static PoseFrame PreparePoseFrame(uint32_t sequence, uint8_t* rc, bool stabilize
         }
     }
     if(stabilize && !g_riding && !controls::MountedWeapon()) {
-        static V3 reach{};
-        static double last=0;
-        static uint64_t lastSequence=~0ull;
+        auto& reach=g_bodyView.repair;auto& last=g_bodyView.repairTime;auto& lastSequence=g_bodyView.repairSequence;
         if(arms::LoadingTransition() || controls::VehicleMode() || controls::MenuControls()) reach={};
         if(lastSequence!=sequence) {
             const double dt=(input.nowMs-last)*.001;
@@ -1095,7 +1186,7 @@ static PoseFrame PreparePoseFrame(uint32_t sequence, uint8_t* rc, bool stabilize
         frame.game.P.x, frame.game.P.y, frame.game.P.z, frame.raw.F.x, frame.raw.F.y, frame.game.F.x, frame.game.F.y);
     // The HMD already supplies the entire physical drop. Remove the native
     // stance animation once from the shared eyes/hands/interaction basis.
-    static fc2vr::tracking::CrouchEyeHeight crouchEye;
+    auto& crouchEye=g_bodyView.crouchEye;
     const auto& stance=body.latest.nativeView;
     // RideDetector can classify an empty-handed, stationary pawn as riding
     // while its capsule settles on a wall or deck. Actual native stance
@@ -1108,10 +1199,43 @@ static PoseFrame PreparePoseFrame(uint32_t sequence, uint8_t* rc, bool stabilize
         correction=crouchEye.Correction(stance.pawnData,nativeOrigin.z-pos[2],
             controls::OwnsPhysicalCrouch(stance.pawnData),stance.desiredStance,stance.effectiveStance,input.nowMs);
     }
+    // Apply the same vertical translation to the eyes, controllers and aim.
+    // Leave the native body anchor intact for late pose transport.
+    auto& proneView=g_bodyView.proneView;
+    if(!mountPaused && (fc2vr::prone::enabled || proneView.owner)) {
+        const bool onFoot=fc2vr::prone::enabled && havePlayer && stance.valid && stance.pawnData && bodyOwner.skeleton
+            && !mountLoading && !mounted && !mountPending && transfer==MountTransfer::None
+            && !controls::VehicleMode() && !controls::PassiveRide() && !controls::CinematicControls()
+            && !arms::SwimmingOrShoreTransition() && !arms::ClimbingActive() && !controls::WalkingBriefing()
+            && (controls::LocomotionControls() || controls::NormalControls() || controls::MapControls());
+        const auto pawn=onFoot ? stance.pawnData : 0;
+        const bool manual=pawn && stance.desiredStance==1 && stance.effectiveStance==1
+            && !controls::OwnsPhysicalCrouch(pawn);
+        fc2vr::prone::Observe(manual ? pawn : 0);
+        correction+=proneView.Offset(pawn,fc2vr::prone::Active(),frame.game.P.z-pos[2],input.nowMs);
+    }
+    // Restore standing eye height only for a freshly recovered local rig.
+    // HMD motion, physical crouch and the configured HeightOffset remain independent.
+    static fc2vr::reset_height::Lift lift;
+    const bool upright=havePlayer && stance.valid && !stance.desiredStance && !stance.effectiveStance
+        && !mountLoading && !mountPaused && !mounted && !mountPending && transfer==MountTransfer::None
+        && !controls::VehicleMode() && !controls::PassiveRide() && !controls::CinematicControls()
+        && !arms::SwimmingOrShoreTransition() && !arms::ClimbingActive() && !fc2vr::prone::Active()
+        && !controls::OwnsPhysicalCrouch(stance.pawnData) && controls::NormalControls();
+    const float targetEye=upright?arms::RecoveryEyeHeight(stance.pawnData,bodyOwner.skeleton):0.f;
+    const float baseEye=frame.game.P.z-pos[2];
+    const float raise=lift.Step(stance.pawnData,bodyOwner.skeleton,input.nowMs,targetEye,baseEye);
+    correction+=raise;
+    static double lastHeightReport=0;
+    if(targetEye>0 && input.nowMs-lastHeightReport>500){
+        lastHeightReport=input.nowMs;
+        DLOG("eye base=%.3f target=%.3f lift=%.3f headDelta=%.3f",baseEye,targetEye,raise,
+            (headY-g_ref.pos.y+g_cfg.heightOffset)*g_cfg.worldScale);
+    }
     frame.game.P.z+=correction;
     frame.gameplay.P.z+=correction;
     {
-        static fc2vr::tracking::MountedHandoffView handoff;
+        auto& handoff=g_bodyView.handoff;
         const bool allowed=stabilize && !mountLoading && !mountPaused
             && (!controls::CinematicControls() || transfer!=MountTransfer::None || mounted);
         frame.mountHandoff=handoff.Update(frame.game,input.nowMs,bodyOwner,allowed,mounted,transfer,support);
@@ -1316,6 +1440,7 @@ static bool Load(bool allowNpc) {
         return false;
     }
     initialized=true;
+    g_cheatBridge.store(reinterpret_cast<CheatBridge>(reinterpret_cast<uintptr_t>(GetProcAddress(plugin,"FC2JackalFixVR_Cheats"))));
     if (optionsSite) notebook::SetOptionsExtension(append);
     if (g_cfg.enable && setColorFilterTrace)
         g_jackalSaturation = reinterpret_cast<decltype(g_jackalSaturation)>(
@@ -1448,9 +1573,21 @@ static HRESULT STDMETHODCALLTYPE Hook_CreateBuffer(ID3D10Device* d, const D3D10_
     return hr;
 }
 static CreateRTV_t o_CreateRTV = nullptr;
+#include "gps_screen.inl"
 static HRESULT STDMETHODCALLTYPE Hook_CreateTexture2D(ID3D10Device* d, const D3D10_TEXTURE2D_DESC* td, const D3D10_SUBRESOURCE_DATA* init, ID3D10Texture2D** out) {
     InterlockedIncrement(&g_texCreates);
     if (g_profArmed && td && g_texLogged < 40) { ++g_texLogged; LogWrite("  CreateTexture2D %ux%u fmt=%d bind=%x misc=%x", td->Width, td->Height, (int)td->Format, td->BindFlags, td->MiscFlags); }
+    if (td && init && out && td->MipLevels <= 9 &&
+        gps_screen::Match(*td, 0, init->pSysMem, init->SysMemPitch)) {
+        D3D10_SUBRESOURCE_DATA clean[9]{};
+        for (UINT i = 0; i < 9; ++i)
+            clean[i] = {gps_screen::clearBlocks, gps_screen::Pitch(td->Width >> i), 0};
+        HRESULT hr = o_CreateTexture2D(d, td, clean, out);
+        if (SUCCEEDED(hr)) {
+            gps_screen::Report(td->Width, "create");
+            return hr;
+        }
+    }
     return o_CreateTexture2D(d, td, init, out);
 }
 static HRESULT STDMETHODCALLTYPE Hook_CreateRTV(ID3D10Device* d, ID3D10Resource* r, const D3D10_RENDER_TARGET_VIEW_DESC* desc, ID3D10RenderTargetView** out) {
@@ -1513,7 +1650,52 @@ namespace cbcap { void OnDraw(uint32_t kind, uint32_t a, uint32_t b, uint32_t c,
 #include "tree_fog_test.inl"
 static volatile LONG g_drawSkipFlag = 0;
 #include "tree_frame_capture.inl"
-static void STDMETHODCALLTYPE Hook_DrawIndexed(ID3D10Device* d, UINT n, UINT s0, INT b) { if(FreecamHideNearDraw())return; FC2VR_TREE_FOG_DRAW(d); FC2VR_TREE_FRAME_DRAW(d, "indexed", n, 1); cbcap::OnDraw(0x101, n, s0, (uint32_t)b, 0, 0, g_capRTV0, g_inEye ? g_capEye : 3); o_DrawIndexed(d, n, s0, b); }
+
+
+static bool g_uiShift=false;
+static thread_local bool g_replayingNativeDraw=false;
+static void STDMETHODCALLTYPE ReplayNativeDraw(ID3D10Device* device,UINT indices,UINT start,INT base) {
+    g_replayingNativeDraw=true;
+    device->DrawIndexed(indices,start,base);
+    g_replayingNativeDraw=false;
+}
+static bool TryIndexedReplacement(ID3D10Device* device,UINT indices,UINT start,INT base) {
+    using namespace fc2vr::prone;
+    if(indices==martySkinIndices && g_inEye && !g_uiShift && fc2vr::prone::Active()) {
+        // Only the local player's compressed-depth pass. Buffer offsets can
+        // vary with batching, so keep both native offsets on replay.
+        UINT n=1;
+        D3D10_VIEWPORT vp{};
+        device->RSGetViewports(&n,&vp);
+        D3D10_PRIMITIVE_TOPOLOGY topology{};
+        device->IAGetPrimitiveTopology(&topology);
+        if(n==1 && vp.Width==UINT(g_eyeSize[0]) && vp.Height==UINT(g_eyeSize[1]) &&
+           vp.MaxDepth>0.f && vp.MaxDepth<.999f && topology==D3D10_PRIMITIVE_TOPOLOGY_TRIANGLELIST) {
+            DrawWithoutNeck(start,base,[&](UINT count,UINT first,INT vertex) {
+                ReplayNativeDraw(device,count,first,vertex);
+            });
+            static LONG reported=0;
+            const LONG bit=g_renderEye==0?1:2;
+            if(!(InterlockedOr(&reported,bit)&bit))
+                LOG("comfort: prone neck panel skipped eye=%d start=%u base=%d",int(g_renderEye),start,base);
+            return true;
+        }
+    }
+    if((indices==96 || indices==120) && g_inEye && !g_uiShift && !controls::MenuControls()
+        && fc2vr::prone::StowedMap(fc2vr::prone::Active(),controls::MapPresentation(),
+            controls::MapControls(),controls::VehicleMode()!=0) && map_alt::StowedPaper(device,g_frame,indices)){
+        static bool noted=false;
+        if(!noted){DLOG("prone stowed map paper suppressed");noted=true;}
+        return true;
+    }
+    return (indices==96 || indices==120) && g_inEye && !g_uiShift &&
+        (controls::MapOpen() || controls::MapControls()) &&
+        map_alt::PaperDraw(device,g_renderEye,g_frame,indices,start,base,ReplayNativeDraw);
+}
+static void STDMETHODCALLTYPE Hook_DrawIndexed(ID3D10Device* d, UINT n, UINT s0, INT b) {
+    if(g_replayingNativeDraw){o_DrawIndexed(d,n,s0,b);return;}
+    if(FreecamHideNearDraw() || TryIndexedReplacement(d,n,s0,b))return;
+    FC2VR_TREE_FOG_DRAW(d); FC2VR_TREE_FRAME_DRAW(d, "indexed", n, 1); cbcap::OnDraw(0x101, n, s0, (uint32_t)b, 0, 0, g_capRTV0, g_inEye ? g_capEye : 3); o_DrawIndexed(d, n, s0, b); }
 static void STDMETHODCALLTYPE Hook_Draw(ID3D10Device* d, UINT n, UINT s0) { if(FreecamHideNearDraw())return; FC2VR_TREE_FOG_DRAW(d); FC2VR_TREE_FRAME_DRAW(d, "draw", n, 1); cbcap::OnDraw(0x102, n, s0, 0, 0, 0, g_capRTV0, g_inEye ? g_capEye : 3); o_Draw(d, n, s0); }
 typedef void (STDMETHODCALLTYPE *DrawIdxInst_t)(ID3D10Device*, UINT, UINT, UINT, INT, UINT);
 typedef void (STDMETHODCALLTYPE *DrawInst_t)(ID3D10Device*, UINT, UINT, UINT, UINT);
@@ -1523,14 +1705,16 @@ static void STDMETHODCALLTYPE Hook_DrawInst(ID3D10Device* d, UINT a, UINT b, UIN
 // Inline hooks on the runtime implementations (catch every caller, cached pointers included).
 static DrawIndexed_t t_DrawIndexed = nullptr; static Draw_t t_Draw = nullptr; static DrawIdxInst_t t_DrawIdxInst = nullptr; static DrawInst_t t_DrawInst = nullptr; static OMSetRT_t t_OMSetRT = nullptr;
 namespace cbcap { void OnDraw(uint32_t kind, uint32_t a, uint32_t b, uint32_t c, uint32_t e, uint32_t f, void* rtv, int eye); }
-static void STDMETHODCALLTYPE I_DrawIndexed(ID3D10Device* d, UINT n, UINT s0, INT b) { if(FreecamHideNearDraw())return; FC2VR_TREE_FOG_DRAW(d); FC2VR_TREE_FRAME_DRAW(d, "indexed", n, 1); PwDraw(); NoteDraw(__builtin_frame_address(0), d); cbcap::OnDraw(1, n, s0, (uint32_t)b, 0, 0, g_capRTV0, g_inEye ? g_capEye : 3); t_DrawIndexed(d, n, s0, b); }
+static void STDMETHODCALLTYPE I_DrawIndexed(ID3D10Device* d, UINT n, UINT s0, INT b) {
+    if(g_replayingNativeDraw){t_DrawIndexed(d,n,s0,b);return;}
+    if(FreecamHideNearDraw() || TryIndexedReplacement(d,n,s0,b))return;
+    FC2VR_TREE_FOG_DRAW(d); FC2VR_TREE_FRAME_DRAW(d, "indexed", n, 1); PwDraw(); NoteDraw(__builtin_frame_address(0), d); cbcap::OnDraw(1, n, s0, (uint32_t)b, 0, 0, g_capRTV0, g_inEye ? g_capEye : 3); t_DrawIndexed(d, n, s0, b); }
 static void STDMETHODCALLTYPE I_Draw(ID3D10Device* d, UINT n, UINT s0) { if(FreecamHideNearDraw())return; FC2VR_TREE_FOG_DRAW(d); FC2VR_TREE_FRAME_DRAW(d, "draw", n, 1); PwDraw(); NoteDraw(__builtin_frame_address(0), d); cbcap::OnDraw(2, n, s0, 0, 0, 0, g_capRTV0, g_inEye ? g_capEye : 3); t_Draw(d, n, s0); }
 static void STDMETHODCALLTYPE I_DrawIdxInst(ID3D10Device* d, UINT a, UINT b, UINT c, INT e, UINT f) { if(FreecamHideNearDraw())return; FC2VR_TREE_FOG_DRAW(d); FC2VR_TREE_FRAME_DRAW(d, "indexed-instanced", a, b); PwDraw(); NoteDraw(__builtin_frame_address(0), d); cbcap::OnDraw(3, a, b, c, (uint32_t)e, f, g_capRTV0, g_inEye ? g_capEye : 3); t_DrawIdxInst(d, a, b, c, e, f); }
 static void STDMETHODCALLTYPE I_DrawInst(ID3D10Device* d, UINT a, UINT b, UINT c, UINT e) { if(FreecamHideNearDraw())return; FC2VR_TREE_FOG_DRAW(d); FC2VR_TREE_FRAME_DRAW(d, "instanced", a, b); PwDraw(); NoteDraw(__builtin_frame_address(0), d); cbcap::OnDraw(4, a, b, c, e, 0, g_capRTV0, g_inEye ? g_capEye : 3); t_DrawInst(d, a, b, c, e); }
 // ---- per-eye UI viewport (UiMode 1)
 typedef void (STDMETHODCALLTYPE *RSSetVP_t)(ID3D10Device*, UINT, const D3D10_VIEWPORT*);
 static RSSetVP_t o_RSSetVP = nullptr, t_RSSetVP = nullptr;
-static bool g_uiShift = false;            // inside the UI tail of an eye pass
 static bool g_uiOnEye = false, g_uiVpShifted = false;
 // UiMode 2: the UI is drawn (eye 0 only) into a transparent eye-sized texture shown as a head-locked quad layer.
 static ID3D10RenderTargetView* g_uiLayerRTV = nullptr;
@@ -1704,8 +1888,25 @@ static int g_drawPolicy(uintptr_t* sp, int slot);
 static bool DrawCleanupPending();
 namespace cbcap { bool CaptureActive(); }
 #include "draw_dispatch.inl"
+static int __cdecl MapDispatch(uintptr_t* sp,int slot) {
+    if(g_replayingNativeDraw){g_drawSkipFlag=0;return 0;}
+    if(OnDrawThunk(sp,slot))return 1;
+    if(slot==14 && sp[2]==6 && g_inEye && !g_uiShift && controls::MapPresentation()) {
+        static unsigned seen[2]{};
+        const unsigned n=sp[3];
+        if(n>1 && n<32 && unsigned(g_renderEye)<2 && !(seen[g_renderEye]&(1u<<n))) {
+            seen[g_renderEye]|=1u<<n;
+            LOG("map markers: quad batch eye=%d instances=%u start=%u first=%u",g_renderEye,n,unsigned(sp[4]),unsigned(sp[6]));
+        }
+    }
+    if(slot==8 && TryIndexedReplacement(reinterpret_cast<ID3D10Device*>(sp[1]),UINT(sp[2]),UINT(sp[3]),INT(sp[4]))) {
+        g_drawSkipFlag=1;
+        return 1;
+    }
+    return 0;
+}
 static void __cdecl IndexedMotionThunk(uintptr_t* sp, int slot) {
-    if (OnDrawThunk(sp, slot) || !dlss_skin::InEye() || g_uiShift) return;
+    if (MapDispatch(sp, slot) || !dlss_skin::InEye() || g_uiShift) return;
     // The verified native call uses the D3D10-on-11 driver's current indexed-draw variant.
     static const uint8_t call[]{0x8b,0x42,0x20,0x51,0xff,0xd0,0x5f,0x5e,0x5b};
     static const uintptr_t opaqueIndexed = []{
@@ -1726,7 +1927,7 @@ static void __cdecl FreecamDispatch(uintptr_t* sp,int slot) {
         OnDrawThunk(sp,slot); // finish pending UI cleanup before skipping the near draw
         g_drawSkipFlag=1;
     } else if constexpr(Motion) IndexedMotionThunk(sp,slot);
-    else OnDrawThunk(sp,slot);
+    else MapDispatch(sp,slot);
 }
 #if defined(FC2VR_TREE_FRAME_CAPTURE)
 using DrawVariantDispatch = void (__cdecl*)(uintptr_t*, int);
@@ -1791,7 +1992,7 @@ static void HookDrawVariant(uintptr_t fn, int slot) {
     t[k++] = 0x60;                                   // pushad
     t[k++] = 0x9C;                                   // pushfd
     const bool motion = slot == 8 && dlss_skin::Enabled();
-    auto dispatch = motion ? uintptr_t(&IndexedMotionThunk) : uintptr_t(&OnDrawThunk);
+    auto dispatch = motion ? uintptr_t(&IndexedMotionThunk) : uintptr_t(&MapDispatch);
     if(freecam::Enabled())
         dispatch = motion ? uintptr_t(&FreecamDispatch<true>) : uintptr_t(&FreecamDispatch<false>);
 #if defined(FC2VR_TREE_FRAME_CAPTURE)
@@ -2241,6 +2442,21 @@ static void BufData(ID3D10Buffer* b, const void* data,char kind='B') {
     uint32_t h[2] = { (uint32_t)(uintptr_t)b, bd.ByteWidth }; EnterCriticalSection(&cs); Put(kind, h, 8, data, bd.ByteWidth); LeaveCriticalSection(&cs);
 }
 static void STDMETHODCALLTYPE I_UpdSub(ID3D10Device* d, ID3D10Resource* r, UINT sub, const D3D10_BOX* box, const void* data, UINT rp, UINT dp) {
+    if (r && data && rp >= 16 && sub < 9 && (!box || (!box->left && !box->top && !box->front))) {
+        D3D10_RESOURCE_DIMENSION dim;
+        r->GetType(&dim);
+        if (dim == D3D10_RESOURCE_DIMENSION_TEXTURE2D) {
+            D3D10_TEXTURE2D_DESC td{};
+            static_cast<ID3D10Texture2D*>(r)->GetDesc(&td);
+            const UINT width = td.Width >> sub, height = td.Height >> sub;
+            if ((!box || (box->right == width && box->bottom == (height ? height : 1) && box->back == 1)) &&
+                gps_screen::Match(td, sub, data, rp)) {
+                t_UpdSub(d, r, sub, box, gps_screen::clearBlocks, gps_screen::Pitch(width), 0);
+                gps_screen::Report(width, "upload");
+                return;
+            }
+        }
+    }
     alignas(16) BYTE corrected[1008];
     if (!box && data && r && (On() || grass_facing::Qualified(r) || dlss_skin::TracksBuffer(reinterpret_cast<ID3D10Buffer*>(r)))) {
         D3D10_RESOURCE_DIMENSION dim;r->GetType(&dim);
@@ -2280,19 +2496,34 @@ static void STDMETHODCALLTYPE I_Unmap(ID3D10Buffer* b) {
 }
 static HRESULT STDMETHODCALLTYPE H_CreateVS(ID3D10Device* d, const void* code, SIZE_T n, ID3D10VertexShader** out_) {
     HRESULT hr = E_FAIL;
-    const auto patched = tree_horizon_shader::MatchDepthHorizon(code, n);
+    // Road vertex fix. Create once, before either eye renders. Pass the
+    // actual compiled program to downstream registration, as for tree horizon.
+    const auto* road=road_vertex::Match(code,n);
+    const auto patched=road?road_vertex::RemoveFixedOffset(code,n,*road):
+        tree_horizon_shader::MatchDepthHorizon(code, n);
     if (!patched.empty()) {
         const auto length = patched.size() * sizeof(uint32_t);
         hr = o_CreateVS(d, patched.data(), length, out_);
         if (SUCCEEDED(hr)) {
             code = patched.data();
             n = length;
-            static volatile LONG count = 0;
-            LOG("tree horizon: matched depth curvature in shadowed trunk vertex shader %ld",
-                InterlockedIncrement(&count));
-        } else {
+            if(road){
+                unsigned bit=1u<<unsigned(road-road_vertex::profiles);
+                if(!(road_vertex::applied.fetch_or(bit)&bit))
+                    LOG("road vertex fix: applied %s %.12s",road->name,road->sha256);
+            }else{
+                static volatile LONG count = 0;
+                LOG("tree horizon: matched depth curvature in shadowed trunk vertex shader %ld",
+                    InterlockedIncrement(&count));
+            }
+        } else if(!road) {
             LOG("tree horizon: revised trunk shader rejected (0x%08lX), using stock", static_cast<unsigned long>(hr));
         }
+    }
+    if(road && FAILED(hr)){
+        unsigned bit=1u<<unsigned(road-road_vertex::profiles);
+        if(!(road_vertex::rejected.fetch_or(bit)&bit))
+            LOG("road vertex fix: rejected %s hr=%08lx, using original",road->name,(unsigned long)hr);
     }
     if (FAILED(hr)) hr = o_CreateVS(d, code, n, out_);
 #if defined(FC2VR_TREE_FRAME_CAPTURE)
@@ -2453,6 +2684,7 @@ static TimerUpdate_t o_TimerUpdate = nullptr;
 static int g_framePacing = 1; static fc2vr::frame_pacing::Clock g_paceClock; static long g_paceFrames = 0, g_paceSkipped = 0;
 #include "radio_music_mix.inl"
 static void __fastcall Hook_TimerUpdate(uint8_t* t, void* edx) {
+    dxdiag_startup::ReleaseOnStartupThread();
     o_TimerUpdate(t, edx);
     uintptr_t gp = A(0x11606360);
     if (!gp || t != *(uint8_t**)gp) return;
@@ -3622,8 +3854,11 @@ static void InstallLegacyNpcFix() {
         } else LOG("NPC fix: unexpected bytes at 0x10493CB2, not applied");
     }
 }
+#include "vr_startup_worker.inl"
 namespace jackalfix_vr {
 static bool __cdecl StartGame(HINSTANCE instance,const char* args) {
+    if (vr_startup::Direct() && !vr_startup::AllowLaunch()) return false;
+    if (!requested) return originalRunGame(instance,args);
     static std::once_flag once;
     std::call_once(once,[] {
         if (!g_cfg.enable) {
@@ -3972,11 +4207,11 @@ static bool EnsureXr() {
     if (xr::Ready()) return true;
     if (g_xrFailed) return false;
     uint8_t* drv = *(uint8_t**)A(eng::GraphicsDriver);
-    if (!drv || *(uintptr_t*)drv != A(eng::DriverVtableD3D10)) { LOG("not the D3D10 renderer; VR disabled"); g_xrFailed = true; return false; }
+    if (!drv || *(uintptr_t*)drv != A(eng::DriverVtableD3D10)) { vr_startup::Schedule(1); LOG("not the D3D10 renderer; VR disabled"); g_xrFailed = true; return false; }
     if (!g_haveDevice) {
         g_swap = *(IDXGISwapChain**)(drv + 0x40);
         if (!g_swap || FAILED(g_swap->GetDevice(__uuidof(ID3D10Device), (void**)&g_dev10))) {
-            LOG("could not get D3D10 device"); g_xrFailed = true; return false;
+            vr_startup::Schedule(2); LOG("could not get D3D10 device"); g_xrFailed = true; return false;
         }
         g_haveDevice = true;
         HookDeviceVtable(g_dev10);
@@ -3997,8 +4232,10 @@ static bool EnsureXr() {
     LogVA("before XR init");
     uint32_t rw = 0, rh = 0;
     if (!xr::InitInstance(g_dev10, rw, rh)) {
-        if (xr::Fatal()) { LOG("OpenXR init failed: %s (VR disabled for this run)", xr::LastError()); g_xrFailed = true; return false; }
+        if (xr::Fatal()) { vr_startup::Schedule(3); LOG("OpenXR init failed: %s (VR disabled for this run)", xr::LastError()); g_xrFailed = true; return false; }
         LOG("OpenXR init failed: %s (retrying in 5 s)", xr::LastError());
+        static unsigned retries=0;
+        if(++retries==4)vr_startup::Schedule(5);
         nextTry = GetTickCount() + 5000;
         return false;
     }
@@ -4018,7 +4255,7 @@ static bool EnsureXr() {
     }
     D3D10_TEXTURE2D_DESC eyed = bbd;
     if (g_eyeTex) g_eyeTex->GetDesc(&eyed);
-    if (!xr::InitSwapchains(eyed, bbd)) { LOG("OpenXR swapchain init failed: %s (VR disabled for this run)", xr::LastError()); g_xrFailed = true; return false; }
+    if (!xr::InitSwapchains(eyed, bbd)) { vr_startup::Schedule(4); LOG("OpenXR swapchain init failed: %s (VR disabled for this run)", xr::LastError()); g_xrFailed = true; return false; }
     xr::SetEyeFilter(&dlssfc2::Evaluate11);
     dlssfc2::SetNotify(&ShowToast);
     g_xrW = eyed.Width; g_xrH = eyed.Height; g_scrW = bbd.Width; g_scrH = bbd.Height;
@@ -4101,26 +4338,6 @@ static void Hotkeys(const XrPosef* head) {
     { static bool prevF5 = false; bool f5 = (DevKey(VK_F5) & 0x8000) != 0; if (f5 && !prevF5) { g_cfg.uiScope = (g_cfg.uiScope + 1) % 4; LOG("UI scope %d", g_cfg.uiScope); } prevF5 = f5; }
     { static bool prevF6 = false; bool f6 = (DevKey(VK_F6) & 0x8000) != 0; if (f6 && !prevF6 && !(GetAsyncKeyState(VK_CONTROL) & 0x8000)) { g_cullMode = (g_cullMode + 1) % 4; static const char* cn[4] = { "wide VR camera", "wide planes + flat FOV/projection, wide water reflection (default)", "game's own camera", "wide planes/projection + flat FOV (water-safe)" }; LOG("cull mode %d: %s", g_cullMode, cn[g_cullMode]);ObserveNotebookSetting(notebook::Id::CullMode,float(g_cullMode)); } prevF6 = f6; }
     { static bool prevF7 = false; bool f7 = (DevKey(VK_F7) & 0x8000) != 0 && !(GetAsyncKeyState(VK_MENU) & 0x8000); if (f7 && !prevF7) dlssfc2::ArmCapture(); if (f7 && !prevF7 && g_capState == 0) { g_capState = 1; LOG("capture armed"); } prevF7 = f7; }
-    // test cheats (temporary): the game's own GodMode / UnlimitedAmmo switches in its game config
-    // ([0x10FDECC4] = CGameConfig, DefaultGameConfig.xml: +0x94 GodMode, +0x98 UnlimitedAmmo; read by the game as dwords)
-    {
-        static bool cheats = g_cfg.testCheats != 0, prevF11 = false, logged = false;
-        bool k = (DevKey(VK_F11) & 0x8000) != 0;
-        if (k && !prevF11 && (GetAsyncKeyState(VK_SHIFT) & 0x8000)) { arms::RequestGiveThrowables(); ShowToast("Grenades + molotovs: filling up"); prevF11 = k; } else
-        if (k && !prevF11) { cheats = !cheats; ShowToast(cheats ? "God mode + unlimited ammo ON" : "God mode + unlimited ammo OFF"); LOG("test cheats %s", cheats ? "on" : "off"); }
-        prevF11 = k;
-        uint8_t** pc = (uint8_t**)A(0x10FDECC4);
-        uint8_t* gc = pc && !IsBadReadPtr(pc, 4) ? *pc : nullptr;
-        if (gc && !IsBadWritePtr(gc + 0x94, 8)) {
-            static bool was = false;
-            if (cheats) { *(int*)(gc + 0x94) = 1; *(int*)(gc + 0x98) = 1; }
-            else if (was) { *(int*)(gc + 0x94) = 0; *(int*)(gc + 0x98) = 0; }
-            was = cheats;
-            if (!logged && cheats) { logged = true; LOG("test cheats: game config %p, GodMode and UnlimitedAmmo set", gc); }
-        }
-    }
-    // v202: Insert (DLSS), Delete (AFW), Page Up (DLSS preset) and Page Down (DLSS test modes) removed - set in the launcher
-    { static bool prevF11 = false; bool f11 = (DevKey(VK_F11) & 0x8000) != 0; if (f11 && !prevF11) { g_treeCache = !g_treeCache; LOG("tree render-data cache %s", g_treeCache ? "ON" : "off"); } prevF11 = f11; }
     prevR = r; prevT = t;
 }
 
@@ -4994,6 +5211,22 @@ static wrist_ammo::Panel WristAmmoPanel(const PoseFrame& frame) {
     }
     return {};
 }
+static wrist_ammo::Watch WatchPanel(const PoseFrame& frame,const XrPosef& head) {
+    if(!wristwatch::Enabled() || controls::LoadingControls() || controls::MenuControls() ||
+       controls::CinematicControls() || controls::WatchActive() || controls::ItemControls() ||
+       arms::LoadingTransition() || g_handFitActive || g_liveAlignment ||
+       notebook::MenuVisibleForCapture() || notebook::MissionPromptOwnsInput()) return {};
+    wristwatch::Display display;
+    if(!wristwatch::Read(xr::CurrentInputStamp(),frame.bodyOwner.skeleton,display)) {
+        return {};
+    }
+    const auto& watch=display.mount;
+    const auto toHead=ToV3(head.position)-watch.center;
+    if(Dot(toHead,toHead)>2.25f)return {};
+    return {{frame.WorldPosition(watch.center),frame.WorldDirection(watch.right),frame.WorldDirection(watch.up),
+        2.f*wristwatch::CaseRadius},frame.WorldDirection(watch.normal),
+        display.seconds,display.turn,display.gripping};
+}
 // v234: grenade / molotov counter (one framed box, same colours as the ammo panel)
 static void DrawGrenades(int count) {
     static HDC dc = nullptr; static HBITMAP bmp = nullptr; static uint32_t* bits = nullptr; static HFONT fBig = nullptr;
@@ -5312,7 +5545,7 @@ static void DrawAlignMenu(int mode, int sel, int st, uint32_t key, const float a
     SelectObject(dc, small_); SetTextColor(dc, RGB(185, 185, 185));
     RECT r{ 22, 156, W - 18, H - 6 };
     DrawTextA(dc,
-        "Left stick up/down: choose. A: edit. Right stick: adjust. A again: save for this gun. B: cancel and close.\n"
+        "Up/down or left stick to choose. Enter or A to edit and save. Right stick to adjust. F1 to close. B to cancel.\n"
         "Turn gun: look along the sights and hold still for one second. Move dot: steer it onto the sights.",
         -1, &r, DT_LEFT | DT_WORDBREAK);
     GdiFlush();
@@ -5324,11 +5557,15 @@ static bool AlignMenu(const xr::FrameViews& fv) {   // true while the menu is up
     static bool open = false, prevKey = false, prevUp = false, prevDn = false, prevEnter = false, prevClick = false; static double lastDraw = 0;
     static int lastSt = -1, mode = 0, lastMode = -1, sel = 0, lastSel = -1; static float lastAdj[4] = { 99, 99, 99, 99 };
     static bool keyRead = false; if (!keyRead) { keyRead = true; int vk = (int)IniF("WeaponAlignKey", (float)VK_F1); if (vk >= 0 && vk < 256) g_alignKeyVk = vk; LOG("weapon alignment menu key 0x%02X (WeaponAlignKey)", g_alignKeyVk); }
-    const bool k = g_alignKeyVk && (GetAsyncKeyState(g_alignKeyVk) & 0x8000) != 0 && !(GetAsyncKeyState(VK_CONTROL) & 0x8000);
+    // Sample every tracked frame, including short remote keyboard taps between frames.
+    const SHORT state=g_alignKeyVk?GetAsyncKeyState(g_alignKeyVk):0;
+    const bool k=(state&0x8000)!=0;
+    const bool press=!prevKey && (k || (state&1)) && !(GetAsyncKeyState(VK_CONTROL)&0x8000);
     bool redraw = false;
     const bool play=controls::NormalControls() && !controls::MenuControls() && !controls::LoadingControls()
-        && !controls::MapOpen() && !controls::PhoneOut() && !controls::MountedWeapon()
-        && !freecam::FlightOwnsInput() && !arms::LoadingTransition() && xr::InputCurrent() && controls::VehicleMode()==0;
+        && !controls::MapOpen() && !controls::MountedWeapon() && !controls::CinematicControls()
+        && !freecam::FlightOwnsInput() && !arms::LoadingTransition() && controls::VehicleMode()==0;
+    if(press && !play)LOG("weapon alignment: unavailable outside on-foot gameplay, vehicle=%d map=%d",controls::VehicleMode(),int(controls::MapOpen()));
     if(controls::LoadingControls()) g_notebookAlignPending=false;
     const bool requested=play && g_notebookAlignPending.exchange(false);
     const auto left=xr::Hand(0),right=xr::Hand(1);
@@ -5336,7 +5573,7 @@ static bool AlignMenu(const xr::FrameViews& fv) {   // true while the menu is up
     const bool back=right.active && right.btn2;
     const bool cancel=open && (!play || (controllerReady && back && !prevBack));
     prevBack=back;
-    if ((k && !prevKey && (play || open)) || requested || cancel) {
+    if ((press && (play || open)) || requested || cancel) {
         open=!open && !cancel;
         if (open) {
             const XrPosef& h = fv.views[0].pose;
@@ -5629,10 +5866,23 @@ static void VehicleTrace(const PoseFrame& frame, int phase) {
 #include "vr_tutorial.inl"
 #include "dealer_legend.inl"
 #include "common/map_hand_pose.h"
+static bool SafehouseNativeArms(const PoseFrame& frame) {
+    static fc2vr::presentation::SafehouseSleep sleep;
+    const bool watch=controls::WatchActive();
+    if(!watch && !sleep.detached && NowMs()>sleep.armedUntil) return false;
+    const auto body=arms::ReadBodyPoses().latest;
+    const double now=NowMs();
+    const V3 delta=frame.nativeOrigin-V3{body.camera.x,body.camera.y,body.camera.z};
+    const float gapSq=fc2vr::tracking::OwnerFor(body,now).skeleton ? Dot(delta,delta) : -1.f;
+    const bool reset=controls::LoadingControls() || controls::VehicleMode()!=0 || freecam::Active();
+    const bool detached=sleep.Update(now,watch,reset,gapSq);
+    return detached;
+}
+
 static void SubmitArmsFrame(const xr::FrameViews& fv, uint8_t* rc, const PoseFrame& frame) {
     const float s = frame.worldScale;
     if (!g_handFitActive) TurnMenu();
-    if (!g_handFitActive && !DrawWeaponTestMenu(fv) && !AlignMenu(fv)) {
+    if (!g_handFitActive && !DrawWeaponTestMenu(fv) && !g_liveAlignment) {
         ToastTick(fv);
         TutorialTick(fv);
     } else SuspendTutorials();
@@ -5666,6 +5916,7 @@ static void SubmitArmsFrame(const xr::FrameViews& fv, uint8_t* rc, const PoseFra
                                     af.source,af.handAuthority?trackedHead:nullptr,aimingGun?FitUse::Firearm:FitUse::Hand);
         af.weapon = (void*)equipped.owner;
         af.boatDriver = controls::BoatDriver();
+        af.tillerPinned=af.boatDriver && (controls::WheelHands(true)&1u);
         af.machete = equipped.MeleeFor(equipped.owner);
         af.valid = true; af.handValid = rh.aimValid && rh.gripValid;
         af.questTouch[1] = rh.questTouch;
@@ -5960,7 +6211,15 @@ static void SubmitArmsFrame(const xr::FrameViews& fv, uint8_t* rc, const PoseFra
         }
         // Scripted sequences keep their native arm animation in stereo too.
         // Panel anchoring must not decide who owns the character's pose.
-        if (controls::CinematicControls()) {
+        // Safehouse sleep keeps the ordinary action map during the camera cut.
+        // Invalidate both the worker solve and the late stereo hand correction.
+        const bool nativeSleep=SafehouseNativeArms(frame);
+        if (nativeSleep) {
+            af.mapRightHeld=af.mapLeftHeld=false;
+            af.bodyYaw.onFoot=false;
+            af.handAuthority=af.leftAuthority=af.headAuthority=false;
+        }
+        if (nativeSleep || controls::CinematicControls()) {
             af.handValid=af.leftValid=af.headValid=false; af.twoHand=false;
             controls::SetLeftGripClaimed(false); g_twoHandGrip=false;
         }
@@ -6028,7 +6287,13 @@ static void ApplyNotebookRenderSettings() {
     if(has(Id::Height)) g_cfg.heightOffset=native(Id::Height);
     if(has(Id::RadioDisplay))g_cfg.radioDisplay=value[Id::RadioDisplay]!=0;
     if(has(Id::RadioControls))radio::SetControlsEnabled(value[Id::RadioControls]!=0);
+    if(has(Id::RadioAfterExit))radio::SetAfterExit(value[Id::RadioAfterExit]!=0);
     if(has(Id::Cinematic)) g_cfg.cinematicPanels=value[Id::Cinematic];
+    if(has(Id::HideBody)) fc2vr::prone::hideBody=value[Id::HideBody]!=0;
+    if(has(Id::GoingProne)) {
+        fc2vr::prone::enabled=value[Id::GoingProne]!=0;
+        if(!fc2vr::prone::enabled) fc2vr::prone::Observe(0);
+    }
     if(has(Id::SteadyCamera)) g_cfg.steadyCam=value[Id::SteadyCamera];
     if(has(Id::HudScale)) g_cfg.hudScale=native(Id::HudScale);
     if(has(Id::MenuDistance)) g_cfg.menuDistance=native(Id::MenuDistance);
@@ -6301,6 +6566,17 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
             if(g_loadingReference.Pending())LOG("tracking-162: new loaded scene rebased from tracked head %.3f %.3f %.3f",head.position.x,head.position.y,head.position.z);
             g_loadingReference.Rebased();arms::SetLoadingTransition(false);
         }
+        static fc2vr::SeatCenter seatCenter;
+        const bool onFoot=controls::NormalControls() && !controls::VehicleMode() && !controls::MountedWeapon()
+            && !controls::CinematicControls() && !controls::MenuControls();
+        const bool canCenter=!loadingReference && !g_loadingReference.Pending() && !arms::LoadingTransition()
+            && !controls::MenuControls() && !controls::CinematicControls() && !freecam::Active()
+            && (controls::RadioSeat() || controls::MountedWeapon());
+        const auto seatKey=controls::OccupiedSeatKey();
+        if(seatCenter.Update(seatKey,referenceNow,canCenter,onFoot || controls::LoadingControls())){
+            DoRecenter(head);g_refYTime=referenceNow;
+            LOG("seat: automatic recenter slot=%u",unsigned(seatKey&255));
+        }
         if(!freecam::Active()) Hotkeys(&head);
         if (controls::TakeShadowTestToggle() && controls::NormalControls() && !controls::MenuControls()) {
             if (dlssfc2::SnapshotEnabled()) dlssfc2::ArmSnapshot();
@@ -6308,7 +6584,19 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
         }
         {   // v222: recenter from the controllers - "Recentering 3, 2, 1" in front of the player, then the recenter
             static double rcAt = 0; static int rcShown = 0;
-            if (controls::TakeRecenterRequest() && rcAt == 0) { rcAt = NowMs(); rcShown = 0; }
+            const bool ordinary=controls::TakeRecenterRequest();
+            if(controls::TakeBodyResetRequest() && !loadingReference && !g_loadingReference.Pending() &&
+               !controls::MenuControls() && !controls::LoadingControls() && !controls::CinematicControls() &&
+               !freecam::Active() && !arms::LoadingTransition()) {
+                rcAt=0;
+                DoRecenter(head);
+                g_refYTime=referenceNow;
+                g_bodyView={};g_riding=false;
+                arms::ResetBodyPose();
+                g_scopeOn=false;g_scopeRelease.Reset();arms::ClearScopeRay();
+                ShowToast("Body recentered");
+                LOG("comfort: full body reset, tracking and seat history cleared");
+            } else if (ordinary && rcAt == 0) { rcAt = NowMs(); rcShown = 0; }
             if (rcAt > 0) {
                 int left = 3 - (int)((NowMs() - rcAt) / 1000.0);
                 if (left > 0) { if (left != rcShown) { rcShown = left; char t[48]; snprintf(t, sizeof t, "Recentering   %d", left); ShowToast(t); } }
@@ -6573,6 +6861,8 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
             }
         }
     }
+    // The keyboard editor must remain available even when arm submission skips a frame.
+    if(trackedHeadReady && !g_handFitActive && !controls::WeaponTestMenuActive()) AlignMenu(fv);
     bool visualHands=false;
     FinishFreecamEntry(frame,playerHead,fv.spaceGeneration,poseReady && renderStereo);
     const bool flying=freecam::Active();
@@ -6640,6 +6930,13 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
             float ws = frame.worldScale; float o3[3] = { g.x * ws, g.y * ws, 0 };
             arms::SetRoomScaleOffset(o3,frame.gameplay,g_rsApplied,g_rsEpoch,
                 pivotValid && renderStereo && !g_riding && !frame.mountHandoff && !controls::MountedWeapon() && !arms::Swimming());
+        }
+        if(!flying && trackedHeadReady && radio::TrackVehicle()) {
+            const V3 h=frame.WorldPosition(ToV3(playerHead.position));
+            const V3 r=Norm(frame.WorldDirection(QRot(playerHead.orientation,{1,0,0})));
+            const V3 f=Norm(frame.WorldDirection(QRot(playerHead.orientation,{0,0,-1})));
+            const float head[]={h.x,h.y,h.z},right[]={r.x,r.y,r.z},forward[]={f.x,f.y,f.z};
+            radio::UpdateListener(head,right,forward);
         }
         if (!flying && controls::FlashlightOn()) {   // v220: the head in game space for the flashlight (placed by the game thread)
             const XrPosef& h0 = fv.views[0].pose;
@@ -6945,6 +7242,7 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
         const bool drawWristHud=drawTrackedGear && !g_cleanHud;
         const auto wristPanel=drawWristHud ? WristAmmoPanel(frame) : wrist_ammo::Panel{};
         const auto grenadePanel=drawWristHud ? GrenadePanel(frame) : wrist_ammo::Panel{};
+        const auto watchPanel=drawTrackedGear ? WatchPanel(frame,playerHead) : wrist_ammo::Watch{};
         arms::ReloadRoundVisual reloadProps[8];
         int reloadPropCount=0;
         bool findBoltDepth=false;
@@ -6956,7 +7254,7 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
         wrist_ammo::Panel volumePanel{},radioButtonsPanel{},radioTogglePanel{},radioTitlePanel{};
         const bool volumeActive=drawTrackedGear && !g_cleanHud && g_cfg.radioDisplay && radio::ControlsEnabled() && radio::TrackCount()>0 && controls::VehicleMode()==1;
         if(!volumeActive)RadioVolumePanel(frame,false,radioButtonsPanel,radioTogglePanel,radioTitlePanel);
-        const bool wristVisible=wristPanel.width>0 || grenadePanel.width>0;
+        const bool wristVisible=wristPanel.width>0 || grenadePanel.width>0 || watchPanel.face.width>0;
         const bool fitRoom=g_fitWorld.load()==FitWorld::Ready;
         arms::GpsPursuitMarker gpsMarkers[16];
         unsigned gpsCount=0;
@@ -7069,8 +7367,24 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
                                      a6, a7, a8, a9, (uint32_t)(uintptr_t)g_eyeRT, (uint32_t)(uintptr_t)g_eyeDepth, a12, a13);
                 }
                 dlss_skin::EndEye();
-                for(unsigned i=0;i<reloadPropCount;++i)
-                    if(eyeProps[i].seatedBolt)arms::CrossbowBoltForEye(eyeProps[i].matrix);
+                {
+                    static unsigned prior[2]{};
+                    static ULONGLONG due[2]{};
+                    unsigned state=0;
+                    const auto ms=GetTickCount64();
+                    const int side=g_renderEye==1;
+                    for(int i=0;i<reloadPropCount;++i){
+                        auto& prop=eyeProps[i];
+                        const bool attached=prop.seatedBolt && arms::CrossbowBoltForEye(prop.matrix);
+                        state|=1u|(prop.seatedBolt?2u:0u)|(attached?4u:0u);
+                        if(ms>=due[side] || state!=prior[side])
+                            DLOG("prop t=%llu eye=%d kind=%d bolt=%d attached=%d xyz=%.3f,%.3f,%.3f",ms,side,prop.kind,int(prop.seatedBolt),int(attached),prop.matrix[12],prop.matrix[13],prop.matrix[14]);
+                    }
+                    if(state!=prior[side] || ms>=due[side]){
+                        if(!state && prior[side])DLOG("props cleared t=%llu eye=%d",ms,side);
+                        prior[side]=state;due[side]=ms+250;
+                    }
+                }
                 if(physicalWeapon && g_physicalScopeStored) haveEyeScope=arms::GetPhysicalScopeLens(eyeScopeLens,true);
                 arms::EndPresentationEye();
                 g_inEye = false; g_uiEye = -1; g_renderEye = -1;
@@ -7136,7 +7450,7 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
                 const auto mapStatus=mapStatusActive && g_eyeLinTex ? MapStatusPanels(frame,fv) : wrist_ammo::MapPanels{};
                 if(wristVisible || radioTogglePanel.width>0 || gpsCount || mapStatus.Visible())
                     wrist_ammo::Draw(wristPanel,grenadePanel,volumePanel,radioButtonsPanel,radioTogglePanel,radioTitlePanel,
-                        mapStatus,gpsMarkers,gpsCount,&F<float>(rc,cam::ViewProj),pos,dir,F<float>(rc,cam::Far),e);
+                        watchPanel,mapStatus,gpsMarkers,gpsCount,&F<float>(rc,cam::ViewProj),pos,dir,F<float>(rc,cam::Far),e);
                 if(gpsCapture) captureGpsEye("after");
                 if(reloadPropCount)reload_round_draw::Draw(eyeProps,reloadPropCount,&F<float>(rc,cam::ViewProj),
                     pos,dir,F<float>(rc,cam::Far),g_reloadSun,g_frame);
@@ -7367,6 +7681,8 @@ static void __fastcall Hook_RenderViewport(void* self, void* edx, uint32_t a1, u
     g_tHookEnd = NowMs();
     perf::SetPhase(perf::P_RFPOST);
     Trace("VP<");
+    if(g_frame==900 && road_vertex::enabled && !road_vertex::applied.load())
+        LOG("road vertex fix: no matched road shader yet");
     if ((++g_frame % 900) == 1) {
         LOG("frame %u: xr running=%d eyes=%d valid=%d position=%d tracked=%d localHeadTracked=%d visualHands=%d reference=%d pending=%d loading=%d menu=%d sizeOk=%d shouldRender=%d stereo=%d scope=%d",
             g_frame,xr::SessionRunning(),eyes,fv.valid,fv.positionValid,fv.poseTracked,fv.localHeadTracked,visualHands,g_ref.valid,g_loadingReference.Pending(),
@@ -7389,6 +7705,7 @@ static XrPosef MenuPose() {
     return qp;
 }
 static void __fastcall Hook_Present(void* self, void* edx, int a1) {
+    dxdiag_startup::Finish();
     if(g_diagLog) fc2vr::audio_diag::Tick();
     hang::Beat(); hang::Mark("present");
     if(freecam::Enabled()) {
@@ -7823,6 +8140,7 @@ static LONG CALLBACK Veh(EXCEPTION_POINTERS* ep) {
     if (code == 0x406D1388 /*thread name*/ || code == DBG_PRINTEXCEPTION_C || code == 0x4001000A) return EXCEPTION_CONTINUE_SEARCH;
     if (code == 0xE06D7363) return EXCEPTION_CONTINUE_SEARCH;            // C++ throw (handled by the game)
     char where[96]; ModOff((uintptr_t)ep->ExceptionRecord->ExceptionAddress, where, sizeof where);
+    xrlayers::fault(where);
     if (strstr(where, "SPFILEQ") || strstr(where, "SETUPAPI")) return EXCEPTION_CONTINUE_SEARCH; // device enumeration noise
     static LONG count = 0;
     if (InterlockedIncrement(&count) > 40) return EXCEPTION_CONTINUE_SEARCH;
@@ -7874,20 +8192,17 @@ static void Install() {
     LOG("Dunia.dll base %08x", (unsigned)g_base);
     if (gameaddr::Detect() == gameaddr::GOG) LOG("GOG build: engine addresses translated from the Steam map");
     if (!g_cfg.enable) {
-        const bool ready = jackalfix_vr::requested && gameaddr::Verified() && jackalfix_vr::HookStartup(dunia);
+        const bool ready = (jackalfix_vr::requested || vr_startup::Direct()) && gameaddr::Verified() && jackalfix_vr::HookStartup(dunia);
         LOG("VR disabled by config; Jackal Fix flat loader %s", ready ? "ready" : "unavailable");
         return;
     }
-    // The ordinary input factory is selected unless the player opts in and
-    // this particular engine can restore its AI profile after the capture.
-    freecam::Config capture;
-    char captureFlag[2]{};
-    if(GetEnvironmentVariableA("FC2VR_FREECAM",captureFlag,sizeof captureFlag)==1 && captureFlag[0]=='1') {
-        capture.enabled=freecam_safety::Install(dunia);
-        LOG("freecam: requested for this launch, available=%d",int(capture.enabled));
-    }
-    freecam::Configure(capture);
+    if (gameaddr::Verified() && IniF("DxDiagStartupCache", 1) != 0)
+        dxdiag_startup::Install();
+    freecam::Configure({});
     InitNativeLoading();
+    const bool load120=g_nativeLoadingGlobal && gameaddr::Verified() &&
+        load_limiter::Install(dunia,gameaddr::Detect()==gameaddr::Steam);
+    LOG("Load limiter: 30 -> 120 FPS applied=%d",int(load120));
     g_rescueFilterReady=gameaddr::Verified() && rescue_filter::Install(g_base,static_cast<gameaddr::Build>(gameaddr::Detect()));
     LOG("Buddy rescue filter toggle available=%d",int(g_rescueFilterReady.load()));
     if(g_diagLog) fc2vr::audio_diag::Install(dunia);
@@ -7915,7 +8230,8 @@ static void Install() {
         g_stereoOcclusionInstalled=binocular_occlusion::Install();
         LOG("stereo occlusion: %s primary-world hooks installed=%d",gameaddr::Name(),int(g_stereoOcclusionInstalled));
     }
-    jackalfix_vr::deferredNpc=jackalfix_vr::requested && gameaddr::Verified() && jackalfix_vr::HookStartup(dunia);
+    const bool startupHook=(jackalfix_vr::requested || vr_startup::Direct()) && gameaddr::Verified() && jackalfix_vr::HookStartup(dunia);
+    jackalfix_vr::deferredNpc=jackalfix_vr::requested && startupHook;
     if (jackalfix_vr::requested) LOG("Jackal Fix VR: pre-RunGame loader %s",
         jackalfix_vr::deferredNpc ? "ready" : "unavailable");
     InstallNpcFix(); InstallReflFix(); InstallShadowShare(); InstallAmmoHook(); InstallHudHook(); InstallTutorialTextHook();
@@ -7997,7 +8313,7 @@ static void Install() {
         g_cfg.scopeHudX = IniF("ScopeHudX", 0.83f); g_cfg.scopeHudY = IniF("ScopeHudY", 0.925f);
         xr::SetScopeCrosshair((int)IniF("ScopeCrosshair", 2));
         g_cfg.scopeFromWeapon = (int)IniF("ScopeFromWeapon", 1); g_cfg.scopeForward = IniF("ScopeViewForward", 1.0f); g_cfg.scopeSmoothing = IniF("ScopeSmoothing", 0.06f);
-        g_cfg.testCheats = (int)IniF("TestCheats", 0); { char ip[MAX_PATH]; snprintf(ip, MAX_PATH, "%sfc2vr.ini", g_dir); arms::SetIniPath(ip); } g_cfg.reticleDot = (int)IniF("ReticleDot", 1); g_cfg.reticleDistance = IniF("ReticleDistance", 10.0f); g_cfg.reticleSize = IniF("ReticleSize", 0.06f);
+        { char ip[MAX_PATH]; snprintf(ip, MAX_PATH, "%sfc2vr.ini", g_dir); arms::SetIniPath(ip); } g_cfg.reticleDot = (int)IniF("ReticleDot", 1); g_cfg.reticleDistance = IniF("ReticleDistance", 10.0f); g_cfg.reticleSize = IniF("ReticleSize", 0.06f);
         g_cfg.vrTutorials=(int)IniF("VRTutorials",1); g_cfg.ammoPanel = (int)IniF("AmmoPanel", 1); g_cfg.ammoPanelWidth = IniF("AmmoPanelWidth", 0.055f); g_cfg.ammoPanelRight = IniF("AmmoPanelRight", 0.05f); g_cfg.ammoPanelRight2 = IniF("AmmoPanelRightSecondary", 0.06f); g_cfg.ammoPanelUp = IniF("AmmoPanelUp", 0.04f); g_cfg.ammoPanelFwd = IniF("AmmoPanelForward", 0.06f); g_cfg.grenPanel = (int)IniF("GrenadePanel", 1); g_cfg.grenPanelWidth = IniF("GrenadePanelWidth", 0.045f); g_cfg.grenPanelLeft = IniF("GrenadePanelLeft", 0.06f); g_cfg.grenPanelUp = IniF("GrenadePanelUp", 0.02f); g_cfg.grenPanelFwd = IniF("GrenadePanelForward", 0.0f); g_cfg.grenPanelSecs = IniF("GrenadePanelSeconds", 3.0f); g_cfg.grenPanelTilt = IniF("GrenadePanelTilt", 30.0f); g_cfg.mapClock = (int)IniF("MapClock", 1); g_cfg.mapClockWidth = IniF("MapClockWidth", 0.07f); g_cfg.mapClockUp = IniF("MapClockUp", 0.0f); g_cfg.mapClock24 = (int)IniF("MapClock24h", 0); g_cfg.mapHealth = (int)IniF("MapHealth", 1); g_cfg.noDesktopVsync = IniF("DesktopVsync", 0) == 0; g_cfg.mapHealthWidth = IniF("MapHealthWidth", 0.06f); g_cfg.mapPanelGap = IniF("MapPanelGap", 0.004f);
         g_cfg.desktopMirror = IniF("DesktopMirror", 0) != 0;
         LOG("desktop mirror: %s (native presentation retained)", g_cfg.desktopMirror ? "ON" : "OFF during active VR");
@@ -8060,6 +8376,9 @@ static void Install() {
         vehicle_durability::Install(dunia,PatchJmpN);
     }
     if(g_cfg.enable==1) crossbow_reload::Install(dunia,PatchJmpN);
+    if(g_cfg.enable==1 && gameaddr::Verified()) {
+        wristwatch::Install(g_base,gameaddr::Detect()==gameaddr::GOG,PatchJmpN);
+    }
     if(o_TimerUpdate && g_cfg.enable==1) outposts::Install(dunia,g_dir,PatchJmpN);
     if (vehicle_speed::Ready() && g_cfg.enable==1) g_pendingDriverGraph.store(dunia,std::memory_order_release);
     InstallNotebookSettings();
@@ -8239,6 +8558,8 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved) {
         }
         if (g_diagLog && g_cfg.hangWatch) hang::Start(g_dir, true);
         Install();   // Dunia.dll is mapped and relocated when its import (us) initialises
+        if(GetModuleHandleW(L"Dunia.dll") && !gameaddr::Verified())vr_startup::Schedule(6);
+        else if(!jackalfix_vr::originalRunGame && vr_startup::Direct())vr_startup::Schedule(0);
     } else if (reason == DLL_PROCESS_DETACH) {
         radio::Shutdown();
         if (reserved) dlssfc2::OnProcessExit();

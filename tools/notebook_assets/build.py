@@ -29,7 +29,7 @@ LANGUAGES = {"fr": "French", "de": "German", "it": "Italian", "es": "Spanish",
 WESTERN = {"cs_western": "CzechWestern", "pl_western": "PolishWestern", "hu_western": "HungarianWestern"}
 VARIANTS = {**LANGUAGES, **WESTERN}
 SDK_COMMIT = "e3211ba3601854960ab3898005f519adb2fe9337"
-PAGES = ('FC2VR_PAGE', 'FC2VR_COMFORT', 'FC2VR_CONTROLS', 'FC2VR_HUD', 'FC2VR_RELOAD', 'FC2VR_BINDINGS', 'FC2VR_MOVEMENT', 'FC2VR_VEHICLES', 'FC2VR_WEAPONS', 'FC2VR_PICTURE', 'FC2VR_GAMEPLAY', 'FC2VR_BTNHELP', 'FC2VR_SIGHTS', 'FC2VR_GPS', 'FC2VR_NITRO')
+PAGES = ('FC2VR_PAGE', 'FC2VR_COMFORT', 'FC2VR_CONTROLS', 'FC2VR_HUD', 'FC2VR_RELOAD', 'FC2VR_BINDINGS', 'FC2VR_MOVEMENT', 'FC2VR_VEHICLES', 'FC2VR_WEAPONS', 'FC2VR_PICTURE', 'FC2VR_GAMEPLAY', 'FC2VR_BTNHELP', 'FC2VR_SIGHTS', 'FC2VR_GPS', 'FC2VR_NITRO', 'FC2VR_MODS')
 LAYOUTS = (
     ("normal", "fc2vr.mgb.xml", (1024, 768), (32, 24), 83),
     ("widescreen", "fc2vr_widescreen.mgb.xml", (1280, 800), (160, 40), 74),
@@ -285,7 +285,7 @@ def main() -> None:
     run(["git", "-C", str(sdk), "diff", "--quiet", "HEAD", "--", "tools/JackAll"], env)
     require((sdk / "tools/JackAll/LICENSE").is_file(), "Missing JackAll license")
     project = sdk / "tools/JackAll/src/JackAll.Cli/JackAll.Cli.csproj"
-    run(["dotnet", "build", str(project), "-c", "Release", "--verbosity", "quiet"], env)
+    run(["dotnet", "build", str(project), "-c", "Release", "-m:1", "-p:NuGetAudit=false", "--verbosity", "quiet"], env)
     cli = ["dotnet", str(project.parent / "bin/Release/net10.0/jackall-cli.dll"), "mgb"]
     output.mkdir(parents=True, exist_ok=True)
     packages, manifest = {}, {"format": 2, "compiler_commit": SDK_COMMIT, "pages": list(PAGES), "packages": {}}

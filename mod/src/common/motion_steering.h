@@ -101,6 +101,41 @@ inline const char* SteeringReasonName(SteeringReason reason) {
 struct SteeringDiagnostics { SteeringReason reason=SteeringReason::Holding;float deltaDegrees=0; };
 constexpr float CenterDeadZoneDegrees=.35f;
 
+// Left-hand virtual tiller. Lock the tracking-space boat forward axis at
+// acquisition so looking over either shoulder cannot reverse the steering.
+inline constexpr float TillerRadius=.32f; // estimated pivot to grip in metres
+class LeftTiller {
+    uintptr_t owner=0;
+    uint64_t generation=0,handGeneration=0,last=0;
+    Vec3 origin{},axis{};
+    bool armed=false,held=false;
+public:
+    void Reset(){*this={};}
+    Output Update(uintptr_t driver,const Input& in,Vec3 forward,uint64_t now){
+        const auto hand=in.hand[0];const float grip=in.squeeze[0];
+        if(!driver||!in.allowed||!in.headTracked||!in.tracked[0]||
+           !std::isfinite(grip)||!std::isfinite(hand.x)||!std::isfinite(hand.y)||!std::isfinite(hand.z)){
+            Reset();return {};
+        }
+        if(owner!=driver||generation!=in.generation||handGeneration!=in.handGeneration[0]||now<last||now-last>250){
+            Reset();owner=driver;generation=in.generation;handGeneration=in.handGeneration[0];
+        }
+        last=now;
+        if(grip<.35f){armed=true;held=false;return {};}
+        if(armed && grip>.60f){
+            armed=false;
+            const float length=std::hypot(forward.x,forward.z);
+            if(!(length>.1f && std::isfinite(length)))return {};
+            axis={forward.x/length,0,forward.z/length};
+            held=true;origin=hand;
+        }
+        if(!held)return {};
+        const float travel=DotProduct(Subtract(hand,origin),axis);
+        // Visual grip follows raw travel even inside the pad deadband.
+        const float angle=std::asin(-std::clamp(travel,-.10f,.10f)/TillerRadius)*57.2957795f;
+        return {true,{true,false},-std::copysign(std::clamp((std::fabs(travel)-.01f)/.09f,0.f,1.f),travel),angle};
+    }
+};
 // Latch the first deliberate direction from the grab point. The handle can
 // be pushed across the body or away from it, depending on the seated reach.
 class BoatLever {

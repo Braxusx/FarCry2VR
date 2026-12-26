@@ -137,7 +137,7 @@ static int __fastcall MortarNativeDebit(void* inventory,void* edx,const void* am
     // Equip can run before g_curWeapon sees the new held weapon.
     const auto controllerAddress=reinterpret_cast<uintptr_t>(inventory)-8;
     auto* controller=reinterpret_cast<uint8_t*>(controllerAddress);
-    if(mortarManualLoad && mortarPawn && g_c.manualRifleReload && mortarPose.shell.weaponKey && controls::Active()
+    if(!UnlimitedLoadedAmmo() && mortarManualLoad && mortarPawn && g_c.manualRifleReload && mortarPose.shell.weaponKey && controls::Active()
         && manual_pistol::supported && g_pawn && inventory
         && manual_pistol::Readable(controller,0x58)) {
         Owner owner;
@@ -1393,6 +1393,7 @@ void RequestSpecialNativeReload() {
     LOG("reload-191: rig=%d requested native button reload at clip=%d",int(rig->kind),clip);
 }
 uint8_t FilterSpecialReloadTrigger(uint8_t trigger) {
+    if(UnlimitedLoadedAmmo())return trigger;
     if(!trigger)return trigger;
     AcquireSRWLockShared(&special_reload::lock);
     const auto& view=special_reload::visual;
@@ -1416,7 +1417,7 @@ unsigned ReadSpecialReloadProps(ReloadRoundVisual* out,unsigned capacity) {
     return count;
 }
 bool MortarPhysicalMode() {
-    return g_c.manualRifleReload && manual_pistol::supported && special_reload::mortarManualLoad
+    return !UnlimitedLoadedAmmo() && g_c.manualRifleReload && manual_pistol::supported && special_reload::mortarManualLoad
         && special_reload::mortarPose.shell.weaponKey;
 }
 bool MortarDropPress(const fc2vr::authority::Stamp& source) {

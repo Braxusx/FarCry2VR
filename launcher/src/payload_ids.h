@@ -1,6 +1,7 @@
 // payload_ids.h - RCDATA ids of the files the launcher installs
 #pragma once
 #include "../../version.h"
+#define IDR_VRCHECK   109
 #define IDR_DINPUT8   101
 #define IDR_OPENXR    102
 #define IDR_DLSS_HOST 103

@@ -67,3 +67,7 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## Watch and map resources
+
+The watch mesh and the four map texture containers under `mod/assets/gear` come from the [wristwatch](https://github.com/jbebe/farcry-sdk/tree/dac6c5e2859beed5a145af33f9ce6921b2137e1c/mods/wristwatch) and [map-overhaul](https://github.com/jbebe/farcry-sdk/tree/dac6c5e2859beed5a145af33f9ce6921b2137e1c/mods/map-overhaul) projects by jbebe. The SDK includes the Unlicense, reproduced in [the gear directory](mod/assets/gear/UNLICENSE.txt). Original game material remains subject to the rights of its owners. The game installation supplies the dial and band textures and the watch audio at runtime.

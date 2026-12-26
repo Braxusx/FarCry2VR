@@ -12,9 +12,10 @@ test -f "$NOTEBOOK_ASSETS/notebook_strings_generated.h"
 mkdir -p build
 TEST_FLAGS=""
 if [ "$BODY_YAW_TESTING" = 1 ]; then TEST_FLAGS="-DFC2VR_BODY_YAW_TESTING=1"; fi
+$TC/i686-w64-mingw32-windres -I . -i src/gear.rc -o build/gear.o
 $CXX $TEST_FLAGS "-ffile-prefix-map=$REPO_ROOT=." "-DFC2VR_BUILD_ID=\"$BUILD_ID\"" -std=c++17 -O2 -Wall -Wno-unused-function -Wno-missing-braces \
   -I third_party/openxr_include -I "$NOTEBOOK_ASSETS" \
-  -shared -o build/dinput8.dll src/main.cpp src/xr.cpp src/perf.cpp src/hang.cpp src/controls.cpp src/arms.cpp src/dlss_fc2.cpp src/dlss_client.cpp src/dlss_publication.cpp src/afw_fc2.cpp src/gameaddr.cpp src/diag.cpp src/notebook.cpp src/notebook_package.cpp src/freecam.cpp src/freecam_desktop_input.cpp src/freecam_safety.cpp src/vehicle_player.cpp src/vehicle_speed.cpp src/vehicle_durability.cpp \
+  -shared -o build/dinput8.dll src/main.cpp src/dxdiag_startup.cpp src/wristwatch.cpp build/gear.o src/xr.cpp src/perf.cpp src/hang.cpp src/controls.cpp src/arms.cpp src/dlss_fc2.cpp src/dlss_client.cpp src/dlss_publication.cpp src/afw_fc2.cpp src/gameaddr.cpp src/diag.cpp src/notebook.cpp src/notebook_package.cpp src/freecam.cpp src/freecam_desktop_input.cpp src/freecam_safety.cpp src/vehicle_player.cpp src/vehicle_speed.cpp src/vehicle_durability.cpp \
   src/radio.cpp src/radio_archives.cpp ../launcher/third_party/lzokay/lzokay.cpp src/driver_graph.cpp src/sprint_stick_turn.cpp src/crossbow_reload.cpp src/physical_scope_native.cpp src/physical_scope_draw.cpp \
   src/outposts.cpp src/outpost_content.cpp src/outposts_native.cpp src/outposts_saves_native.cpp src/outpost_storage.cpp \
   -static -static-libgcc -static-libstdc++ \

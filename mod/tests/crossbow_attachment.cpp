@@ -19,6 +19,15 @@ static bool WorldBodyOcclusion(uint8_t* graphics,uint8_t*,const char*){++depthCa
 static bool trackedCrossbow=true;
 static bool CrossbowPresentationEnabled(){return trackedCrossbow;}
 #include "../src/arms_gadget_depth.inl"
+#define LOG(...) ((void)0)
+#define g_curWeapon currentWeapon
+static void setVisible(uint8_t* ent,void*,int value){
+ auto& flag=*reinterpret_cast<uint32_t*>(ent+0x70);
+ flag=(flag&~0x100u)|(value?0x100u:0u);
+}
+#include "../src/arms_stowed_bolt.inl"
+#undef g_curWeapon
+#undef LOG
 static unsigned checks=0;
 static void Check(bool result,const char* name){++checks;if(!result){std::fprintf(stderr,"FAIL %s\n",name);std::exit(1);}}
 template<class T>static void Put(uint8_t* base,size_t offset,T value){std::memcpy(base+offset,&value,sizeof value);}
@@ -72,6 +81,24 @@ int main(){
  Put(arrow.graphics,8,other.handle);UpdateGadgetDepth();Check(depthCalls==1,"reused graphics pointer rejected");Put(arrow.graphics,8,arrow.handle);
  gun.Parent(foreign,81);UpdateGadgetDepth();Check(depthCalls==1,"old queued weapon no longer belongs to local player");gun.Parent(player,81);
  g_nearViewport=false;UpdateGadgetDepth();Check(depthCalls==1,"missing verified native setter fails open");
+ uint8_t controller[0x58]{};
+ Put(weapon,0x24,controller);Put(controller,0x20,1);
+ auto visible=[&]{return bool(*(uint32_t*)(arrow.entity+0x70)&0x100);};
+ setVisible(arrow.entity,nullptr,1);
+ StowBolt(weapon,gun.entity,true);Check(!visible(),"hidden weapon hides loaded native child");
+ StowBolt(weapon,gun.entity,true);
+ StowBolt(weapon,gun.entity,false);Check(visible(),"loaded draw restores same child");
+ StowBolt(weapon,gun.entity,true);Put(controller,0x20,0);
+ StowBolt(weapon,gun.entity,false);Check(!visible(),"empty chamber stays hidden");
+ Put(controller,0x20,1);setVisible(arrow.entity,nullptr,1);
+ StowBolt(weapon,gun.entity,true);Put(arrow.handle,0,uint64_t(99));
+ StowBolt(weapon,gun.entity,false);Check(!visible(),"reused handle is not restored");
+ Put(arrow.handle,0,uint64_t(3));setVisible(arrow.entity,nullptr,1);
+ StowBolt(weapon,gun.entity,true);arrow.Parent(foreign,16);
+ StowBolt(weapon,gun.entity,false);Check(!visible(),"transferred bolt stays untouched");
+ arrow.Parent(gun,16);
+ StowBolt(weapon,gun.entity,true);StowBolt(weapon,gun.entity,false);
+ Check(!visible(),"pre-hidden bolt never restored");
  // Native shot roll + translation must not move the held root. Internal
  // bolt/limb offsets remain animated rather than restoring every saved bone.
  fc2vr::weapons::AttachmentOwner owner{1,2,3,4,5,6,7,81,15,8},live=owner;

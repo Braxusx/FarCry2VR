@@ -29,6 +29,8 @@ struct Binding {
     float grabDegrees=0,shownDegrees=0;
     bool shown=false;
 };
+static Profile tillerProfile{};
+static uint32_t tillerHash=0;
 static Binding active;
 static SRWLOCK lock=SRWLOCK_INIT;
 static std::atomic<uint8_t*> graphics{nullptr};
@@ -36,6 +38,14 @@ static std::atomic<unsigned> reported{0};
 static SRWLOCK handLock=SRWLOCK_INIT;
 struct HandPhase { uintptr_t vehicle=0; uint64_t hold=0; float shown=0,initial=0,native=0; bool calibrated=false; };
 static HandPhase hand;
+static controls::DirectWheelPose barShown{};
+static bool TillerAngle(const controls::DirectWheelPose& request,float& degrees){
+    AcquireSRWLockShared(&handLock);
+    const auto pose=barShown;
+    ReleaseSRWLockShared(&handLock);
+    degrees=pose.degrees;
+    return pose.tiller && pose.vehicle==request.vehicle && pose.hold==request.hold;
+}
 struct BarGrip {
     bool active=false;
     const void* skeleton=nullptr;
@@ -47,7 +57,11 @@ static BarGrip bar; // protected by handLock, in local rider coordinates
 
 static void UpdateHands(const Binding& b) {
     AcquireSRWLockExclusive(&handLock);
-    if(!b.shown) hand={};
+    barShown={};
+    if(b.shown && b.profile==&tillerProfile && tillerProfile.root==0x3222b9e6u &&
+       tillerProfile.wheel==8 && tillerHash==0x677c1b18u)
+        barShown={b.vehicle,b.hold,b.shownDegrees*tillerProfile.axis[0],true};
+    if(!b.shown || b.profile==&tillerProfile) hand={};
     else {
         if(hand.vehicle!=b.vehicle || hand.hold!=b.hold) {
             hand={b.vehicle,b.hold};
@@ -120,6 +134,66 @@ static bool Bind(Handle* handle,const controls::DirectWheelPose& grip,Binding& n
     const int count=*reinterpret_cast<int*>(skel+0x2c);
     if(!bones || bones!=*reinterpret_cast<Bone**>(gfx+0x100) || count<=0 || count>128 ||
         IsBadReadPtr(bones,count*sizeof(Bone)) || bones[0].parent!=-1) return false;
+    if(grip.tiller) {
+        // Observe the local boat in root space. Require a single rigid visible
+        // leaf on a stationary transverse pivot responding to two steering samples.
+        struct Probe {
+            uint64_t hold=0;
+            Bone* rig=nullptr;
+            M4 neutral[128]{};
+            bool valid[128]{};
+            int last=-1;
+            float previous=0;
+            unsigned samples=0;
+        };
+        static Probe probe;
+        M4 inv;
+        if(!Inv(MountBone(bones[0]),inv))return false;
+        const bool first=probe.hold!=grip.hold || probe.rig!=bones;
+        if(first){
+            if(fabsf(grip.degrees)>2)return false;
+            probe={};probe.hold=grip.hold;probe.rig=bones;
+            DLOG("boat probe root=%08x bones=%d",bones[0].hash,count);
+        }
+        int candidate=-1,hits=0,part=-1;
+        float angle=0;
+        for(int i=1;i<count;++i){
+            int index=-1;
+            if(!HasPart(gfx,i,index))continue;
+            auto rel=Mul(MountBone(bones[i]),inv);
+            if(!fc2vr::diagnostic::WheelRigid(&rel.m[0][0]))continue;
+            if(first){
+                bool leaf=true;
+                for(int j=1;j<count;++j)if(bones[j].parent==i)leaf=false;
+                probe.neutral[i]=rel;probe.valid[i]=leaf;
+                DLOG("boat rig=%08x i=%d hash=%08x parent=%d leaf=%d pivot=%.3f,%.3f,%.3f",
+                    bones[0].hash,i,bones[i].hash,bones[i].parent,int(leaf),rel.m[3][0],rel.m[3][1],rel.m[3][2]);
+                continue;
+            }
+            M4 inverse;
+            if(!Inv(probe.neutral[i],inverse))continue;
+            auto rotation=Mul(inverse,rel);
+            const float x=atan2f(rotation.m[1][2],rotation.m[2][2]);
+            const float displacement=Dist(rel.m[3],probe.neutral[i].m[3]);
+            if(probe.samples<20 && (fabsf(x)>.01f || rotation.m[0][0]<.9999f || displacement>.002f))
+                DLOG("boat sample i=%d command=%.2f x=%.3f y=%.3f z=%.3f shift=%.4f",i,grip.degrees,x,rotation.m[2][0],rotation.m[0][1],displacement);
+            if(!probe.valid[i] || displacement>.004f || fabsf(grip.degrees)<3 || fabsf(x)<.035f || fabsf(x)>.85f ||
+                hypotf(rotation.m[0][1],rotation.m[0][2])>.01f || rotation.m[0][0]<.999f)continue;
+            ++hits;candidate=i;part=index;angle=x;
+        }
+        ++probe.samples;
+        if(hits!=1){probe.last=-1;return false;}
+        const bool confirmed=probe.last==candidate && probe.previous*angle*grip.degrees>0;
+        probe.last=candidate;probe.previous=angle*grip.degrees;
+        if(!confirmed)return false;
+        tillerProfile={bones[0].hash,candidate,{angle*grip.degrees>0?1.f:-1.f,0,0}};
+        tillerHash=bones[candidate].hash;
+        next.gfx=gfx;next.handle=handle;next.id=RepairId(handle);next.vehicle=grip.vehicle;next.bones=bones;
+        next.skeleton=skel;next.count=count;next.profile=&tillerProfile;next.hold=grip.hold;
+        next.partIndex=part;next.wheelRelative=probe.neutral[candidate];
+        DLOG("tiller hinge=%d hash=%08x sign=%.0f",candidate,tillerHash,tillerProfile.axis[0]);
+        return true;
+    }
     for(const auto& p:profiles) {
         if(bones[0].hash!=p.root || p.handlebars!=controls::DriverHasHandlebars(grip.vehicle) ||
             p.wheel>=count || bones[p.wheel].hash!=0x338f7d0cu ||
@@ -143,7 +217,7 @@ static bool SameGraphics(const Binding& b,uint8_t* gfx) {
     const auto skel=static_cast<uint8_t*>(getSkel(gfx,nullptr));
     return skel==b.skeleton && !IsBadReadPtr(skel+0x20,16) && *reinterpret_cast<Bone**>(skel+0x20)==b.bones &&
         *reinterpret_cast<int*>(skel+0x2c)==b.count && !IsBadReadPtr(b.bones,b.count*sizeof(Bone)) &&
-        b.bones[0].hash==b.profile->root && b.bones[b.profile->wheel].hash==0x338f7d0cu;
+        b.bones[0].hash==b.profile->root && b.bones[b.profile->wheel].hash==(b.profile==&tillerProfile?tillerHash:0x338f7d0cu);
 }
 
 // Called at the original graphics publisher and also from the local camera tick
@@ -166,7 +240,11 @@ static void Present(uint8_t* gfx,void* edx,Publish native) {
     auto& wheel=b.bones[b.profile->wheel];
     const float turn=grip.degrees-b.grabDegrees;
     const float delta=(b.profile->handlebars?fc2vr::wheel::HandlebarDegrees(turn):turn)*.01745329252f;
-    const auto pose=Mul(Mul(RotMat(b.profile->axis,delta),b.wheelRelative),MountBone(b.bones[0]));
+    const bool boat=b.profile==&tillerProfile;
+    const auto rot=RotMat(b.profile->axis,delta);
+    auto relative=boat?Mul(b.wheelRelative,rot):Mul(rot,b.wheelRelative);
+    if(boat)memcpy(relative.m[3],b.wheelRelative.m[3],12);
+    const auto pose=Mul(relative,MountBone(b.bones[0]));
     if(!fc2vr::diagnostic::WheelRigid(&pose.m[0][0]) || !DirtyRepairHood(gfx)) {
         b.shown=false;UpdateHands(b);
         ReleaseSRWLockExclusive(&lock);native(gfx,edx);return;
@@ -180,7 +258,7 @@ static void Present(uint8_t* gfx,void* edx,Publish native) {
     b.shown=HasPart(gfx,b.profile->wheel,b.partIndex,wheel.model);
     if(b.shown) {
         b.shownDegrees=grip.degrees;
-        const auto bit=1u<<unsigned(b.profile-profiles);
+        const auto bit=boat?0x80000000u:1u<<unsigned(b.profile-profiles);
         if(!(reported.fetch_or(bit)&bit)) LOG("motion wheel: direct cockpit part verified for rig %08x",b.profile->root);
     }
     UpdateHands(b);
@@ -227,7 +305,7 @@ static void Tick(void* pawn) {
         if(grip.vehicle==lastVehicle && id==lastId && grip.hold==lastHold && now<nextAttempt) return;
         Binding next;
         if(!Bind(handle,grip,next)) {
-            lastVehicle=grip.vehicle;lastId=id;lastHold=grip.hold;nextAttempt=now+250;return;
+            lastVehicle=grip.vehicle;lastId=id;lastHold=grip.hold;nextAttempt=now+(grip.tiller?45:250);return;
         }
         nextAttempt=0;
         ++handle->ref; // Game-thread ownership, released after the stock pose is restored.

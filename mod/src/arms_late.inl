@@ -1,6 +1,6 @@
 // Verified GOG and Steam 1.03 profiles. See docs/ONFOOT_CAMERA.md for native ABI/provenance evidence.
 // Included in arms.cpp after native ownership helpers. No skeleton, entity,
-// physics, animation, worker-output or published-world writes are made here.
+// physics, animation or published-world writes are made here.
 static bool BoatFreeLeft(const Frame& f) {
     return g_c.ik && g_c.freeLeftHand && f.boatDriver && f.boatDriver==controls::BoatDriver()
         && f.leftValid && f.leftAuthority && !f.leftSynth
@@ -24,7 +24,12 @@ struct Source {
     bool rightWristPinned=false;
 };
 struct Pose { Source source{}; Bone* workerBones=nullptr; unsigned count=0; Matrix models[MaxBones]{}; int8_t side[MaxBones]{}; };
-struct Skin { Source source{}; const Matrix* output=nullptr; unsigned count=0; Matrix raw[MaxSkin]{}; int8_t side[MaxSkin]{}; };
+struct Skin {
+    Source source{}; const Matrix* output=nullptr; unsigned count=0;
+    Matrix raw[MaxSkin]{}; int8_t side[MaxSkin]{};
+    bool prone=false;
+    fc2vr::prone::Joint clothing[MaxSkin]{};
+};
 struct World {
     Source source{};
     uint64_t handle=0;
@@ -46,6 +51,10 @@ static Pose poses[History]; static unsigned poseNext=0;
 static Skin skins[Resources]; static unsigned skinNext=0;
 static World worlds[Resources]; static unsigned worldNext=0;
 static World markerWorlds[MarkerResources]; static unsigned markerWorldNext=0;
+struct MarkerStats {
+    unsigned requests=0,incompatible=0,unmatched=0,ambiguous=0,rounded=0,corrected=0;
+};
+static thread_local MarkerStats markerStats;
 static uint64_t skinHandles[64]{};static unsigned skinHandleCount=0;
 static Bone* volatile ownerBones=nullptr;
 static bool installed=false;
@@ -148,7 +157,7 @@ static bool Equivalent(const Source& a,const Source& b,int attachmentSide=-1) {
     if(attachmentSide==2) return a.skeleton==b.skeleton && a.graphics==b.graphics
         && a.frame.roomEpoch==b.frame.roomEpoch && Near(a.root,b.root)
         && Near(ControllerAt(a.frame,2,{}),ControllerAt(b.frame,2,{}));
-    if(a.frame.weapon!=b.frame.weapon || a.frame.boatDriver!=b.frame.boatDriver
+    if(a.frame.tillerPinned!=b.frame.tillerPinned || a.frame.weapon!=b.frame.weapon || a.frame.boatDriver!=b.frame.boatDriver
         || a.frame.roomEpoch!=b.frame.roomEpoch || !Near(a.root,b.root)
         || a.rightWristPinned!=b.rightWristPinned
         || a.frame.map!=b.frame.map || a.frame.phone!=b.frame.phone || a.frame.twoHand!=b.frame.twoHand || a.support.mode!=b.support.mode
@@ -202,7 +211,7 @@ static bool Compatible(const Source& s, bool hudLayer=false) {
         || s.frame.roomEpoch!=render.roomEpoch || s.frame.boatDriver!=render.boatDriver
         || !fc2vr::authority::Fresh(s.frame.source,render.source,now,heldLeft ? -1 : 0)) return false;
     if(s.frame.boatDriver)
-        return BoatFreeLeft(s.frame) && BoatFreeLeft(render) && s.frame.runtimePalm[0]==render.runtimePalm[0];
+        return !s.frame.tillerPinned && !render.tillerPinned && BoatFreeLeft(s.frame) && BoatFreeLeft(render) && s.frame.runtimePalm[0]==render.runtimePalm[0];
     return s.frame.weapon==render.weapon
         && s.frame.runtimePalm[0]==render.runtimePalm[0] && s.frame.runtimePalm[1]==render.runtimePalm[1]
         && s.frame.twoHand==render.twoHand && s.frame.map==render.map && s.frame.phone==render.phone && s.frame.leftValid && (render.leftValid || render.mapLeftHeld)
@@ -522,7 +531,7 @@ static void __cdecl Worker(Matrix* dst,const Bone* bones,const Matrix* bind,cons
     originalWorker(dst,bones,bind,remap,count,skipBind);
     if(freecam::Active()) return;
     if(!installed || !bones || !count || count>MaxSkin || !dst || !remap) return;
-    if(bones!=ownerBones && (!fc2vr::handedness::LeftHanded() || bones!=skinRigOwner.load())) return;
+    if(bones!=ownerBones && bones!=comfort_skin::owner.load() && (!fc2vr::handedness::LeftHanded() || bones!=skinRigOwner.load())) return;
     InterlockedIncrement(&workerSeen);
     if(IsBadReadPtr(dst,count*64)||IsBadReadPtr(remap,count*4)||(!skipBind && (!bind||IsBadReadPtr(bind,count*64)))) return;
     Lock();const Pose* match=nullptr;bool ambiguous=false;
@@ -547,10 +556,21 @@ static void __cdecl Worker(Matrix* dst,const Bone* bones,const Matrix* bind,cons
         && Near(Affine(Read(bones[handSkin.wristIndex[1]].model)),handSkin.wristModel[1])
         && Near(Affine(Read(bones[handSkin.wristIndex[0]].model)),handSkin.wristModel[0]);
     if(mirror) ApplyHandSkin(dst,bones,bind,remap,count,skipBind);
+    const auto& body=comfort_skin::published;
+    const bool poseBody=bones==comfort_skin::owner.load() && bones==body.worker
+        && GetTickCount()-body.tick<150 && (fc2vr::prone::hideBody || fc2vr::prone::Active());
+    auto bodyBone=[&](int id) {return poseBody && unsigned(id)<body.count && body.body[id];};
+    if(poseBody) for(unsigned i=0;i<count;++i) if(bodyBone(remap[i])) {
+        const auto model=Affine(Read(body.model[remap[i]].m));
+        dst[i]=(skipBind || body.hidden) ? model : Multiply(Affine(bind[i]),model);
+    }
     if(match && !ambiguous) {
         auto& saved=skins[skinNext++%Resources];saved.source=match->source;saved.output=dst;saved.count=count;
         memcpy(saved.raw,dst,count*64);
-        for(unsigned i=0;i<count;++i) saved.side[i]=match->side[mirror?PresentedBone(bones,remap[i]):remap[i]];
+        saved.prone=poseBody && body.low;
+        if(saved.prone) for(unsigned i=0;i<count;++i)
+            saved.clothing[i]=unsigned(remap[i])<body.count ? body.clothing[remap[i]] : fc2vr::prone::Joint::Other;
+        for(unsigned i=0;i<count;++i) saved.side[i]=bodyBone(remap[i]) ? -1 : match->side[mirror?PresentedBone(bones,remap[i]):remap[i]];
         InterlockedIncrement(&workerMatched);
     }
     Unlock();
@@ -604,6 +624,19 @@ static void __fastcall Fill(uint8_t* self,void* edx,const uint64_t* handle,const
     if(!indices || !count || count>48 || IsBadReadPtr(indices,count*2) || IsBadWritePtr(self+0x30,count*48)) return;
     if(CaptureSkin(handle)){MaskCaptureProvider(self,count*48);return;}
     Lock();const auto saved=FindSkin(handle);Matrix delta[7];for(auto& d:delta)d=Identity();
+    const bool low=saved && saved->prone && fc2vr::prone::Active();
+    using fc2vr::prone::Gear;
+    const auto gear=low ? fc2vr::prone::ProneGear(saved->clothing,saved->count,indices,count) : Gear::Keep;
+    if(low && (gear==Gear::Holster ||
+        fc2vr::prone::ClothingOnly(saved->clothing,saved->count,indices,count)) && Dirty(self)) {
+        // Collapse only this local upper-body subset. Cache() forces a native
+        // refill on the next draw, including the first frame back in crouch.
+        memset(self+0x30,0,count*48);
+        static LONG reported=0;
+        const LONG bit=gear==Gear::Holster?2:1;
+        if(!(InterlockedOr(&reported,bit)&bit)) LOG("comfort: prone %s subset hidden (%u joints)",bit==2?"holster":"chest/neck",count);
+        Unlock();return;
+    }
     if(saved && Deltas(saved->source,delta)) {
         const bool boat=saved->source.frame.boatDriver!=0;
         Packed output[48];bool valid=true,corrected=false,rightHand=false;
@@ -629,9 +662,47 @@ static void __fastcall Fill(uint8_t* self,void* edx,const uint64_t* handle,const
             if(saved->source.frame.phone) InterlockedIncrement(&phoneDraws);
         }
     }
+    // Keep the glove transforms after native and late wrist corrections.
+    if((gear==Gear::VestWithGloves || gear==Gear::ScarfWithBandage) && Dirty(self)) {
+        const bool scarf=gear==Gear::ScarfWithBandage;
+        for(unsigned i=0;i<count;++i) {
+            const auto joint=saved->clothing[indices[i]];
+            if(!(scarf ? fc2vr::prone::BandageJoint(joint) : joint==fc2vr::prone::Joint::Hand))
+                memset(self+0x30+i*48,0,48);
+        }
+        static LONG reported=0;
+        const LONG bit=scarf?2:1;
+        if(!(InterlockedOr(&reported,bit)&bit))
+            LOG("comfort: prone %s",scarf?"scarf hidden, left bandage retained":"vest hidden, glove joints retained");
+    }
     Unlock();
 }
 #include "arms_overlay.inl"
+// Match the queued native part by resource handle AND exact publication.
+// Only change a draw provider, never the inventory or attachment transform.
+struct PronePart {
+    uint64_t handle; Matrix raw; Vec3 fraction;
+    uintptr_t owner; DWORD tick; int bone;
+};
+static PronePart proneParts[128]{};
+static unsigned proneNext=0;
+static void CaptureProneParts(uint8_t* gfx,int bone){
+    auto parts=*(uint8_t***)(gfx+0x30);const unsigned count=*(unsigned*)(gfx+0x34);
+    if(!parts||!count||count>32||IsBadReadPtr(parts,count*4))return;
+    for(unsigned i=0;i<count;++i){
+        auto part=parts[i];if(!part||IsBadReadPtr(part+0x34,4))continue;
+        auto proxy=*(uint8_t**)(part+0x34);if(!proxy||IsBadReadPtr(proxy+0x1c,8))continue;
+        auto primitive=writeGet((void*)sites.primitivePool,nullptr,(uint64_t*)(proxy+0x1c));
+        if(!primitive||IsBadReadPtr(primitive+0x70,8))continue;
+        const auto handle=*(uint64_t*)(primitive+0x70);
+        if(!handle)continue;
+        auto resource=writeGet((void*)sites.worldPool,nullptr,&handle);
+        if(!resource||IsBadReadPtr(resource+0x10,0x4c))continue;
+        PronePart record{handle,Affine(Read(resource+0x10)),Read3((float*)(resource+0x50)),
+            uintptr_t(g_playerGfx),GetTickCount(),bone};
+        Lock();proneParts[proneNext++%128]=record;Unlock();
+    }
+}
 static void __fastcall Publish(uint8_t* gfx,void* edx) {
     if(freecam::Active()) {originalPublish(gfx,edx);return;}
     if(gfx==g_wGfx)physical_scope_native::Maintain(reinterpret_cast<uintptr_t>(g_curWeapon),reinterpret_cast<uintptr_t>(gfx));
@@ -647,8 +718,11 @@ static void __fastcall Publish(uint8_t* gfx,void* edx) {
         && (controls::NormalControls() || phone);
     const auto* heldMortarRound=special_reload::HeldMortarRound(gfx);
     const bool holster=gfx!=g_wGfx && fc2vr::handedness::LeftHanded() && fc2vr::stowed_graphics::Contains(gfx);
-    if(!holster && !map && !gadget && !heldMortarRound && (gfx!=g_wGfx || !g_curWeapon)
-        && HeldLauncherRig()==fc2vr::launchers::Rig::None && !HeldCrossbowRig())return;
+    const bool lowBody=fc2vr::prone::Active() && !controls::LoadingControls() && !controls::VehicleMode()
+        && gfx!=g_playerGfx && gfx!=g_wGfx;
+    const bool onlyProne=!holster && !map && !gadget && !heldMortarRound && (gfx!=g_wGfx || !g_curWeapon)
+        && HeldLauncherRig()==fc2vr::launchers::Rig::None && !HeldCrossbowRig();
+    if(!lowBody && onlyProne)return;
     if(IsBadReadPtr(gfx,0x1B0)) return;
     InterlockedIncrement(&worldSeen);
     auto* playerGfx=(uint8_t*)g_playerGfx;
@@ -660,6 +734,11 @@ static void __fastcall Publish(uint8_t* gfx,void* edx) {
     if(!parentHandle || IsBadReadPtr(parentHandle+12,4)) return;
     const bool direct=*(uint8_t**)(parentHandle+12)==player;
     const int bone=*(int*)(attachment+0x1C);
+    if(fc2vr::prone::StowedPart(lowBody,direct,gfx==g_wGfx,bone,g_slot[0])){
+        CaptureProneParts(gfx,bone);
+        return;
+    }
+    if(onlyProne)return;
     const bool mortarRound=direct && attachment==heldMortarRound && bone==g_slot[20];
     const bool launcherRound=!direct && LoadedLauncherRound(*(uint8_t**)(parentHandle+12),bone);
     const bool crossbowRound=!direct && LoadedCrossbowRound(gfx,*(uint8_t**)(parentHandle+12),bone);
@@ -841,9 +920,25 @@ static void PresentWorld(uint8_t* resource,const uint64_t* handle,unsigned slot)
     if(!resource || !handle || IsBadReadPtr(resource,0x5C)||IsBadReadPtr(handle,8)) return;
     const auto raw=Affine(Read(resource+0x10));const auto fraction=Read3((float*)(resource+0x50));
     Lock();const World* match=nullptr;bool owned=false,ambiguous=false;
+    bool hideBodyPart=false;
+    if(proneNext && !controls::VehicleMode() && !controls::LoadingControls()){
+        const auto now=GetTickCount();
+        for(unsigned i=0;i<128;++i){
+            const auto& p=proneParts[(proneNext+127-i)%128];
+            if(!p.handle||now-p.tick>200)break;
+            if(p.handle!=*handle||p.owner!=uintptr_t(g_playerGfx)||memcmp(&fraction,&p.fraction,sizeof fraction)
+                || !Near(raw,p.raw))continue;
+            // Refill from native on the first draw leaving prone.
+            owned=true;hideBodyPart=fc2vr::prone::Active();
+            if(!hideBodyPart)break;
+            static unsigned seen=0;
+            if(!(seen&(1u<<p.bone))){seen|=1u<<p.bone;DLOG("prone attachment masked bone=%d",p.bone);}
+            break;
+        }
+    }
     const World* rounded=nullptr;
     const World* firingPart=nullptr;
-    bool roundedAmbiguous=false, newestPublication=true;
+    bool roundedAmbiguous=false, newestPublication=true,displayChild=false,compatibleChild=false;
     bool captureOwned=false;
     const unsigned bit=MarkerBit(*handle);
     const unsigned markers=(markerMask[bit/64]&(uint64_t(1)<<(bit%64))) ? (std::min)(markerWorldNext,MarkerResources) : 0;
@@ -851,6 +946,8 @@ static void PresentWorld(uint8_t* resource,const uint64_t* handle,unsigned slot)
         const auto& w=i<Resources ? worlds[(worldNext+Resources-1-i)%Resources]
             : markerWorlds[(markerWorldNext+MarkerResources-1-(i-Resources))%MarkerResources];
         if(!w.source.body || w.handle!=*handle) continue;
+        const bool marker=i>=Resources && w.source.frame.map && render.map;
+        displayChild|=marker;
         owned=true;
         if(CaptureSource(w.source))captureOwned=true;
         if(newestPublication) {
@@ -873,6 +970,7 @@ static void PresentWorld(uint8_t* resource,const uint64_t* handle,unsigned slot)
         const bool sameWorld=!memcmp(w.raw.data(),raw.data(),64)&&!memcmp(&w.fraction,&fraction,sizeof fraction);
         const bool chest=w.side==2 || StowedOnChest(w);
         if(chest?!CompatibleChest(w.source):!Compatible(w.source)) continue;
+        compatibleChild|=marker;
         // A held part gets its entire pose from the wrist. Native simulation
         // and eye rendering can publish different raw transforms for that
         // same part. The publisher retires older records for this handle.
@@ -885,10 +983,19 @@ static void PresentWorld(uint8_t* resource,const uint64_t* handle,unsigned slot)
                 || (w.shell.active&&(!Near(match->source.handWorld[0],w.source.handWorld[0])
                     ||!Near(match->shell.grip,w.shell.grip)||memcmp(&match->shell.pouch.center,&w.shell.pouch.center,sizeof w.shell.pouch.center))))) { ambiguous=true;break; }
             if(!match) match=&w;
-        } else if(!match && !roundedAmbiguous && !w.nested && !w.shell.active && !w.roundGraphics && SameRigidPart(w,raw,fraction)) {
+        } else if(!match && !roundedAmbiguous && (!w.nested || (marker && !controls::VehicleMode() &&
+                  w.side==0 && w.source.frame.mapLeftHeld==render.mapLeftHeld)) &&
+                  !w.shell.active && !w.roundGraphics && SameRigidPart(w,raw,fraction)) {
             if(!rounded) rounded=&w;
             else if(rounded->side!=w.side || !Equivalent(rounded->source,w.source,w.side)) roundedAmbiguous=true;
         }
+    }
+    if(displayChild) {
+        ++markerStats.requests;
+        if(!compatibleChild)++markerStats.incompatible;
+        else if(ambiguous || (!match && roundedAmbiguous))++markerStats.ambiguous;
+        else if(!match && rounded)++markerStats.rounded;
+        else if(!match)++markerStats.unmatched;
     }
     if(!match && !roundedAmbiguous) match=rounded;
     const bool fromWrist=(!match || ambiguous) && firingPart;
@@ -945,8 +1052,9 @@ static void PresentWorld(uint8_t* resource,const uint64_t* handle,unsigned slot)
                             for(int k=0;k<3;++k)corrected[12+k]-=corrected[4+k]*travel;
                         }
                     }
-                    if(match->shell.active&&!match->shell.visible)for(int r=0;r<3;++r)for(int c=0;c<3;++c)corrected[r*4+c]=0;
+                    if(match->shell.active&&(!match->shell.visible || (stowed && fc2vr::prone::Active())))for(int r=0;r<3;++r)for(int c=0;c<3;++c)corrected[r*4+c]=0;
                 }
+                if(hideBodyPart)for(int r=0;r<3;++r)for(int c=0;c<3;++c)corrected[r*4+c]=0;
                 if(detail::Affine(corrected) && Dirty(provider)) {
                     float transpose[16];for(unsigned r=0;r<4;++r) for(unsigned c=0;c<4;++c) transpose[r*4+c]=corrected[c*4+r];
                     memcpy(provider+0x30,transpose,64);
@@ -957,6 +1065,7 @@ static void PresentWorld(uint8_t* resource,const uint64_t* handle,unsigned slot)
                         Record(2,provider,match->source,delta,moveWithChest?2:match->side);
                         if(match->side==1 && !match->shell.active)ReportRecoilDraw(match->source,2);
                         if(match->nested)InterlockedIncrement(&nestedDraws);
+                        if(displayChild)++markerStats.corrected;
                         if(!match->source.frame.weapon && !match->source.frame.map)InterlockedIncrement(&gadgetDraws);
                         static bool mortarDrawReported=false;
                         if(match->mortarRound && !mortarDrawReported) {
@@ -976,7 +1085,27 @@ static uint8_t* __fastcall Get(void* pool,void* edx,const uint64_t* handle) {
     if(!installed || !renderThread || !resource || !handle) return resource;
     if(overlayInstalled && pool==(void*)sites.overlayPool && caller==sites.overlayCaller) return PresentOverlay(resource,handle);
     if(pool!=(void*)sites.worldPool) return resource;
-    if(caller!=sites.worldCaller[0] && caller!=sites.worldCaller[1] && caller!=sites.worldCaller[2] && caller!=sites.worldCaller[3]) return resource;
+    if(caller!=sites.worldCaller[0] && caller!=sites.worldCaller[1] && caller!=sites.worldCaller[2] && caller!=sites.worldCaller[3]) {
+        // Observe alternate render paths without writing to unknown providers.
+        static thread_local unsigned probes=0;
+        if(collectingEyeMapScreen && probes<4096 && !IsBadReadPtr(handle,8)) {
+            static thread_local uintptr_t paths[12]{};
+            static thread_local unsigned used=0;
+            if(used<std::size(paths) && std::find(paths,paths+used,caller)==paths+used) {
+                ++probes;
+                const unsigned bit=MarkerBit(*handle);
+                Lock();
+                if(markerMask[bit/64]&(uint64_t(1)<<(bit%64)))
+                for(const auto& w:markerWorlds)if(w.source.body && w.handle==*handle && w.source.frame.map) {
+                    paths[used++]=caller;
+                    LOG("map markers: alternate caller=%p side=%d",reinterpret_cast<void*>(caller),w.side);
+                    break;
+                }
+                Unlock();
+            }
+        }
+        return resource;
+    }
     PresentWorld(resource,handle,*(unsigned*)sites.worldSlot);return resource;
 }
 } // namespace late
@@ -1323,6 +1452,16 @@ void BeginPresentationEye() {
         for(auto& screen:late::eyeMapScreens) screen={};
 }
 void EndPresentationEye() {
+    if(late::collectingEyeMapScreen) {
+        static DWORD next=0;
+        const DWORD now=GetTickCount();
+        if(!next || LONG(now-next)>=0) {
+            const auto& m=late::markerStats;
+            LOG("map markers: mode=%d requests=%u corrected=%u rounded=%u unmatched=%u ambiguous=%u incompatible=%u",
+                PaperMapType(),m.requests,m.corrected,m.rounded,m.unmatched,m.ambiguous,m.incompatible);
+            late::markerStats={};next=now+2000;
+        }
+    } else late::markerStats={};
     late::eye=false;
     late::collectingEyeMapScreen=false;
 }

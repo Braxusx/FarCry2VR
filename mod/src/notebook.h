@@ -7,6 +7,8 @@
 #include "common/weapon_alignment.h"
 
 namespace notebook {
+int GuidePage();
+void GuideStep(int direction);
 
 struct Callbacks {
     Values (*read)();

@@ -248,7 +248,7 @@ static void LoadPrefs() {
     LaunchOptions& o = g_app.launch;
     o.godMode = GetPref(L"Cheats", L"GodMode", L"0") == L"1"; o.unlimitedAmmo = GetPref(L"Cheats", L"UnlimitedAmmo", L"0") == L"1";
     o.noJam = GetPref(L"Cheats", L"NoGunJam", L"0") == L"1"; o.allWeapons = GetPref(L"Cheats", L"UnlockAllWeapons", L"0") == L"1";
-    o.freecam = GetPref(L"Cheats", L"Freecam", L"0") == L"1";
+    o.unlimitedDiamonds = GetPref(L"Cheats", L"UnlimitedDiamonds", L"0") == L"1";
     o.originalExe = GetPref(L"Game", L"OriginalExecutable", L"0") == L"1";
     o.skipIntro = GetPref(L"Cheats", L"SkipIntroMovies", L"1") == L"1";
     o.coreLimit = _wtoi(GetPref(L"Launch", L"CoreLimit", L"16").c_str()); if (o.coreLimit < 0) o.coreLimit = 16;
@@ -258,7 +258,7 @@ static void SavePrefs() {
     LaunchOptions& o = g_app.launch;
     SetPref(L"Cheats", L"GodMode", o.godMode ? L"1" : L"0"); SetPref(L"Cheats", L"UnlimitedAmmo", o.unlimitedAmmo ? L"1" : L"0");
     SetPref(L"Cheats", L"NoGunJam", o.noJam ? L"1" : L"0"); SetPref(L"Cheats", L"UnlockAllWeapons", o.allWeapons ? L"1" : L"0");
-    SetPref(L"Cheats", L"Freecam", o.freecam ? L"1" : L"0");
+    SetPref(L"Cheats", L"UnlimitedDiamonds", o.unlimitedDiamonds ? L"1" : L"0");
     SetPref(L"Game", L"OriginalExecutable", o.originalExe ? L"1" : L"0");
     SetPref(L"Cheats", L"SkipIntroMovies", o.skipIntro ? L"1" : L"0");
 }
@@ -292,8 +292,25 @@ static void ReadOptional() {
     g_app.jackalEnabled = GetPrivateProfileIntW(L"JackalFix", L"Enabled", 1, IniPath(g_app.game).c_str()) != 0;
     ReadV234(g_v234Game, (int)(sizeof g_v234Game / sizeof g_v234Game[0]));
 }
+// Existing launcher preferences seed installations without saved VR cheat keys.
+struct SharedCheat {const wchar_t* key;bool LaunchOptions::*field;};
+static constexpr SharedCheat sharedCheats[]={
+    {L"CheatGodMode",&LaunchOptions::godMode},
+    {L"CheatUnlimitedAmmo",&LaunchOptions::unlimitedAmmo},
+    {L"CheatNoGunJam",&LaunchOptions::noJam},
+    {L"CheatUnlockAllWeapons",&LaunchOptions::allWeapons},
+    {L"CheatUnlimitedDiamonds",&LaunchOptions::unlimitedDiamonds},
+};
+static void ReadSharedCheats(){
+    if(!g_app.game.valid)return;
+    auto& o=g_app.launch;
+    for(auto item:sharedCheats){
+        auto v=IniGet(g_app.game,item.key,L"");
+        if(v==L"0" || v==L"1")o.*item.field=v==L"1";
+    }
+}
 static void SelectGame(const Game& g) {
-    g_app.game = g; g_app.state = Check(g); g_set.loaded = false;
+    g_app.game = g; g_app.state = Check(g); ReadSharedCheats(); g_set.loaded = false;
     if (g.valid) SetPref(L"Game", L"Directory", g.root);
     ReadOptional();
 }
@@ -307,7 +324,7 @@ static void ScanRuntimes() {
     g_app.runtimes = vr::Discover(g_app.launch.runtime);
     g_app.rtScanned = true;
 }
-static void Refresh() { if (g_app.game.valid) { g_app.state = Check(g_app.game); ReadOptional(); } g_app.running = GameRunning(); ScanRuntimes(); }
+static void Refresh() { if (g_app.game.valid) { g_app.state = Check(g_app.game); ReadSharedCheats(); ReadOptional(); } g_app.running = GameRunning(); ScanRuntimes(); }
 static std::string RuntimeLabel(const xrprobe::Runtime& r) {
     if (vr::Steam(r)) return "SteamVR";
     if (vr::Desktop(r)) return "Virtual Desktop (VDXR)";
@@ -593,6 +610,7 @@ static void PageOverviewDraw(HWND hwnd) {
             if (ImGui::SmallButton("Check for updates")) CheckForUpdate();
         }
         if (SupportsUbisoft4GB(g_app.game)) {
+            if(!s.layerWarning.empty())StatusLine('!',s.layerWarning.c_str());
             if (!s.lastStartup.empty()) StatusLine(s.lastStartupLarge ? '+' : '!', s.lastStartup.c_str());
             if (!s.error4GB.empty()) StatusLine('x', s.error4GB.c_str());
             else if (s.ready4GB) StatusLine('+', "Both game executables have 4 GB access.");
@@ -740,6 +758,7 @@ static void PageSettingsDraw(HWND hwnd) {
     ImGui::Dummy(ImVec2(1, 6));
     if (theme::Button("Reset startup settings")) for (int i = 0; i < kNumSettings; ++i) if (kSettings[i].tab == g_set.tab) g_set.draft[i] = Widen(kSettings[i].def);
     ImGui::SameLine(); if (theme::Button("Open fc2vr.ini")) ShellExecuteW(nullptr, L"open", IniPath(g_app.game).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    if(theme::Button("Re-enable OpenXR add-ons"))ResetLayers(g_app.game);
     ImGui::SameLine(); theme::Wrapped("Advanced recovery: edit fc2vr.ini.", theme::Faded());
 }
 static void PageOptionalDraw() {
@@ -758,14 +777,25 @@ static void PageBindingsDraw() {
         IniGet(g_app.game,L"LeftHanded",L"0")!=L"0");
 }
 static void PageCheatsDraw() {
-    theme::PageHeader("Launch cheats", "Changes apply the next time you press Play.");
+    theme::PageHeader("Launch cheats", "Shared with VR Settings > Gameplay modifiers. Use that menu while playing.");
     theme::Section("Cheats");
     LaunchOptions& o = g_app.launch; bool c = false;
-    c |= theme::Checkbox("God Mode", &o.godMode, "You can't be killed.");
-    c |= theme::Checkbox("Unlimited Ammo", &o.unlimitedAmmo, "Magazines never run out.");
+    const auto before=o;
+    ImGui::BeginDisabled(g_app.running);
+    c |= theme::Checkbox("God Mode", &o.godMode, "Protects your health from damage during normal gameplay.");
+    c |= theme::Checkbox("Unlimited Ammo", &o.unlimitedAmmo, "Keeps the equipped weapon loaded without reloading.");
     c |= theme::Checkbox("No Gun Jam", &o.noJam, "Prevents jams even on worn pickups and stops further weapon wear.");
-    c |= theme::Checkbox("Unlock All Weapons", &o.allWeapons, "Every weapon is available at the gun shops (depending on which part of the map you're in).");
-    c |= theme::Checkbox("Freecam", &o.freecam, "Click both sticks together while idle on foot to enter or leave the capture camera.");
+    c |= theme::Checkbox("Unlock All Weapons", &o.allWeapons, "Makes all weapons available for purchase at the gun shop in either act.");
+    c |= theme::Checkbox("Unlimited Diamonds", &o.unlimitedDiamonds, "Refills your wallet to 99 diamonds. Higher balances are kept.");
+    ImGui::EndDisabled();
+    if(c && g_app.game.valid && g_app.state.iniExists) {
+        std::vector<std::pair<std::string,std::string>> edits;
+        for(auto item:sharedCheats)if(o.*item.field!=before.*item.field)
+            edits.emplace_back(Narrow(item.key),o.*item.field?"1":"0");
+        if(!edits.empty() && !SaveIniSettings(g_app.game,edits,g_app.notice)){
+            o=before;c=false;g_app.noticeCol=theme::Bad();
+        }
+    }
     theme::Section("Startup");
     c |= theme::Checkbox("Skip intro movies", &o.skipIntro, "Go straight to the main menu.");
     if (c) SavePrefs();
@@ -855,7 +885,7 @@ static void DrawUI(HWND hwnd) {
     ImGui::SetCursorPos(ImVec2(right - bw * 2 - 10 * g_scale, by));
     if (theme::Button("Close", false, true, bw)) PostMessageW(hwnd, WM_CLOSE, 0, 0);
     ImGui::SameLine();
-    bool canPlay = g_app.game.valid && g_app.state.installed && !g_app.busy && !g_app.running;
+    bool canPlay = g_app.game.valid && (g_app.state.installed || GetFileAttributesW((g_app.game.bin+L"\\fc2vr_install.txt").c_str())!=INVALID_FILE_ATTRIBUTES) && !g_app.busy && !g_app.running;
     bool doPlay = false;
     if (theme::Button(g_app.running ? "Running" : "Play", true, canPlay, bw)) { if (dirty) ImGui::OpenPopup("Unsaved settings"); else doPlay = true; }
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
@@ -868,7 +898,9 @@ static void DrawUI(HWND hwnd) {
     }
     if (doPlay) {
         std::string err;
-        if (Launch(g_app.game, g_app.launch, err)) { g_app.notice = "Starting Far Cry 2 VR..."; g_app.noticeCol = theme::Good(); g_app.running = true; }
+        if (!StartupCheck(hwnd,g_app.game,g_app.launch,err)) {
+            g_app.notice=err;g_app.noticeCol=theme::Warn();Refresh();
+        } else if (Launch(g_app.game, g_app.launch, err)) { g_app.notice = "Starting Far Cry 2 VR..."; g_app.noticeCol = theme::Good(); g_app.running = true; }
         else { g_app.notice = err; g_app.noticeCol = theme::Bad(); }
     }
     ImGui::End();

@@ -140,7 +140,7 @@ static std::atomic<Bone*> g_firstPumpBones{nullptr};
 // A first draw can go straight to ADS before the settled hand pose exists.
 static PumpDraw FirstDrawPump(uint8_t* ent,uint8_t* attachment) {
     PumpDraw draw{};
-    if(!g_pumpEnabled || !g_pumpSupported || g_typeKey!=fc2vr::weapons::IthacaWeaponKey
+    if(UnlimitedLoadedAmmo() || !g_pumpEnabled || !g_pumpSupported || g_typeKey!=fc2vr::weapons::IthacaWeaponKey
         || !ent || !attachment || !WeaponAttachmentAllowed() || IsBadReadPtr(attachment,0xc0))return draw;
     auto* sk=g_wSkel;
     if(!sk || IsBadReadPtr(sk+0x20,16) || *(int*)(sk+0x2c)!=fc2vr::weapons::IthacaBoneCount)return draw;
@@ -167,7 +167,7 @@ static bool PumpOwnerSnapshot(fc2vr::weapons::AttachmentOwner& owner,uint64_t no
         owner=g_firstPump.owner;published=g_firstPump.published;count=fc2vr::weapons::IthacaBoneCount;
     }
     ReleaseSRWLockShared(&g_attachmentRestLock);
-    if(!g_pumpSupported || !g_pumpEnabled || !WeaponPresentationAllowed() || !PumpOwnerCurrent(owner)
+    if(UnlimitedLoadedAmmo() || !g_pumpSupported || !g_pumpEnabled || !WeaponPresentationAllowed() || !PumpOwnerCurrent(owner)
         || !fc2vr::weapons::SameAttachment(owner,owner) || now<published || now-published>250
         || count!=fc2vr::weapons::IthacaBoneCount) return false;
     Bone bones[fc2vr::weapons::IthacaBoneCount]{};
@@ -256,7 +256,7 @@ static void PumpSubmitFrame(const Frame& frame) {
     if(front) xr::Haptic(0,.5f,.035f);
 }
 static bool PumpFrameMode(const Frame& frame) {
-    if(!g_pumpEnabled || !g_pumpSupported || !WeaponPresentationAllowed() || ReloadActive()) return false;
+    if(UnlimitedLoadedAmmo() || !g_pumpEnabled || !g_pumpSupported || !WeaponPresentationAllowed() || ReloadActive()) return false;
     const auto now=GetTickCount64();bool result=false;
     AcquireSRWLockShared(&g_pumpLock);
     if(g_pumpCurrent>=0) {
@@ -267,7 +267,7 @@ static bool PumpFrameMode(const Frame& frame) {
     ReleaseSRWLockShared(&g_pumpLock);return result;
 }
 static bool ManualPumpAudioActive() {
-    if(!g_pumpEnabled || !g_pumpSupported || !WeaponPresentationAllowed() || ReloadActive()) return false;
+    if(UnlimitedLoadedAmmo() || !g_pumpEnabled || !g_pumpSupported || !WeaponPresentationAllowed() || ReloadActive()) return false;
     const auto now=GetTickCount64();bool active=false;
     AcquireSRWLockShared(&g_pumpLock);
     if(!g_pumpLoading && g_pumpCurrent>=0) {
@@ -342,7 +342,7 @@ static bool PumpHandTravel(const Frame& frame,float* travel) {
     ReleaseSRWLockShared(&g_attachmentRestLock);return result;
 }
 uint8_t FilterManualPumpTrigger(uint8_t trigger,bool trackedRelease) {
-    if(!g_pumpEnabled || !g_pumpSupported || !WeaponPresentationAllowed()) return trigger;
+    if(UnlimitedLoadedAmmo() || !g_pumpEnabled || !g_pumpSupported || !WeaponPresentationAllowed()) return trigger;
     AcquireSRWLockExclusive(&g_pumpLock);
     if(!g_pumpLoading) for(auto& state:g_pumpOwners) {
         if(state.identity && PumpOwnerCurrent(state.owner)) {
@@ -358,7 +358,7 @@ uint8_t FilterManualPumpTrigger(uint8_t trigger,bool trackedRelease) {
 static bool UpdateShotgunChamber(uintptr_t weapon,uintptr_t bones,bool needsPump) {
     bool completed=false;
     AcquireSRWLockExclusive(&g_pumpLock);
-    if(!g_pumpLoading && g_pumpEnabled) for(auto& state:g_pumpOwners) {
+    if(!UnlimitedLoadedAmmo() && !g_pumpLoading && g_pumpEnabled) for(auto& state:g_pumpOwners) {
         if(state.owner.weapon!=weapon || state.owner.bones!=bones || !PumpOwnerCurrent(state.owner))continue;
         completed=state.completed;
         state.completed=false;
@@ -444,6 +444,9 @@ static void __fastcall Hook_BulletFire(void* strategy,void* edx,void* pawn) {
             }
             ReleaseSRWLockExclusive(&g_pumpLock);
         });
+    // Preserve the real shot delta until recoil, pump and casing observers have read it.
+    if(pawn && pawn==g_pawn && pw && pw==(uintptr_t)g_curWeapon && pistolBefore>0)
+        no_jam::RefillHeld();
     if(casingCycle) {
         AcquireSRWLockExclusive(&g_pumpLock);
         for(auto& state:g_pumpOwners) if(state.identity==casingOwner.generation)
@@ -453,7 +456,7 @@ static void __fastcall Hook_BulletFire(void* strategy,void* edx,void* pawn) {
 }
 static bool DriveCurrentPumpSlide(const fc2vr::weapons::AttachmentOwner& saved,uint64_t published,const fc2vr::weapons::AttachmentOwner& current,
                                   uint64_t now,int bone,const float* offset,Bone* bones,int count) {
-    if(!g_pumpEnabled || !g_pumpSupported || ReloadActive()) return false;
+    if(UnlimitedLoadedAmmo() || !g_pumpEnabled || !g_pumpSupported || ReloadActive()) return false;
     float fraction=0;bool allowed=false,applied=false;
     AcquireSRWLockExclusive(&g_pumpLock);
     const int index=FindPumpOwner(current,false);

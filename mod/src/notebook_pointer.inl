@@ -15,6 +15,7 @@ static SRWLOCK g_pointerLock=SRWLOCK_INIT;
 static PointerSample g_hover{},g_click{};
 
 uint32_t CurrentPointerPage(uint32_t* engineOut=nullptr,uint32_t* parentOut=nullptr) {
+    if(GuidePage()>=0)return 0;
     const uint32_t owner=VisibleMenuOwner();
     uint32_t page=0,widget=0,engine=0,state=0;
     const auto slot=g_magmaEngineSlot.load(std::memory_order_relaxed);

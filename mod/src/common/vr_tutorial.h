@@ -304,7 +304,7 @@ inline Card Instructions(Lesson lesson,const Settings& s) {
         case Lesson::RadioLibrary:
             return {L"Bring your own music", L"Put your music files in the game's bin\\Radio folder, then restart the game. MP3, FLAC and WAV all work."};
         case Lesson::Boat: if(!s.steering) return {L"Boat steering",L"Use the thumbstick to steer. Right trigger accelerates. Left trigger brakes or reverses."};
-            return {L"Boat steering", L"Grip the lever with your right hand and move it side to side. A thumbstick also steers, even while gripping. The triggers control throttle and reverse."};
+            return {L"Boat steering", L"Hold left grip. Push forward to turn left or pull back to turn right. Release to let go. The right lever and thumbstick also steer. Use the left primary button to exit."};
         case Lesson::Turret: return {L"Mounted gun", L"Hold the handles to aim. Move your hands sideways to turn, and fire with the right trigger. Squeeze both grips, then release both to leave."};
         case Lesson::Repair: return {L"Manual vehicle repair", L"Open the hood if there is one. Seat the ratchet, release and grip the handle again. Swing sideways and back. Pull the tool clear when done."};
         case Lesson::Swim: return {L"Motion swimming", L"Reach forward and pull the water back with your hands. The left stick still moves you while swimming."};

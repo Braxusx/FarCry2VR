@@ -9,7 +9,7 @@
 #include "nitro_audio.h"
 
 namespace notebook {
-enum class Page { Root, Comfort, Controls, Hud, Reloading, Bindings, Movement, Vehicles, Weapons, Picture, Gameplay, BindingHelp, Sights, GpsAlerts, Nitro, Count };
+enum class Page { Root, Comfort, Controls, Hud, Reloading, Bindings, Movement, Vehicles, Weapons, Picture, Gameplay, BindingHelp, Sights, GpsAlerts, Nitro, Mods, Count };
 enum class Id {
     Turning, SmoothSpeed, FullTurn, StickPitch, Height, Cinematic, SteadyCamera,
     MovementDirection, HeadsetBodyYaw, RoomScale, ArmSwingSprint, Climbing,
@@ -25,6 +25,8 @@ enum class Id {
     BindSprint, BindPrimary, BindSecondary, BindSpecial, BindMelee, BindFlashlight, BindThrowable,
     GpsAlerts, NitroEnabled, NitroPercent, NitroBurst, NitroCooldown, NitroGesture, NitroSoundVolume,
     JackalFix,
+    Wristwatch, WristwatchPosition, MapAlternative, RadioAfterExit, CheatGodMode, CheatUnlimitedAmmo, CheatNoGunJam, CheatUnlockAllWeapons, CheatUnlimitedDiamonds,
+    HideBody, GoingProne, FanEnabled, FanPercent, FanBurst,
     Count
 };
 constexpr size_t kSettingCount=size_t(Id::Count);
@@ -71,6 +73,7 @@ static_assert(std::size(kBindingLabels)==size_t(kLastButton+1));
 inline constexpr const wchar_t* kCullLabels[]={L"Wide: lower detail",L"Wide: full detail",L"Game camera",L"Wide projection (experimental)"};
 inline constexpr const wchar_t* kWeaponHands[]={L"Right",L"Left"};
 inline constexpr const wchar_t* kNitroGestures[]={L"Hold Down (1 sec)",L"Up Up (1.2 sec)",L"Down Down (1.2 sec)"};
+inline constexpr const wchar_t* kWatchPositions[]={L"Watch On Bottom",L"Watch On Top"};
 inline constexpr Definition kDefinitions[]={
     {Id::Turning,Page::Comfort,"SnapTurn",L"Turning style",Kind::Choice,0,4,0,1,kTurningLabels},
     {Id::SmoothSpeed,Page::Comfort,"SmoothTurnSpeed",L"Smooth turn speed (%)",Kind::Slider,20,300,100,100},
@@ -168,14 +171,28 @@ inline constexpr Definition kDefinitions[]={
     {Id::BindFlashlight,Page::Bindings,"BindFlashlight",L"Flashlight",Kind::Choice,0,kLastButton,14,1,kBindingLabels},
     {Id::BindThrowable,Page::Bindings,"BindThrowable",L"Throwable type",Kind::Choice,0,kLastButton,15,1,kBindingLabels},
     {Id::GpsAlerts,Page::GpsAlerts,"GpsPursuitMarkers",L"Enemy alert detection",Kind::Toggle,0,1,0,1},
-    {Id::NitroEnabled,Page::Nitro,"PlayerVehicleNitro",L"Nitro boost",Kind::Toggle,0,1,0,1},
+    {Id::NitroEnabled,Page::Nitro,"PlayerVehicleNitro",L"Land vehicle Nitro",Kind::Toggle,0,1,0,1},
     {Id::NitroPercent,Page::Nitro,"PlayerVehicleNitroPercent",L"Speed increase (%)",Kind::Slider,10,100,50,1},
     {Id::NitroBurst,Page::Nitro,"PlayerVehicleNitroBurstSeconds",L"Burst duration (seconds)",Kind::Slider,5,30,10,1},
     {Id::NitroCooldown,Page::Nitro,"PlayerVehicleNitroCooldownSeconds",L"Cooldown (seconds)",Kind::Slider,0,300,30,1},
     {Id::NitroGesture,Page::Nitro,"PlayerVehicleNitroGesture",L"Left stick activation",Kind::Choice,0,2,0,1,kNitroGestures},
     {Id::NitroSoundVolume,Page::Nitro,"PlayerVehicleNitroSoundVolume",L"Sound volume",Kind::Slider,0,
         fc2vr::nitro_audio::MaxVolume,fc2vr::nitro_audio::DefaultVolume,1},
-    {Id::JackalFix,Page::Picture,"JackalFix.Enabled",L"Jackal Fix (restart required)",Kind::Toggle,0,1,1,1}
+    {Id::JackalFix,Page::Picture,"JackalFix.Enabled",L"Jackal Fix (restart required)",Kind::Toggle,0,1,1,1},
+    {Id::Wristwatch,Page::Mods,"Wristwatch",L"Wristwatch",Kind::Toggle,0,1,0,1},
+    {Id::WristwatchPosition,Page::Mods,"WristwatchPosition",L"Position",Kind::Choice,0,1,0,1,kWatchPositions},
+    {Id::MapAlternative,Page::Mods,"MapAlternative",L"Map Alternative",Kind::Toggle,0,1,0,1},
+    {Id::RadioAfterExit,Page::Vehicles,"RadioAfterExit",L"Radio after exit",Kind::Toggle,0,1,0,1},
+    {Id::CheatGodMode,Page::Gameplay,"CheatGodMode",L"God Mode",Kind::Toggle,0,1,0,1},
+    {Id::CheatUnlimitedAmmo,Page::Gameplay,"CheatUnlimitedAmmo",L"Unlimited Ammo",Kind::Toggle,0,1,0,1},
+    {Id::CheatNoGunJam,Page::Gameplay,"CheatNoGunJam",L"No Gun Jam",Kind::Toggle,0,1,0,1},
+    {Id::CheatUnlockAllWeapons,Page::Gameplay,"CheatUnlockAllWeapons",L"Unlock All Weapons",Kind::Toggle,0,1,0,1},
+    {Id::CheatUnlimitedDiamonds,Page::Gameplay,"CheatUnlimitedDiamonds",L"Unlimited Diamonds",Kind::Toggle,0,1,0,1},
+    {Id::HideBody,Page::Comfort,"HideBody",L"Hide Body",Kind::Toggle,0,1,0,1},
+    {Id::GoingProne,Page::Comfort,"GoingProne",L"Going Prone",Kind::Toggle,0,1,0,1},
+    {Id::FanEnabled,Page::Nitro,"FanBoatNitro",L"Fan boat Nitro",Kind::Toggle,0,1,0,1},
+    {Id::FanPercent,Page::Nitro,"FanBoatNitroPercent",L"Fan boat speed increase (%)",Kind::Slider,10,100,50,1},
+    {Id::FanBurst,Page::Nitro,"FanBoatNitroBurstSeconds",L"Fan boat duration (seconds)",Kind::Slider,5,30,10,1}
 };
 static_assert(sizeof(kDefinitions)/sizeof(kDefinitions[0])==kSettingCount,"Every setting needs metadata");
 constexpr bool DefinitionsMatchIds() {
@@ -251,20 +268,20 @@ inline std::string IniValue(Id id,int value) {
     char text[32];std::snprintf(text,sizeof text,"%.4g",double(NativeValue(id,value)));return text;
 }
 inline constexpr const char* PageName(Page p) {
-    constexpr const char* names[]={"FC2VR_PAGE","FC2VR_COMFORT","FC2VR_CONTROLS","FC2VR_HUD","FC2VR_RELOAD","FC2VR_BINDINGS","FC2VR_MOVEMENT","FC2VR_VEHICLES","FC2VR_WEAPONS","FC2VR_PICTURE","FC2VR_GAMEPLAY","FC2VR_BTNHELP","FC2VR_SIGHTS","FC2VR_GPS","FC2VR_NITRO"};
+    constexpr const char* names[]={"FC2VR_PAGE","FC2VR_COMFORT","FC2VR_CONTROLS","FC2VR_HUD","FC2VR_RELOAD","FC2VR_BINDINGS","FC2VR_MOVEMENT","FC2VR_VEHICLES","FC2VR_WEAPONS","FC2VR_PICTURE","FC2VR_GAMEPLAY","FC2VR_BTNHELP","FC2VR_SIGHTS","FC2VR_GPS","FC2VR_NITRO","FC2VR_MODS"};
     return names[size_t(p)];
 }
 inline constexpr std::array kMenuPages{
     Page::Comfort, Page::Movement, Page::Controls, Page::Bindings, Page::BindingHelp,
     Page::Weapons, Page::Reloading, Page::Sights, Page::Vehicles, Page::Hud, Page::Picture, Page::Gameplay
 };
-inline constexpr std::array kDirectOptionsPages{Page::GpsAlerts, Page::Nitro};
+inline constexpr std::array kDirectOptionsPages{Page::GpsAlerts, Page::Nitro, Page::Mods};
 constexpr bool DirectOptionsPage(Page page) {
-    return page==Page::Root || page==Page::GpsAlerts || page==Page::Nitro;
+    return page==Page::Root || page==Page::GpsAlerts || page==Page::Nitro || page==Page::Mods;
 }
 static_assert(kMenuPages.size()+kDirectOptionsPages.size()+1==size_t(Page::Count));
 inline const wchar_t* PageTitle(Page p) {
-    constexpr const wchar_t* names[]={L"VR Settings",L"Comfort",L"Hands and interaction",L"HUD and notebook",L"Reloading",L"Button mapping",L"Movement",L"Vehicles",L"Weapons and holsters",L"Picture and capture",L"Gameplay modifiers",L"Button guide",L"Sights and scopes",L"Enemy Alert Detection On GPS",L"Nitro Boost"};
+    constexpr const wchar_t* names[]={L"VR Settings",L"Comfort",L"Hands and interaction",L"HUD and notebook",L"Reloading",L"Button mapping",L"Movement",L"Vehicles",L"Weapons and holsters",L"Picture and capture",L"Gameplay modifiers",L"Button guide",L"Sights and scopes",L"Enemy Alert Detection On GPS",L"Nitro Boost",L"Mods"};
     return names[size_t(p)];
 }
 }

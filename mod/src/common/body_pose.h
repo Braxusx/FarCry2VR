@@ -104,6 +104,7 @@ public:
         poses.latest = next;
     }
     BodyPoses Capture() const { return poses; }
+    void ClearSamples() { poses={}; } // Keep sequence monotonic across a manual rebase.
 };
 struct BodyAnchor {
     Vec3 position{};

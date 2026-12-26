@@ -154,8 +154,8 @@ static Vec3 HandheldMarkerSeat(const AttachmentSource& owner,const Matrix& nativ
     const float z=DotProduct(relative,normal)/zz;
     if(!(std::abs(x)<screen.width*.8f && std::abs(y)<screen.height*.8f &&
         std::abs(z-screen.depth)<.025f)) return {};
-    const float fitX=gameaddr::Detect()==gameaddr::GOG ? HandheldLeftCoverage : 0.f;
-    const float fitY=gameaddr::Detect()==gameaddr::GOG ? HandheldTopCoverage : 0.f;
+    const float fitX=gameaddr::Verified() ? HandheldLeftCoverage : 0.f;
+    const float fitY=gameaddr::Verified() ? HandheldTopCoverage : 0.f;
     const float seatedX=std::clamp(x,-.44f*screen.width,.44f*screen.width)*(1+fitX)-screen.width*fitX*.5f;
     const float seatedY=std::clamp(y,-.44f*screen.height,.44f*screen.height)*(1+fitY)+screen.height*fitY*.5f;
     const float lift=(HandheldTileLift+HandheldMarkerLift)/std::sqrt(zz);
@@ -261,7 +261,7 @@ static bool WorldOverlayDepth(OverlayView& view,const uint8_t* resource) {
 }
 static void FitHandheldScreen(OverlayView& view,const Overlay& source) {
     if(!source.handheldGps || source.screenWidth<=0 || source.screenHeight<=0
-        || gameaddr::Detect()!=gameaddr::GOG) return;
+        || !gameaddr::Verified()) return;
     // Overdraw the narrow green strip on the top and left inside the bezel.
     // Keep the right and bottom edges fixed and retain the native tile pass.
     for(unsigned i=1;i<source.count;++i) {

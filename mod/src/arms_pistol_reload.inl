@@ -61,7 +61,7 @@ static bool Graph(const Owner& o) {
     return Readable(wh,16)&&Readable(gh,16)&&*(uint8_t**)(wh+12)==o.entity&&*(uint8_t**)(gh+12)==o.entity;
 }
 static bool Inspect(Owner& o) {
-    o={};if(!supported || (!g_c.manualPistolReload&&!g_c.manualRifleReload) || !g_pawn || !g_curWeapon || !g_wSkel || !g_wGfx)return false;
+    o={};if(UnlimitedLoadedAmmo() || !supported || (!g_c.manualPistolReload&&!g_c.manualRifleReload) || !g_pawn || !g_curWeapon || !g_wSkel || !g_wGfx)return false;
     o.weapon=(uint8_t*)g_curWeapon;o.gfx=g_wGfx;o.sk=g_wSkel;o.pawn=g_pawn;
     if(!Readable(o.weapon,0x28)||!Readable(o.sk+0x20,16))return false;
     o.controller=*(uint8_t**)(o.weapon+0x24);o.bones=*(Bone**)(o.sk+0x20);o.count=*(int*)(o.sk+0x2C);
@@ -106,19 +106,22 @@ static bool NativeWristOffset(const Owner& o,M4& result) {
     memcpy(result.m,mat.data(),64);return true;
 }
 static bool Mode() {
-    return controls::NormalControls()&&!controls::LoadingControls()&&!controls::MapOpen()
+    return !UnlimitedLoadedAmmo() && controls::NormalControls()&&!controls::LoadingControls()&&!controls::MapOpen()
         &&!controls::PhoneOut()&&!controls::VehicleMode()&&!controls::PassiveRide();
 }
 // Vehicle graphs also run during a draw/holster blend. Keep automatic clip
 // writes gated by the native local seat and weapon, independently of XR freshness.
 static bool DriverMode() {
-    return g_c.manualPistolReload && DriverSidearmAnimating(controls::DriverSidearmSeat());
+    return !UnlimitedLoadedAmmo() && g_c.manualPistolReload && DriverSidearmAnimating(controls::DriverSidearmSeat());
 }
 static bool CurrentOwner(Owner& o) {
     if(Mode()) return Inspect(o);
     return DriverMode() && Inspect(o) && !o.rifle.key && DriverHasSecondary(o.pawn,reinterpret_cast<uintptr_t>(o.weapon));
 }
 static bool OwnsReload(void* self) {
+    auto* weapon=static_cast<uint8_t*>(g_curWeapon);
+    if(self && no_jam::Unlimited() && weapon && Readable(weapon,0x28)
+        && *reinterpret_cast<void**>(weapon+0x24)==self)return true;
     Owner o;
     return ShotgunOwnsReload(self)||LauncherOwnsReload(self)||(CurrentOwner(o)&&self==o.controller);
 }
@@ -297,7 +300,7 @@ static void Tick(const Frame& f) {
     const bool owned=CurrentOwner(o);
     if(!owned) {
         AcquireSRWLockExclusive(&lock);for(auto& e:entries)e.state.CancelGesture();visual={};current=-1;
-        if(controls::LoadingControls())for(auto& e:entries)e={};ReleaseSRWLockExclusive(&lock);
+        if(controls::LoadingControls() || UnlimitedLoadedAmmo())for(auto& e:entries)e={};ReleaseSRWLockExclusive(&lock);
         active=busy=grasp=blocked=0;ejectRequest=0;ejectOwner=nullptr;return;
     }
     const int clip=*(int*)(o.controller+0x20),jam=*(int*)(o.controller+0x18);

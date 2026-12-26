@@ -22,11 +22,11 @@ static bool InspectRig(Owner& o) {
 }
 static bool Inspect(Owner& o) {
     o={};
-    if(!manual_pistol::supported || !g_c.manualShotgunReload || !g_pumpSupported)return false;
+    if(UnlimitedLoadedAmmo() || !manual_pistol::supported || !g_c.manualShotgunReload || !g_pumpSupported)return false;
     o.weapon=(uint8_t*)g_curWeapon;o.gfx=g_wGfx;o.sk=g_wSkel;o.pawn=g_pawn;
     return InspectRig(o);
 }
-static bool Mode(){return controls::NormalControls()&&!controls::LoadingControls()&&!controls::MapOpen()
+static bool Mode(){return !UnlimitedLoadedAmmo() && controls::NormalControls()&&!controls::LoadingControls()&&!controls::MapOpen()
     &&!controls::PhoneOut()&&!controls::VehicleMode()&&!controls::PassiveRide();}
 static bool EmptyInsertionCasing(void* pawn) {
     Owner o;
@@ -98,7 +98,7 @@ static void Tick(const Frame& f) {
         AcquireSRWLockExclusive(&lock);
         for(auto& e:entries){e.state.CancelGesture();e.emptyInsertUntil=0;}
         visual={};current=-1;
-        if(controls::LoadingControls()||!g_c.manualShotgunReload)for(auto& e:entries)e={};
+        if(controls::LoadingControls()||UnlimitedLoadedAmmo()||!g_c.manualShotgunReload)for(auto& e:entries)e={};
         ReleaseSRWLockExclusive(&lock);active=busy=blocked=pouchAvailable=0;return;
     }
     int clip=*(int*)(o.controller+0x20);const int jam=*(int*)(o.controller+0x18);

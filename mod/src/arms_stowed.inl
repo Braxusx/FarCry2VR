@@ -12,12 +12,15 @@ struct Lease { uint8_t* item=nullptr;uint8_t* weapon=nullptr;uint8_t* handle=nul
 static Lease leases[16]{};
 struct HeldWeapon {uint8_t *item=nullptr,*weapon=nullptr,*handle=nullptr,*entity=nullptr;};
 static HeldWeapon held{},returning{};
+static HeldWeapon proneStowed[16]{};
 static std::atomic<void*> hiddenWeapon{nullptr};
 static uint8_t* owner=nullptr;
+#include "arms_stowed_bolt.inl"
 static void Reset() {
     fc2vr::stowed_graphics::Publish({});
-    owner=nullptr;held=returning={};hiddenWeapon.store(nullptr);
+    owner=nullptr;bolt={};held=returning={};hiddenWeapon.store(nullptr);
     for(auto& lease:leases)lease={};
+    for(auto& saved:proneStowed)saved={};
 }
 static bool Init() {
     if(!gameaddr::Verified()) return false;
@@ -103,6 +106,7 @@ static void Update(uint8_t* pd,uint8_t* gfx,uint8_t* skel,bool suppressDraw=fals
     suppressDraw=suppressDraw && intent!=Intent::Held;
     const bool physicalReturn=allowed && (controls::NormalControls() || controls::WalkingBriefing()) && (intent==Intent::Away || suppressDraw);
     Lease next[16]{};unsigned used=0;
+    HeldWeapon nextProne[16]{};unsigned proneCount=0;
     fc2vr::stowed_graphics::List drawn{};size_t drawnCount=0;
     void* hiddenCurrent=nullptr;
     for(unsigned i=0;i<pack->count;++i) {
@@ -111,7 +115,7 @@ static void Update(uint8_t* pd,uint8_t* gfx,uint8_t* skel,bool suppressDraw=fals
         const auto itemHandle=*(uint8_t**)(item+0x14);
         if(!itemHandle || IsBadReadPtr(itemHandle,16) || !*(uint8_t**)(itemHandle+12)) continue;
         const auto id=*(uint32_t*)(item+12);
-        if((id==activeId || id==pendingId) && intent==Intent::Disabled && !suppressDraw && returning.item!=item)continue;
+        if((id==activeId || id==pendingId) && intent==Intent::Disabled && !suppressDraw && returning.item!=item && !proneStowed[0].item)continue;
         auto weapon=toWeapon(item,nullptr);
         if(!weapon || IsBadReadPtr(weapon,0x28)) continue;
         auto handle=*(uint8_t**)(weapon+8);
@@ -134,6 +138,7 @@ static void Update(uint8_t* pd,uint8_t* gfx,uint8_t* skel,bool suppressDraw=fals
             || (matches(returning) && !BodyAttachment(attachment,bones,count)))) {
             if(equipped) hiddenCurrent=weapon;
             manual_launcher::StowRound(weapon,entity,true);
+            StowBolt(weapon,entity,true);
             // Native put-away briefly moves the outgoing model onto an arm
             // bone. Hide that transition while native inventory keeps moving it.
             if(visible) {
@@ -144,8 +149,20 @@ static void Update(uint8_t* pd,uint8_t* gfx,uint8_t* skel,bool suppressDraw=fals
             continue;
         }
         if((allowed && equipped && onWrist && intent!=Intent::Away) || (!active && BodyAttachment(attachment,bones,count)))
+        {
             manual_launcher::StowRound(weapon,entity,false);
+            StowBolt(weapon,entity,false);
+        }
         if(active || id==pendingId) {
+            // Follow the same item through a pending draw. Never enable an
+            // object that has been dropped, swapped or attached to another pawn.
+            for(const auto& saved:proneStowed) if(matches(saved)) {
+                if(allowed && onWrist && equipped && (intent==Intent::Held || intent==Intent::Disabled)) {
+                    if(!visible && !matches(returning))setVisible(entity,nullptr,1);
+                    LOG("comfort: stowed weapon reached hand, equipped bone=%d",bone);
+                } else if(allowed && proneCount<16) nextProne[proneCount++]=saved;
+                break;
+            }
             if(allowed && onWrist && equipped && (intent==Intent::Held || intent==Intent::Disabled) && matches(returning)) {
                 if(!visible)setVisible(entity,nullptr,1);
                 returning={};
@@ -161,6 +178,16 @@ static void Update(uint8_t* pd,uint8_t* gfx,uint8_t* skel,bool suppressDraw=fals
         bool ours=false;
         for(const auto& lease:leases) if(lease.item==item && lease.weapon==weapon && lease.handle==handle && lease.attachment==attachment) ours=true;
         if(!allowed) {if(ours && visible) setVisible(entity,nullptr,0);continue;}
+        // Only inactive weapons verified on the local body reach here. Keep
+        // native stow visibility while prone. Inventory and grip selection
+        // remain live and the normal draw path owns pending/held weapons.
+        if(fc2vr::prone::Active()) {
+            if(visible) setVisible(entity,nullptr,0);
+            if(proneCount<16)nextProne[proneCount++]={item,weapon,handle,entity};
+            static unsigned reports=0;
+            if(reports++==0) LOG("comfort: prone stowed weapon hidden, draw controls retained");
+            continue;
+        }
         using Comp=uint8_t* (__fastcall*)(void*,void*,const void*);
         auto graphic=((Comp)A(0x104E2CC0))(entity,nullptr,(const void*)A(0x10FDF1AC));
         if(!graphic || IsBadReadPtr(graphic,0x134) || *(uintptr_t*)graphic!=graphicType) continue;
@@ -179,6 +206,7 @@ static void Update(uint8_t* pd,uint8_t* gfx,uint8_t* skel,bool suppressDraw=fals
     }
     fc2vr::stowed_graphics::Publish(drawn);
     hiddenWeapon.store(hiddenCurrent);
+    memcpy(proneStowed,nextProne,sizeof proneStowed);
     memcpy(leases,next,sizeof leases); // lost/drawn/dropped ownership never causes a write
 }
 }

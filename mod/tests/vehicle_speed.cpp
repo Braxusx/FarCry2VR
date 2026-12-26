@@ -161,8 +161,8 @@ int wmain(int argc,wchar_t** argv) {
         }
     const uint8_t old=*reinterpret_cast<uint8_t*>(base+Rva(0x4ba87e,0x4c7f9e)),bad=old^1;
     Change(base+Rva(0x4ba87e,0x4c7f9e),&bad,1);assert(!vehicle_speed::Install(module,&Patch) && !patches);Change(base+Rva(0x4ba87e,0x4c7f9e),&old,1);
-    assert(vehicle_speed::Install(module,&Patch)==!partial && patches==3 && vehicle_speed::Ready()==!partial);
-    assert(vehicle_speed::Install(module,&Patch)==!partial && patches==3);
+    assert(vehicle_speed::Install(module,&Patch)==!partial && patches==(partial?3u:5u) && vehicle_speed::Ready()==!partial);
+    assert(vehicle_speed::Install(module,&Patch)==!partial && patches==(partial?3u:5u));
     // Default-off still forwards native values even with an eligible occupied car.
     selected=0x12345678;lease=true;Setup(c,references.back());
     assert(Near(ratio(c.transmission.ptr(),nullptr,c.havok.ptr(),c.state.ptr()),references.back().ratio));
@@ -203,5 +203,31 @@ int wmain(int argc,wchar_t** argv) {
     for(unsigned i=0;i<1000;++i){lease=(i&1)!=0;Setup(c,references.back());const auto before=c.aero.bytes;
         float out[8]{};aero(c.aero.ptr(),nullptr,.016f,c.havok.ptr(),out);assert(c.aero.bytes==before);}
     CheckNitroRequest();
+    if(!partial) {
+        // Player and AI have separate transmission and engine storage.
+        using Setter=void(__fastcall*)(void*,void*,float);
+        auto power=reinterpret_cast<Setter>(base+Rva(0x49d0c0,0x4aacf0));
+        auto gear=reinterpret_cast<Setter>(base+Rva(0x49d0e0,0x4aad10));
+        Car other;
+        Bytes<512> ai,driver;
+        driver.put(0x40,1.f);driver.put(0x58,1.f);
+        selected=uintptr_t(driver.ptr());c.havok.put(0xd4,selected);
+        ai.put(0x184,uintptr_t(other.havok.ptr()));ai.put(0x1e0,100.f);ai.put(0x1dc,8.f);
+        const auto check=[&](bool burst){
+            power(ai.ptr(),nullptr,6.f);gear(ai.ptr(),nullptr,.5f);
+            float p=0,g=0;
+            memcpy(&p,ai.bytes.data()+0x1c4,4);memcpy(&g,other.transmission.bytes.data()+0x10,4);
+            assert(Near(p,burst?100.f:600.f) && Near(g,burst?8.f:4.f));
+        };
+        vehicle_speed::NitroSettings cfg;cfg.enabled=true;cfg.mode=fc2vr::nitro::Activation::UpUp;
+        vehicle_speed::SetNitroSettings(cfg);
+        for(float y:{0.f,1.f,0.f,1.f})vehicle_speed::NitroInput(true,false,y);
+        check(false); // pending only
+        Setup(c,references.front());
+        float out[8]{};aero(c.aero.ptr(),nullptr,.016f,c.havok.ptr(),out);
+        check(true);
+        vehicle_speed::NitroInput(true,true,0.f);
+        check(false);
+    }
     std::printf("vehicle_speed: %u actual native force/gear/engine/transmission RPM+clutch cases, shared objects unchanged, partial=%d relocated=%d PASS\n",count,int(partial),int(reserved!=nullptr));
 }

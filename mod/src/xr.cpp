@@ -2,7 +2,10 @@
 #include "xr.h"
 #include "arms.h"
 #include "notebook.h"
+#include "common/controls_guide.h"
+#include "common/profile_walk.h"
 #include "log.h"
+#include "xr_layer_session.h"
 #include "diag.h"
 #include <vector>
 #include <cstdlib>
@@ -92,6 +95,7 @@ struct Chain {
 static Chain g_eye[2];
 static XrRect2Di g_eyeRect[2]; static bool g_eyeRectSet[2];
 static fc2vr::presentation::EyeTransfer g_eyeTransfer[2];
+static ID3D11Texture2D* g_guideTex=nullptr;
 static Chain g_screen;
 static Chain g_hud, g_ret;
 static bool g_retOn = false; static XrPosef g_retPose{}; static float g_retWidth = 0.1f, g_retFrac = 0.3f;
@@ -229,9 +233,10 @@ static bool LoadLoader() {
     if (!length || length >= 32768) { snprintf(g_err, sizeof(g_err), "could not locate the VR mod"); return false; }
     std::wstring path(filename, length);
     path.replace(path.find_last_of(L"\\/") + 1, std::wstring::npos, L"openxr_loader.dll");
+    xrlayers::prepare(path.substr(0,path.find_last_of(L"\\/")));
     g_loader = LoadLibraryW(path.c_str());
     if (!g_loader) { DWORD error = GetLastError(); snprintf(g_err, sizeof(g_err), "cannot load OpenXR loader (%lu)", error); LOG("XR: %s: %s", g_err, xrprobe::N(path).c_str()); return false; }
-    for (const auto& layer : xrprobe::RegisteredLayers32()) LOG("XR: %s", layer.c_str());
+
     p_xrGetInstanceProcAddr = (PFN_xrGetInstanceProcAddr)GetProcAddress(g_loader, "xrGetInstanceProcAddr");
     if (!p_xrGetInstanceProcAddr) { snprintf(g_err, sizeof(g_err), "xrGetInstanceProcAddr missing"); return false; }
     p_xrGetInstanceProcAddr(XR_NULL_HANDLE, "xrCreateInstance", (PFN_xrVoidFunction*)&p_xrCreateInstance);
@@ -730,6 +735,7 @@ static uint8_t g_titleArmed[2]{},g_titleTrigger[2]{};
 static fc2vr::authority::RearmGate g_buttonGate[2], g_poseGate[2];
 static fc2vr::authority::SupportSqueeze g_supportSqueeze;
 static bool g_wasTracked[2]{};
+static fc2vr::input::ProfileWalk g_profileWalk;
 static InputStamp g_stamp;
 static uint64_t g_generation = 1, g_handGeneration[2] = {1,1}, g_spaceGeneration = 1;
 static std::atomic<bool> g_heldWeaponForGap{false};
@@ -746,7 +752,7 @@ void SetWeaponHoldForInputGap(bool held) { g_heldWeaponForGap.store(held); }
 bool WeaponHoldInputGap() { return g_weaponHoldInputGap.load(); }
 static std::vector<XrTime> g_referenceChanges;
 static void ClearButtons(HandState& s) {
-    s.trigger = s.squeeze = 0; s.stick = {0,0};
+    s.trigger = s.squeeze = 0; s.stick = {0,0}; s.walkOnly={};
     s.stickClick = s.btn1 = s.btn2 = s.menu = false;
     s.extraButtons=0;
 }
@@ -786,6 +792,7 @@ static void PublishInput(bool synced, const XrPosef& head, bool headValid, XrTim
         g_stamp.handGeneration[role] = g_handGeneration[h];
         auto& sample=g_snap[role];
         sample=fc2vr::handedness::ForRole(g_hs,role,LeftHanded());
+        sample.walkOnly=g_hs[role].walkOnly;
         sample.extraButtons=g_hs[role].extraButtons;
         sample.frameLayout=g_hs[role].frameLayout;
         sample.indexLayout=g_hs[role].indexLayout;
@@ -807,7 +814,8 @@ static void PublishInput(bool synced, const XrPosef& head, bool headValid, XrTim
             g_hs[1].active,g_hs[1].gripEvidence.Valid(),g_hs[1].gripEvidence.Tracked(),g_hs[1].aimEvidence.Valid(),g_hs[1].aimEvidence.Tracked(),g_hs[1].gripHeld||g_hs[1].aimHeld,g_hs[1].poseAuthority,g_poseCache[1][0].Reason(),g_poseCache[1][1].Reason());
     }
 }
-static void InvalidateInput(const char* reason, bool clearPoses = false,bool publicationGap = false) {
+static void InvalidateInput(const char* reason, bool clearPoses = false,bool publicationGap = false,bool profile=false) {
+    g_profileWalk.Invalidate(profile);
     // A frame stall invalidates actions and poses. Only an established grip
     // may survive, and only across a gap within the same focused input session.
     SetBarGripTime(0);
@@ -928,7 +936,7 @@ static void RefreshControllerProfiles() {
         g_fitIdentity[h]=FitIdentity(name);
         g_detectedModel[h]=IdentifyModel(name);
     }
-    if (changed) InvalidateInput("controller profile changed");
+    if (changed) InvalidateInput("controller profile changed",false,false,true);
 }
 static void SyncInput(XrTime t,FrameViews& views) {
     bool spaceChanged = false;
@@ -960,6 +968,8 @@ static void SyncInput(XrTime t,FrameViews& views) {
     // a LOCAL frame with a directly tracked head and controllers.
     const bool headOk = views.valid && views.positionValid && views.localHeadTracked;
     const auto poseNowMs = GetTickCount64();
+    XrVector2f liveLeft{};
+    bool leftCurrent=false,leftAccepted=false,peerTracked=false;
     for (int h = 0; h < 2; ++h) {
         HandState s;
         s.questTouch = g_controllerDetection.QuestTouch(h,g_forceQuestTouch);
@@ -1013,7 +1023,9 @@ static void SyncInput(XrTime t,FrameViews& views) {
             s.squeeze=GetB(g_gripClick,h,&gripActive)?1.f:0.f;
         s.fitInputsActive=triggerActive && gripActive;
         buttonsActive=triggerActive || gripActive;
-        s.stick = GetV(g_aStick,h,&buttonsActive);
+        bool axisActive=false;
+        s.stick = GetV(g_aStick,h,&axisActive);
+        buttonsActive|=axisActive;
         s.stickClick = GetB(g_aStickClick,h,&buttonsActive);
         bool lowerActive=false,upperActive=false;
         s.btn1 = GetB(g_aBtn1,h,&lowerActive); s.btn2 = GetB(g_aBtn2,h,&upperActive);
@@ -1065,13 +1077,38 @@ static void SyncInput(XrTime t,FrameViews& views) {
         const bool mortarGrip=role==0 && !s.poseAuthority && g_supportSqueeze.ResumePose(previous,tracked,
             g_wasTracked[h],s.trigger,now,arms::ContinueMortarSupportGrip);
         s.poseAuthority|=mortarGrip;
-        if (!g_buttonGate[h].Update(s.active,neutral)) {
+        const bool accepted=g_buttonGate[h].Update(s.active,neutral);
+        if(h==0){
+            liveLeft=s.stick;
+            leftCurrent=axisActive && tracked && !g_captureFit;
+            leftAccepted=accepted;
+        }else peerTracked=tracked;
+        static unsigned lastFlags[2]={~0u,~0u};
+        static ULONGLONG due[2]{};
+        unsigned flags=unsigned(accepted)+2*s.active+4*tracked+8*s.poseAuthority;
+        if(flags!=lastFlags[h] || now>=due[h]){
+            lastFlags[h]=flags;due[h]=now+(role==0 || !accepted?250:1000);
+            DLOG("xr t=%llu physical=%d role=%d raw=%.2f,%.2f trigger=%.2f squeeze=%.2f buttons=%d%d%d%d extra=%u active=%d tracked=%d neutral=%d accepted=%d pose=%d",
+                (unsigned long long)now,h,role,s.stick.x,s.stick.y,s.trigger,s.squeeze,int(s.stickClick),int(s.btn1),int(s.btn2),int(s.menu),unsigned(s.extraButtons),int(s.active),int(tracked),int(neutral),int(accepted),int(s.poseAuthority));
+        }
+        if (!accepted) {
             s.fitInputsActive=false;
             const float grip=s.squeeze;
             ClearButtons(s);
             if((continuingGrip||mortarGrip)&&s.poseAuthority)s.squeeze=grip;
         }
         g_hs[h] = s;
+    }
+    // Both profile invalidations (event and refresh) still clear all gates.
+    // Only fresh axes from the same moving left controller may pass separately.
+    const bool walkOnly=g_profileWalk.Sample(poseNowMs,g_controllerProfile[0],g_controllerProfile[1],
+        leftCurrent,peerTracked,leftAccepted,liveLeft.x,liveLeft.y);
+    if(walkOnly)g_hs[0].walkOnly=liveLeft;
+    static bool lastWalkOnly=false;
+    if(lastWalkOnly!=walkOnly){
+        DLOG("walking continuity=%d leftTracked=%d rightTracked=%d buttonsAccepted=%d axis=%.2f,%.2f",
+            int(walkOnly),int(leftCurrent),int(peerTracked),int(leftAccepted),liveLeft.x,liveLeft.y);
+        lastWalkOnly=walkOnly;
     }
     PublishInput(true,hl.pose,headOk,t);
     float want[2]; EnterCriticalSection(&g_inCs); want[0] = g_rumble[0]; want[1] = g_rumble[1]; LeaveCriticalSection(&g_inCs);
@@ -1132,7 +1169,7 @@ static void Teardown() {
     g_menuFooterRows=0;g_menuFooterRevision=0;g_menuOn=false;g_menuReleased=false;g_menuDirty=true;
     ++g_menuPixelsRevision;
     g_fitLoading=Chain{};g_fitCardUploaded=false;g_fitEyeTime=0;g_fitEyeMask=0;
-    g_eye[0] = Chain{}; g_eye[1] = Chain{}; g_screen = Chain{};
+    g_eye[0] = Chain{}; g_eye[1] = Chain{}; g_screen = Chain{}; SafeRelease(g_guideTex);
     if (g_inst && p_xrDestroyInstance) p_xrDestroyInstance(g_inst);   // also destroys session/space/swapchains
     g_inst = XR_NULL_HANDLE; g_sess = XR_NULL_HANDLE; g_local = XR_NULL_HANDLE; g_view = XR_NULL_HANDLE; g_sys = XR_NULL_SYSTEM_ID;
     SafeRelease(g_ctx11); SafeRelease(g_dev11);
@@ -1184,6 +1221,7 @@ static bool InstanceImpl(ID3D10Device* dev10) {
     const bool metaLink=xrprobe::IsMetaLink(xrprobe::Active32());
     ici.applicationInfo.apiVersion = metaLink ? XR_API_VERSION_1_1 : XR_API_VERSION_1_0;
     ici.enabledExtensionCount = nExt; ici.enabledExtensionNames = exts;
+    xrlayers::beginInstance();
     {   XrResult cr = p_xrCreateInstance(&ici, &g_inst);
         if (XR_FAILED(cr) && metaLink) {
             LOG("XR: Meta Quest Link OpenXR 1.1 startup returned %d, retrying existing 1.0 Touch path",int(cr));
@@ -1214,6 +1252,7 @@ static bool InstanceImpl(ID3D10Device* dev10) {
             g_inst = XR_NULL_HANDLE;
             cr = p_xrCreateInstance(&ici, &g_inst);
         }
+        xrlayers::endInstance(XR_SUCCEEDED(cr));
         if (XR_FAILED(cr)) {   // v231: say which runtime this 32-bit game was given and whether it can load here
             static bool told = false;
             if (!told) {
@@ -1457,7 +1496,7 @@ void PollEvents() {
             if (change->session==g_sess) {
                 // A driver can change devices without changing the emulated profile.
                 ClearControllerProfiles();
-                InvalidateInput("controller profile event",true);
+                InvalidateInput("controller profile event",true,false,true);
             }
         }
         if (ev.type == XR_TYPE_EVENT_DATA_EVENTS_LOST) {
@@ -1624,7 +1663,13 @@ static bool BlitStatic(Chain& c, ID3D11Texture2D* src, int arcEye = -1, const Xr
         return true;
     });
 }
+#include "controls_guide.inl"
 static bool BlitToChain(Chain& c, Shared& s, int arcEye = -1, const XrRect2Di* arcRect = nullptr) {
+    const int page=notebook::GuidePage();
+    if(page<0 && g_guideTex) SafeRelease(g_guideTex);
+    if(page>=0 && s.tex11 && ((&c==&g_screen) || (&c==&g_hud && g_hudMenu))) {
+        if(auto tex=GuideTexture(s.tex11,page)) return BlitStatic(c,tex,arcEye,arcRect);
+    }
     return BlitStatic(c, s.tex11, arcEye, arcRect);
 }
 
@@ -2141,7 +2186,7 @@ void EndFrame(const FrameViews& fv, bool submittedEyes, bool loadingPanel,float 
                     layers[layerCount++] = (XrCompositionLayerBaseHeader*)&cq;
                 }
             }
-            if (g_menuOn && g_menu.sc && g_menuTex && (!g_menuFooterRows || hq.subImage.swapchain)) {
+            if (notebook::GuidePage()<0 && g_menuOn && g_menu.sc && g_menuTex && (!g_menuFooterRows || hq.subImage.swapchain)) {
                 if (g_menuDirty) {
                     g_ctx11->UpdateSubresource(g_menuTex,0,nullptr,g_menuPx,MenuW*4,0);
                     g_menuDirty=false;g_menuReleased=false;
@@ -2167,7 +2212,7 @@ void EndFrame(const FrameViews& fv, bool submittedEyes, bool loadingPanel,float 
         }
     }
     if(!loadingPanel && mountCover>0 && layerCount>1) layerCount=1;
-    if(g_hudMenu && !g_hudBandOn && hq.subImage.swapchain && mountCover<=0 && layerCount)
+    if(notebook::GuidePage()<0 && g_hudMenu && !g_hudBandOn && hq.subImage.swapchain && mountCover<=0 && layerCount)
         AddMenuPointer(fv,hq,pointer,layers,layerCount);
     g_promptDistance=0;
     g_hudOn = false; g_retOn = false; g_dotOn = false; g_menuOn = false; g_menuFooterRows=0; g_clkOn = false; g_hpOn = false; g_arcFrame = false;
@@ -2225,7 +2270,7 @@ void EndFrameScreen(const FrameViews& fv, ID3D10Texture2D* src, const XrPosef& p
         }
     }
     g_hudOn = false; g_retOn = false;
-    if(menu && layerCount)AddMenuPointer(fv,quad,pointer,layers,layerCount);
+    if(notebook::GuidePage()<0 && menu && layerCount)AddMenuPointer(fv,quad,pointer,layers,layerCount);
     FlushFrame();
     XrFrameEndInfo ei{ XR_TYPE_FRAME_END_INFO };
     ei.displayTime = fv.displayTime; ei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
@@ -2391,7 +2436,7 @@ void SubmitScreen(ID3D10Texture2D* src, const XrPosef* pose, float width, float 
             layerCount = 1;
         }
     }
-    if(layerCount)AddMenuPointer(fv,quad,pointer,layers,layerCount);
+    if(notebook::GuidePage()<0 && layerCount)AddMenuPointer(fv,quad,pointer,layers,layerCount);
     FlushFrame();
     XrFrameEndInfo ei{ XR_TYPE_FRAME_END_INFO };
     ei.displayTime = fv.displayTime; ei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;

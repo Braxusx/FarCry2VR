@@ -27,18 +27,19 @@ static thread_local Destination* current;
 struct Contact {
     uint64_t vehicle = 0, driver = 0;
     DWORD updated = 0, lastChase = 0, firstPositive = 0, lastControl = 0, lastTarget = 0;
-    bool visible = false, reportedUnknownSeat = false;
+    bool visible = false, reportedUnknownSeat = false, boat = false;
     float position[3]{};
 };
 static Contact contacts[16];
 
 struct FootContact {
+    fc2vr::gps::FootAlert alert{};
     uint64_t id = 0;
-    DWORD updated = 0, firstTargeted = 0, lastTargeted = 0;
+    DWORD updated = 0;
     float position[3]{};
-    bool visible = false;
+    bool visible = false, alerted = false, yellow = false;
 };
-static FootContact footContacts[16];
+static FootContact footContacts[fc2vr::gps::MaxFootContacts];
 
 struct Display {
     DWORD tick = 0;
@@ -75,7 +76,7 @@ struct OccupiedCar {
     uint64_t vehicle = 0;
     uint64_t driver = 0;
     const uint8_t* entity = nullptr;
-    bool seatKnown = false, controller = false;
+    bool seatKnown = false, controller = false, boat = false;
 };
 
 static OccupiedCar ReadCar(const uint8_t* actor, const uint8_t* player) {
@@ -96,7 +97,8 @@ static OccupiedCar ReadCar(const uint8_t* actor, const uint8_t* player) {
     const auto* vehicleHandle = *reinterpret_cast<Handle* const*>(vehicle + 8);
     if (!vehicleHandle || IsBadReadPtr(vehicleHandle, sizeof(Handle))
         || vehicleHandle->ent != car.entity || vehicleHandle->idHi != handle->idHi
-        || vehicleHandle->idLo != handle->idLo || *reinterpret_cast<const int*>(vehicle + 0x14) == 1) return car;
+        || vehicleHandle->idLo != handle->idLo) return car;
+    car.boat = *reinterpret_cast<const int*>(vehicle + 0x14) == 1;
 
     const auto* data = *reinterpret_cast<uint8_t* const*>(vehicle + 0x10);
     if (!data || IsBadReadPtr(data, 0x14)) return car;
@@ -115,7 +117,7 @@ static OccupiedCar ReadCar(const uint8_t* actor, const uint8_t* player) {
     return car;
 }
 
-enum class CombatTarget { Missing, Player, Other };
+using fc2vr::gps::CombatTarget;
 
 static CombatTarget ReadCombatTarget(const uint8_t* actor, const uint8_t* player) {
     using ReadActorKey = bool (__fastcall *)(void*, void*, const void*, uint32_t*);
@@ -168,6 +170,7 @@ static void UpdateContact(const OccupiedCar& car, CombatTarget target, bool chas
                 entry->driver = car.driver;
                 entry->firstPositive = now;
             }
+            entry->boat = car.boat;
             entry->reportedUnknownSeat = false;
             if (car.controller) entry->lastControl = now;
             if (positive) entry->lastTarget = now;
@@ -201,7 +204,7 @@ static void UpdateContact(const OccupiedCar& car, CombatTarget target, bool chas
     if (reason) {
         static std::atomic<unsigned> reports{0};
         if (reports.fetch_add(1, std::memory_order_relaxed) < 240)
-            LOG("GPS pursuit: %s vehicle=%016llx driver=%016llx", reason,
+            LOG("GPS pursuit: %s %s=%016llx driver=%016llx", reason, car.boat?"boat":"vehicle",
                 static_cast<unsigned long long>(car.vehicle), static_cast<unsigned long long>(car.driver));
     }
 }
@@ -235,6 +238,7 @@ static void __fastcall TickVehicleAgent(uint8_t* actor, void* edx, float delta) 
 // in 10962DE0. Its IsDead flag is published as the native property at +0x244.
 static void __fastcall TickPawnAgent(uint8_t* actor, void* edx, float delta) {
     nativePawnTick(actor, edx, delta);
+    stealth::Observe(actor);
     if (!GpsPursuitEnabled() || !actor || *reinterpret_cast<const uintptr_t*>(actor) != A(PawnAgentVtable)) return;
     const auto* player = LocalPlayer();
     const auto* handle = *reinterpret_cast<Handle* const*>(actor + 4);
@@ -265,46 +269,50 @@ static void __fastcall TickPawnAgent(uint8_t* actor, void* edx, float delta) {
     const CombatTarget target = onFoot ? ReadCombatTarget(actor, player) : CombatTarget::Other;
     float position[3]{};
     memcpy(position, entity + 0x60, sizeof position);
-    const bool targeted = target == CombatTarget::Player && FinitePoint(position);
+    using fc2vr::gps::Gun;
+    unsigned army = ~0u, state = ~0u, flags = 0;
+    if (onFoot && FinitePoint(position) && !IsBadReadPtr(actor + 0x26c, 12)) {
+        // Low word of CGameAgent's 64-bit flags on both verified retail layouts.
+        memcpy(&flags, actor + 0x190, sizeof flags);
+        memcpy(&army, actor + 0x26c, sizeof army);
+        memcpy(&state, actor + 0x274, sizeof state);
+    }
 
-    const char* event = nullptr;
     Lock();
-    FootContact* entry = nullptr;
-    FootContact* available = nullptr;
+    FootContact *entry = nullptr, *available = nullptr, *quiet = nullptr;
     for (auto& contact : footContacts) {
         if (contact.id == id) { entry = &contact; break; }
         if (!available && (!contact.id || now - contact.updated >= ContactFreshMs)) available = &contact;
+        if (!contact.alerted && (!quiet || now - contact.updated > now - quiet->updated)) quiet = &contact;
     }
-    if (!entry && targeted) entry = available;
-    if (entry) {
-        const bool fresh = entry->id == id && now - entry->updated < ContactFreshMs;
-        const bool wasVisible = fresh && entry->visible;
-        const bool hold = wasVisible && target == CombatTarget::Missing && FinitePoint(position)
-            && now - entry->lastTargeted < TargetGapMs;
-        if (targeted || hold) {
-            if (!fresh) {
-                *entry = {};
-                entry->id = id;
-                entry->firstTargeted = now;
-            }
+    const bool fresh = entry && now - entry->updated < ContactFreshMs;
+    auto alert = fresh ? entry->alert : fc2vr::gps::FootAlert{};
+    const bool previousInvestigation = alert.investigating;
+    const Gun gun = alert.Update(army, state, target, flags, now);
+    bool report = false;
+    if (gun == Gun::Hidden) {
+        if (entry) *entry = {};
+    } else {
+        if (!entry) entry = available ? available : (gun == Gun::Red ? quiet : nullptr);
+        if (entry) {
+            report = previousInvestigation != alert.investigating || (fresh && entry->yellow) != (gun == Gun::Yellow) ||
+                     (fresh ? entry->alerted : false) != (gun == Gun::Red);
+            entry->alert = alert;
+            entry->id = id;
             entry->updated = now;
-            if (targeted) entry->lastTargeted = now;
+            entry->visible = true;
+            entry->alerted = gun == Gun::Red;
+            entry->yellow = gun == Gun::Yellow;
             memcpy(entry->position, position, sizeof position);
-            if (!entry->visible && now - entry->firstTargeted >= AcquireMs) {
-                entry->visible = true;
-                event = "acquired: combat target";
-            }
-        } else {
-            if (wasVisible) event = !onFoot ? "removed: pawn inactive or mounted"
-                : target == CombatTarget::Other ? "removed: target changed" : "removed: pursuit ended";
-            *entry = {};
         }
     }
     Unlock();
-    if (event) {
-        static std::atomic<unsigned> reports{0};
-        if (reports.fetch_add(1, std::memory_order_relaxed) < 160)
-            LOG("GPS pursuit: foot %s pawn=%016llx", event, static_cast<unsigned long long>(id));
+    if (report) {
+        static std::atomic<unsigned> changes{0};
+        if (changes.fetch_add(1, std::memory_order_relaxed) < 200)
+            LOG("GPS alert: pawn=%016llx state=%u investigation=%d combat=%d icon=%s",
+                (unsigned long long)id, state, int(alert.investigating), int(alert.combat),
+                gun == Gun::Red ? "red" : gun == Gun::Yellow ? "yellow" : "green");
     }
 }
 
@@ -333,7 +341,7 @@ static int __fastcall UpdateChase(uint8_t* task, void* edx, float delta) {
     return result;
 }
 
-static void CaptureDisplay(const uint8_t* compass, uint8_t* graphics) {
+static void CaptureDisplay(const uint8_t* compass, uint8_t* graphics, const fc2vr::gps_heading::Draw& draw) {
     if (!graphics || !g_csInit || controls::MenuControls() || controls::LoadingControls()
         || IsBadReadPtr(compass, 0xfc) || IsBadReadPtr(graphics, 0x1b0)) return;
 
@@ -370,6 +378,7 @@ static void CaptureDisplay(const uint8_t* compass, uint8_t* graphics) {
     memcpy(reference.m, entity + 0x30, sizeof reference.m);
     reference.m[0][3] = reference.m[1][3] = reference.m[2][3] = 0;
     reference.m[3][3] = 1;
+    if (seat==0) draw.AlignMarkers(entity,reference.m);
     if (!Inv(reference, display.inverseReference)) return;
 
     const int bone = *reinterpret_cast<const int*>(compass + 0x30);
@@ -392,9 +401,58 @@ static void CaptureDisplay(const uint8_t* compass, uint8_t* graphics) {
         display.screenWidth, display.screenHeight, bone);
 }
 
+// Only the compass tile draw gets a corrected stack-local Euler triplet.
+static thread_local fc2vr::gps_heading::Draw currentDraw{};
+static bool headingReady=false;
+// Native icon projection runs separately from the tile draw. Only use a
+// recently identified handheld anchor, and never modify the entity itself.
+static std::atomic<const void*> handheldAnchor{nullptr};
+static std::atomic<DWORD> handheldAt{0};
+static std::atomic<unsigned> iconReads{0};
+static const M4* __fastcall IconReference(uint8_t* entity,void*) {
+    auto* native=reinterpret_cast<const M4*>(entity+0x30);
+    if(entity!=handheldAnchor.load() || GetTickCount()-handheldAt.load()>200
+        || controls::VehicleMode() || !HandheldMapActive() || controls::MenuControls()
+        || controls::LoadingControls() || !GpsGfx())return native;
+    fc2vr::gps_heading::Draw draw{entity,AppliedBodyYaw()};
+    if(!std::isfinite(draw.transferred))return native;
+    alignas(16) static thread_local M4 copy;
+    memcpy(&copy,native,sizeof copy);
+    draw.used=true;
+    draw.AlignMarkers(entity,copy.m);
+    ++iconReads;
+    return &copy;
+}
+using ReadAngles=float* (__fastcall*)(uint8_t*,void*,float*);
+static float* __fastcall MapAngles(uint8_t* entity,void* edx,float* out) {
+    auto* result=reinterpret_cast<ReadAngles>(g_base+gameaddr::LocalRva(0x4d20c0))(entity,edx,out);
+    currentDraw.Apply(entity,result,out);
+    return result;
+}
 static void __fastcall DrawCompass(uint8_t* compass, void* edx, uint8_t* graphics) {
+    const auto saved=currentDraw;
+    currentDraw={};
+    if (headingReady && graphics && !controls::VehicleMode() && !controls::MenuControls()
+        && !controls::LoadingControls() && HandheldMapActive() && graphics==GpsGfx()
+        && compass && !IsBadReadPtr(compass,0xfc)) {
+        const auto* anchor=*reinterpret_cast<uint8_t* const*>(compass+0xe8);
+        if(anchor && !IsBadReadPtr(anchor+0xc,4)){
+            currentDraw.anchor=*reinterpret_cast<uint8_t* const*>(anchor+0xc);
+            currentDraw.transferred=AppliedBodyYaw();
+            handheldAnchor.store(currentDraw.anchor);
+            handheldAt.store(GetTickCount());
+        }
+    }
     nativeDrawMap(compass, edx, graphics);
-    if(GpsPursuitEnabled()) CaptureDisplay(compass, graphics);
+    const auto draw=currentDraw;
+    currentDraw=saved;
+    if(GpsPursuitEnabled()) CaptureDisplay(compass, graphics,draw);
+    static thread_local DWORD last=0;
+    if(draw.anchor && GetTickCount()-last>=1000){
+        last=GetTickCount();
+        DLOG("handheld GPS used=%d native=%.3f transferred=%.3f shown=%.3f icons=%u",
+            draw.used,draw.raw,draw.transferred,draw.corrected,iconReads.exchange(0));
+    }
 }
 
 static void Install(PatchFn patch) {
@@ -461,6 +519,22 @@ static void Install(PatchFn patch) {
         reinterpret_cast<void*>(&TickPawnAgent), reinterpret_cast<void**>(&nativePawnTick));
     // GOG exposes the option once both marker sources are installed. Steam
     // retains the established vehicle-only fallback if its pawn hook fails.
+    if(carsReady && gameaddr::Verified()){
+        const uint8_t site[]{0x8d,0x44,0x24,0x28,0x50,0x8b,0xcf,0xe8,uint8_t(steam?0x2b:0xeb),uint8_t(steam?0x55:0x89),uint8_t(steam?0x45:0x44),0,0xd9,0x40,8};
+        headingReady=!memcmp(reinterpret_cast<const void*>(g_base+gameaddr::LocalRva(0x896c9)),site,sizeof site)
+            && RedirectKnownCall(g_base+gameaddr::LocalRva(0x896c9)+7,g_base+gameaddr::LocalRva(0x4d20c0),(void*)&MapAngles,"handheld GPS");
+        constexpr uint8_t getter[]{0x8d,0x41,0x30,0xc3};
+        bool icons=headingReady && !memcmp(reinterpret_cast<void*>(g_base+gameaddr::LocalRva(0x86a200)),getter,sizeof getter);
+        for(unsigned site:{gameaddr::LocalRva(0x87c22),gameaddr::LocalRva(0x88271)}){
+            auto* code=reinterpret_cast<const uint8_t*>(g_base+site);
+            icons=icons && code[0]==0xe8 && code[5]==0x8b &&
+                g_base+site+5+*reinterpret_cast<const int32_t*>(code+1)==g_base+gameaddr::LocalRva(0x86a200);
+        }
+        if(icons)for(unsigned site:{gameaddr::LocalRva(0x87c22),gameaddr::LocalRva(0x88271)})
+            icons=RedirectKnownCall(g_base+site,g_base+gameaddr::LocalRva(0x86a200),(void*)&IconReference,"GPS icons") && icons;
+        LOG("handheld GPS installed=%d icons=%d",headingReady,icons);
+    }
+    stealth::Install(patch,pawnReady);
     ready.store(carsReady && (steam || pawnReady), std::memory_order_release);
     LOG("GPS pursuit: marker hooks installed=%d (%s)", carsReady, gameaddr::Name());
     LOG("GPS pursuit: foot marker hook installed=%d (%s)", pawnReady, gameaddr::Name());
@@ -538,18 +612,21 @@ unsigned GpsPursuitMarkers(const fc2vr::tracking::BodyPose& seat, GpsPursuitMark
             const auto* graphics = snapshot.mode ? dashboardGpsGraphics : g_gpsGfx;
             snapshot.fresh = graphics && graphics == snapshot.display.graphics && snapshot.display.tick
                 && now - snapshot.display.tick < 180;
-            const auto add = [&](uint64_t id, const float* position, bool onFoot) {
+            const auto add = [&](uint64_t id, const float* position, bool onFoot, bool alerted, bool yellow = false, bool boat = false) {
                 auto& entry = snapshot.active[snapshot.count++];
                 entry.id = id;
                 memcpy(entry.world, position, sizeof entry.world);
-                entry.onFoot = onFoot;
+                entry.onFoot = onFoot; entry.boat = boat;
+                entry.alerted = alerted; entry.yellow = yellow;
             };
             for (const auto& contact : gps_pursuit::contacts)
                 if (contact.visible && now - contact.updated < gps_pursuit::ContactFreshMs)
-                    add(contact.vehicle, contact.position, false);
-            for (const auto& contact : gps_pursuit::footContacts)
-                if (contact.visible && now - contact.updated < gps_pursuit::ContactFreshMs)
-                    add(contact.id, contact.position, true);
+                    add(contact.vehicle, contact.position, false, true, false, contact.boat);
+            // Reserve the limited display slots for pursuit and active threats first.
+            for (int priority : {2, 1, 0})
+                for (const auto& contact : gps_pursuit::footContacts)
+                    if ((contact.alerted ? 2 : contact.yellow ? 1 : 0) == priority && contact.visible && now - contact.updated < gps_pursuit::ContactFreshMs)
+                        add(contact.id, contact.position, true, contact.alerted, contact.yellow);
             Unlock();
             if (snapshot.fresh) {
                 const auto& display = snapshot.display;
@@ -568,7 +645,7 @@ unsigned GpsPursuitMarkers(const fc2vr::tracking::BodyPose& seat, GpsPursuitMark
                     XformPt(display.inverseReference, contact.world, local);
                     const float x = local[0] / display.mapWidth, y = local[1] / display.mapHeight;
                     if (std::abs(x) <= .5f && std::abs(y) <= .5f)
-                        snapshot.points[snapshot.projected++] = {contact.id, x, y, x, y, contact.onFoot};
+                        snapshot.points[snapshot.projected++] = {contact.id, x, y, x, y, contact.onFoot, contact.alerted, contact.yellow, contact.boat};
                 }
                 const float desired = snapshot.projected > 1 ? .095f : .13f;
                 if (reset) {
@@ -652,7 +729,8 @@ unsigned GpsPursuitMarkers(const fc2vr::tracking::BodyPose& seat, GpsPursuitMark
         const auto& point = snapshot.points[i];
         auto& marker = output[visible];
         marker.handheld = mode == 0;
-        marker.onFoot = point.onFoot;
+        marker.onFoot = point.onFoot; marker.boat = point.boat;
+        marker.alerted = point.alerted; marker.yellow = point.yellow;
         marker.worldDepth = worldDepth;
         const auto normal=Read3(screen.m[2]);
         const float length=std::sqrt(DotProduct(normal,normal));

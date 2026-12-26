@@ -6,12 +6,50 @@
 namespace fc2vr::gps {
 
 constexpr unsigned MaxMarkers = 16;
-constexpr unsigned MaxContacts = 32;
+constexpr unsigned MaxFootContacts = 64;
+constexpr unsigned MaxContacts = 16 + MaxFootContacts;
+
+enum class CombatTarget { Missing, Player, Other };
+enum class Gun { Hidden, Green, Yellow, Red };
+
+// Retail CPawnAgent armies 0/1 are the two military factions. State 2 is
+// alert, 3..5 are combat. An investigation starts before a combat target exists.
+constexpr Gun GunFor(unsigned army, unsigned state, CombatTarget target, bool wasRed) {
+    if (army > 1 || state > 5) return Gun::Hidden;
+    if (state == 2) return target == CombatTarget::Player ? Gun::Red : Gun::Yellow;
+    if (state < 2 || target == CombatTarget::Other) return Gun::Green;
+    return target == CombatTarget::Player || wasRed ? Gun::Red : Gun::Green;
+}
+
+// Keep the investigation hold separate from combat/search memory. A
+// brief investigation must not latch red in combat without a player target.
+struct FootAlert {
+    static constexpr uint32_t Investigation = 1u << 28;
+    static constexpr uint32_t GraceMs = 450;
+    uint32_t lastInvestigation = 0;
+    bool investigating = false, combat = false;
+
+    Gun Update(unsigned army, unsigned state, CombatTarget target, uint32_t flags, uint32_t now) {
+        const Gun base = GunFor(army, state, target, combat);
+        if (base == Gun::Hidden) {
+            *this = {};
+            return base;
+        }
+        combat = base == Gun::Red;
+        if (flags & Investigation) {
+            lastInvestigation = now;
+            investigating = true;
+        } else if (now - lastInvestigation >= GraceMs) {
+            investigating = false;
+        }
+        return investigating && base == Gun::Green ? Gun::Yellow : base;
+    }
+};
 
 struct ContactPosition {
     uint64_t id = 0;
     float world[3]{};
-    bool onFoot = false;
+    bool onFoot = false, alerted = false, yellow = false, boat = false;
 };
 
 // Smooth only the enemy's world position. The map is still reprojected from
@@ -45,7 +83,7 @@ struct MarkerPoint {
     uint64_t vehicle;
     float x, y;
     float iconX, iconY;
-    bool onFoot = false;
+    bool onFoot = false, alerted = false, yellow = false, boat = false;
 };
 
 struct MarkerLayout {

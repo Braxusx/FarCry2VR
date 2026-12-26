@@ -22,6 +22,7 @@
 namespace fc2vr::tutorial { enum class Lesson : uint8_t; }
 #include "common/deck_motion.h"
 namespace arms {
+float RecoveryEyeHeight(uintptr_t pawn,uintptr_t skeleton);
 fc2vr::deck::Observation ReadBargePose();
 void SetLoadingTransition(bool loading);
 bool LoadingTransition();
@@ -175,6 +176,7 @@ struct Frame {
     }
     fc2vr::authority::Stamp source{};
     void* weapon = nullptr;   // instance identity, not a model/cache generation lease
+    bool tillerPinned = false;
     uintptr_t boatDriver = 0;  // verified local boat driver identity
     fc2vr::tracking::GameBasis game{};
     fc2vr::tracking::GameBasis gameplay{};
@@ -244,6 +246,7 @@ void SubmitFrame(const Frame& f);
 bool ReadBodyGearSpace(const fc2vr::authority::Stamp&,fc2vr::body_gear::Space&,uintptr_t driverSeat=0);
 bool ManualPumpAvailable();
 bool SpasPumpAvailable();
+bool UnlimitedLoadedAmmo();
 bool ManualPistolReloadActive();
 bool ManualPistolLeftBusy();
 bool ManualPistolGrasp();
@@ -354,6 +357,7 @@ void MonoRenderFix(const float game[16], const float posed[16]);   // v216: move
 fc2vr::tracking::MountSupport MountedSupport();
 bool PlayerState(float pos[3], float* heading);   // player entity position and the game's heading (radians)
 void ResetBodyYaw();
+void ResetBodyPose();
 bool BodyYawBasis(float cameraYaw, bool onFoot, float& corrected, float& transferred, uint64_t& reference, bool* bodyHeadingValid=nullptr);
 float AppliedBodyYaw(); // latest committed physical transfer for native locomotion
 uintptr_t BodyYawOwner();
@@ -460,10 +464,16 @@ int HeldMelee();        // v234 test 70: 1 the held weapon is the machete, 0 ano
 // the weapon's sight line (ref frame: origin, unit direction); false if not updated recently
 bool SightRay(float o[3], float d[3], RayContext* context = nullptr, bool throughScope = false);
 bool SightFrame(float o[3], float d[3], float u[3]);
+int PaperMapType();
 bool MapClock(float p[3], float w[3], float h[3]);
 bool MapClockHand(float rel[9]);
 bool MapClockModel(uint8_t*& gfx, float pts[4][3]);
-struct GpsPursuitMarker { float center[3], right[3], up[3], width; bool handheld, onFoot, worldDepth; };
+void ConfigureFanNitro(bool enabled,const notebook::Values&);
+void LandNitroLift(uintptr_t havok,uintptr_t entity,uint64_t started);
+bool FanNitroRequested();
+bool FanNitroInput(uintptr_t vehicle,float stickY);
+void FanNitroTick(uintptr_t vehicle,uintptr_t entity);
+struct GpsPursuitMarker { float center[3], right[3], up[3], width; bool handheld, onFoot, worldDepth, alerted, yellow, boat; };
 bool GpsPursuitAvailable();
 bool GpsPursuitEnabled();
 void SetGpsPursuitEnabled(bool enabled);

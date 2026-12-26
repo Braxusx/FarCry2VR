@@ -1017,3 +1017,6 @@ edit("source/graphics/volumetricdevice.ixx", replace(
                     nCloudCapture, rays, scene, ambient, reference, oldDensity, fullDensity);"""))
 edit("source/graphics/volumetrics.ixx", replace(
     "cloud grid={}x{}; world-space ray phase", "cloud grid={}x{}; selective density sampling"))
+
+# Use the VR cheat bridge in the staged plugin only.
+shutil.copyfile(repo / "tools/vr_cheats.ixx", source / "core/debug.ixx")

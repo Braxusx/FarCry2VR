@@ -24,6 +24,7 @@
 #include "log.h"
 
 #include <atomic>
+#include "common/controls_guide.h"
 #include <cstdio>
 #include <cwchar>
 #include <cstring>
@@ -145,7 +146,8 @@ static_assert(binding::kActionCount+2<=17);
 constexpr unsigned kChoiceValues[] = {0,1,2,3,4,5,6,7,8};
 
 struct PageState;
-enum class Action { Open, Capture, Apply, Discard, HandFit, FitActor, Alignment, SaveAlignment, ReloadAlignment, LiveAlignment, OpenSetup, KeepSetup, Immersive, Classic, NextSetup, FinishSetup, Back };
+std::atomic<int> guidePage{-1};
+enum class Action { GuideNext, Open, Capture, Apply, Discard, HandFit, FitActor, Alignment, SaveAlignment, ReloadAlignment, LiveAlignment, OpenSetup, KeepSetup, Immersive, Classic, NextSetup, FinishSetup, Back };
 struct Handler {
     void** table = nullptr;
     PageState* owner = nullptr;
@@ -395,6 +397,8 @@ void RefreshNitroSliderLabels(PageState& state) {
         if (!GetValue(slider.native, value) || value == slider.displayedValue) continue;
         wchar_t label[40]{};
         switch (slider.id) {
+        case Id::FanPercent: std::swprintf(label, std::size(label), Text(L"Fan boat speed  +%d%%"), value); break;
+        case Id::FanBurst: std::swprintf(label, std::size(label), Text(L"Fan boat duration  %d s"), value); break;
         case Id::NitroPercent: std::swprintf(label, std::size(label), Text(L"Speed increase  +%d%%"), value); break;
         case Id::NitroBurst: std::swprintf(label, std::size(label), Text(L"Burst duration  %d s"), value); break;
         case Id::NitroCooldown: std::swprintf(label, std::size(label), Text(L"Cooldown  %d s"), value); break;
@@ -664,7 +668,10 @@ void BuildRows(PageState& state) {
     Virtual<PageFn>(state.object, 16)(state.object);
     SetTitle(state);
     bool built = true;
-    if(state.kind==Page::Root && g_setup.step!=setup::Step::Closed) {
+    if(state.kind==Page::Root && GuidePage()>=0) {
+        SetTitle(state,L"Controls Guide");
+        SetupButton(state,0,Action::GuideNext,L"Next page");
+    } else if(state.kind==Page::Root && g_setup.step!=setup::Step::Closed) {
         built=BuildSetup(state);
     } else if(state.showingAlignment) {
         built=BuildAlignment(state);
@@ -775,6 +782,7 @@ void __thiscall Back(void* page) {
     if(state->showingAlignment) {state->showingAlignment=false;state->rebuild=true;state->rowsValid=false;return;}
     void* parent = At<void*>(page, 0xec);
     if (!parent) return;
+    if(state->kind==Page::Root) guidePage=-1;
     state->pendingPage = parent;
     state->rowsValid = false; // A later queued Apply cannot commit discarded edits.
     At<uint8_t>(page, 0x1b8) = 0;
@@ -901,6 +909,7 @@ unsigned __thiscall ActivateHandler(Handler* handler, unsigned) {
     PageState& state = *handler->owner;
     if (!state.ready || !state.rowsValid || state.pendingPage || state.rebuild || state.building) return 0;
     if(state.capture.Active())return 0;
+    if(handler->action==Action::GuideNext) {GuideStep(1);return 0;}
     if(handler->action==Action::Capture) {
         const auto now=GetTickCount64();
         state.capture.Start(handler->bindingAction,now);
@@ -956,7 +965,7 @@ unsigned __thiscall ActivateHandler(Handler* handler, unsigned) {
 
 // One process-lived handler per native Options instance. Pointer reuse by a new
 // game state must not suppress its entry, so no "seen Options addresses" set.
-struct OptionsHandler { void** table; void* options; Page target; };
+struct OptionsHandler { void** table; void* options; Page target; bool guide; };
 unsigned __thiscall OptionsNoOp(OptionsHandler*, unsigned) { return 0; }
 static void BindOptionsPages(void* menu,void* parent) {
     for(auto& state:g_pages) {
@@ -996,6 +1005,7 @@ unsigned __thiscall OpenOptionsPage(OptionsHandler* handler, unsigned) {
     void* menu = At<void*>(handler->options, 0x140);
     if (!menu) return 0;
     g_setup.Close();
+    guidePage=handler->guide ? 0 : -1;
     BindOptionsPages(menu,handler->options);
     At<void*>(menu,0x3c)=g_pages[size_t(handler->target)].object;
     Native<PageFn>(0x001cf2b0)(menu);
@@ -1025,13 +1035,14 @@ void __fastcall OptionsSetup(void* options, void*) {
         LOG("capture-menu-109: notebook owner %p registered=%d", reinterpret_cast<void*>(owner), added);
     }
     if (!notebook_package::Load() || !EnsurePages(options)) return;
-    const auto addPage=[&](Page target) {
-        auto* handler=new (std::nothrow) OptionsHandler{g_optionsHandlerTable,options,target};
+    const auto addPage=[&](Page target,bool guide=false) {
+        auto* handler=new (std::nothrow) OptionsHandler{g_optionsHandlerTable,options,target,guide};
         if(!handler) return;
-        Native<AddButtonFn>(0x00ca2920)(options,Text(PageTitle(target)),1,handler);
-        LOG("notebook: %s added to native Options page %p",PageName(target),options);
+        Native<AddButtonFn>(0x00ca2920)(options,guide ? L"Controls Guide" : Text(PageTitle(target)),1,handler);
+        LOG("notebook: %s added to native Options page %p",guide ? "Controls Guide" : PageName(target),options);
     };
     addPage(Page::Root);
+    addPage(Page::Root,true);
     for(const Page page:kDirectOptionsPages)
         if(HasAvailableSettings(page)) addPage(page);
 }
@@ -1106,7 +1117,7 @@ void __fastcall PageTick(void* page,void*) {
 
 void ForgetMenu(void* menu) {
     ResetOptionsFooter();
-    if(g_ready && At<void*>(Root().object,0x140)==menu) g_setup.Close();
+    if(g_ready && At<void*>(Root().object,0x140)==menu) {guidePage=-1;g_setup.Close();}
     AcquireSRWLockExclusive(&g_captureLock);
     g_captureMenus.Remove(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(menu)));
     ReleaseSRWLockExclusive(&g_captureLock);
@@ -1201,6 +1212,13 @@ namespace { uint32_t VisibleMenuOwner() {
 }
 
 } // namespace
+
+int GuidePage() {return guidePage.load();}
+void GuideStep(int direction) {
+    constexpr int n=fc2vr::guide::count;
+    int old=GuidePage();
+    if(old>=0) guidePage.compare_exchange_strong(old,(old+n+direction)%n);
+}
 
 void ResetOptionsFooter() {
     if (!g_optionsFooterReady) return;

@@ -58,7 +58,8 @@ static inline void PresentFingerGestures(const Bone* bones,int n,const uint8_t* 
     static const uint8_t* rig=nullptr;
     static int count=0;
     const int wrists[]{g_slot[20],g_slot[12]};
-    if(owner!=bones || rig!=skeleton || count!=n) {
+    static unsigned fingerRevision=0;
+    if(PoseChanged(fingerRevision) || owner!=bones || rig!=skeleton || count!=n) {
         owner=bones;rig=skeleton;count=n;
         for(int side=0;side<2;++side) {
             hands[side]={};
@@ -100,7 +101,8 @@ static inline void PresentFingerGestures(const Bone* bones,int n,const uint8_t* 
             }
         } else if(!h.native)h.driving={};
         FingerPose posed;
-        if(!free || !h.gestures.Apply(now,side?f.rSqueeze:f.lSqueeze,side?f.rTrigger:f.lTrigger,posed,seated))continue;
+        const bool barGrip=!side && f.tillerPinned;
+        if(!free || !h.gestures.Apply(now,barGrip?1.f:side?f.rSqueeze:f.lSqueeze,barGrip?1.f:side?f.rTrigger:f.lTrigger,posed,seated))continue;
         const auto wrist=read(&world[wrists[side]].m[0][0]);
         for(unsigned i=0;i<posed.size();++i) {
             const auto placed=Multiply(posed[i],wrist);

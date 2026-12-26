@@ -1,3 +1,4 @@
+#include "../../mod/src/common/controls_guide.h"
 // bindings.cpp - the Bindings page: both Quest 3 controllers drawn in code with every button labelled (on foot),
 // and cards for holsters, motion, vehicles and keyboard keys. The bindings follow controls.cpp of the mod.
 #include "theme.h"
@@ -174,7 +175,14 @@ void Bindings(float uiScale, const char* turnText, bool motionSteering, bool han
     };
     Card("Weapons & holsters", holsters, cw); ImGui::SameLine(0, cg); Card("Hands & motion", motion, cw);
     ImGui::Dummy(ImVec2(1, 10 * uiScale));
+    for (int i=0; i<8; ++i) {
+        const auto& topic=fc2vr::guide::topics[i];
+        if(i%2) ImGui::SameLine(0,cg);
+        Card(topic.title,topic.tips,cw);
+        if(i%2) ImGui::Dummy(ImVec2(1,10*uiScale));
+    }
     Card("Vehicles", vehicles, cw); ImGui::SameLine(0, cg); Card("Keyboard (on the PC)", keys, cw);
+    ImGui::Dummy(ImVec2(1,10*uiScale));
     theme::Wrapped("At the dealer's computer, use the left stick to browse and change categories. A marks items. Click the left stick to review, then press A to buy. B goes back.",theme::Faded());
     if(armSprint) theme::Wrapped("Arm-swing sprint is on: hold the movement stick forward and pump both arms. Stick-click sprint also works.",theme::Faded());
 }

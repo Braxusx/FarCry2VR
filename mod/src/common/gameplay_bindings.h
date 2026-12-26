@@ -12,6 +12,24 @@ enum class Input { Off, LeftX, LeftY, RightA, RightB, LeftTrigger,
 enum class Action { Reload, Use, WeaponCycle, Map, Grenade, Jump, Crouch, Heal,
                     Sprint, Primary, Secondary, Special, Melee, Flashlight, Throwable, Count };
 
+// Reserve the physical left click until release, even after a cancelled hold.
+struct BodyResetChord {
+    enum Phase { Idle, Holding, Release } phase=Idle;
+    std::uint64_t since=0;
+    bool Update(bool click,bool grips,bool allowed,std::uint64_t now) {
+        if(!click) { phase=Idle;return false; }
+        if(phase==Release) return false;
+        if(!allowed || !grips) {
+            if(phase==Holding) phase=Release;
+            return false;
+        }
+        if(phase==Idle) { phase=Holding;since=now; }
+        if(now-since<1000) return false;
+        phase=Release;
+        return true;
+    }
+};
+
 // Give the other upper face button a short time to join a press. Replay a
 // quick single tap for one poll so ordinary map/reload bindings keep working.
 struct RecenterChord {

@@ -59,10 +59,8 @@ static bool HeldCrossbowRig() {
         && fc2vr::crossbow_attachment::Model(bones,count) && weapon==CurrentWeapon()
         && gfx==g_wGfx && sk==g_wSkel && GadgetEntity(gfx)==entity;
 }
-static bool LoadedCrossbowRound(uint8_t* graphics,uint8_t* parent,int bone) {
-    if(!CrossbowPresentationEnabled())return false;
-    if(!graphics || !parent || bone!=fc2vr::crossbow_attachment::Socket
-        || parent!=GadgetEntity(g_wGfx) || !HeldCrossbowRig())return false;
+static bool AttachedBolt(uint8_t* graphics,uint8_t* parent,int bone) {
+    if(!graphics || !parent || bone!=fc2vr::crossbow_attachment::Socket)return false;
     if(IsBadReadPtr(graphics+0x100,16))return false;
     auto bones=*(Bone**)(graphics+0x100);const int count=*(int*)(graphics+0x10C);
     if(count!=1 || !bones || IsBadReadPtr(bones,sizeof(Bone)) || !fc2vr::crossbow_attachment::ArrowModel(bones,count))return false;
@@ -73,6 +71,10 @@ static bool LoadedCrossbowRound(uint8_t* graphics,uint8_t* parent,int bone) {
     auto handle=*(uint8_t**)(attachment+0x18);
     return handle && !IsBadReadPtr(handle+12,4) && *(uint8_t**)(handle+12)==parent
         && *(int*)(attachment+0x1C)==bone && GadgetEntity(graphics)==entity;
+}
+static bool LoadedCrossbowRound(uint8_t* graphics,uint8_t* parent,int bone) {
+    return CrossbowPresentationEnabled() && parent && parent==GadgetEntity(g_wGfx)
+        && HeldCrossbowRig() && AttachedBolt(graphics,parent,bone);
 }
 // Native animation supplies the bolt on pickup and button reload. A manual
 // inventory transfer can leave that attachment hidden or altogether absent.

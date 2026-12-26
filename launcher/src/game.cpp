@@ -5,6 +5,8 @@
 #include "assets/assets.h"
 #include "launch_target.h"
 #include "../../mod/src/notebook_persistence.h"
+#include "../../mod/src/common/xr_runtime_probe.h"
+#include "../../mod/src/vr_startup.h"
 #include "zip.h"
 #include "payload_ids.h"
 extern "C" {
@@ -386,6 +388,8 @@ State Check(const Game& g) {
         Log("Ultimate ASI Loader detected in dinput8.dll; confirmation and backup required");
     s.backupPresent = Exists(Join(g.bin, ProxyBackup));
     s.iniExists = Exists(IniPath(g));
+    auto suspects=xrlayers::crashed(xrlayers::bytes(xrlayers::session(g.bin)));
+    if(!suspects.empty())s.layerWarning="Last start: VR crashed while loading OpenXR add-ons "+xrlayers::join(suspects);
     s.vrExe = Exists(Join(g.bin, L"FarCry2VR.exe"));
     bool denied = false; if (!CanWrite(g.bin, denied) && denied && !IsElevated()) s.needsElevation = true;
     return s;
@@ -402,6 +406,7 @@ bool GameRunning() {
 struct PayloadFile { int id; const wchar_t* rel; };
 static const PayloadFile kFiles[] = {
     { IDR_DINPUT8, L"dinput8.dll" }, { IDR_OPENXR, L"openxr_loader.dll" },
+    { IDR_VRCHECK, L"FC2VRCheck.exe" },
     { IDR_JACKAL, L"plugins\\FC2JackalFixVR.asi" },
     { IDR_DLSS_HOST, L"fc2vr_dlss\\fc2vr_dlss_host64.exe" }, { IDR_NGX_DLSS, L"fc2vr_dlss\\nvngx_dlss.dll" },
 };
@@ -947,18 +952,22 @@ bool Launch(const Game& g, const LaunchOptions& o, std::string& err) {
     if (!choice.warning.empty()) Log("OpenXR: %s", choice.warning.c_str());
     Log("launch: OpenXR runtime %s (%s)", overrideRuntime ? Narrow(choice.selected.json).c_str() :
         "Windows loader default, no verified 32-bit selection", choice.reason);
-    if (overrideRuntime || !scan.inherited.json.empty() || o.freecam || GetEnvironmentVariableW(L"FC2VR_FREECAM", nullptr, 0)) {
+    {
         const auto inherited = GetEnvironmentStringsW();
         if (!inherited) { err = ErrText(GetLastError()); return false; }
         std::vector<std::wstring> entries;
-        constexpr wchar_t captureKey[] = L"FC2VR_FREECAM=";
+        constexpr wchar_t diamondsKey[] = L"FC2VR_DIAMONDS=";
         for (auto* p = inherited; *p; p += wcslen(p) + 1) {
-            if (!_wcsnicmp(p, captureKey, _countof(captureKey) - 1)) continue;
+            if (!_wcsnicmp(p, L"FC2VR_PREFLIGHT_OK=", 19)) continue;
+            if (!_wcsnicmp(p, diamondsKey, _countof(diamondsKey)-1)) continue;
             if (!_wcsnicmp(p, L"XR_RUNTIME_JSON=", 16)) continue;
             entries.emplace_back(p);
         }
         FreeEnvironmentStringsW(inherited);
-        if (o.freecam) entries.emplace_back(L"FC2VR_FREECAM=1");
+        // On first launch the checker follows the game until it creates a profile.
+        if(GetFileAttributesW(startup::profilePath().c_str())!=INVALID_FILE_ATTRIBUTES)
+            entries.emplace_back(L"FC2VR_PREFLIGHT_OK=1");
+        if (o.unlimitedDiamonds) entries.emplace_back(L"FC2VR_DIAMONDS=1");
         if (overrideRuntime) entries.emplace_back(L"XR_RUNTIME_JSON=" + choice.selected.json);
         std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) { return _wcsicmp(a.c_str(), b.c_str()) < 0; });
         for (const auto& entry : entries) environment.insert(environment.end(), entry.c_str(), entry.c_str() + entry.size() + 1);
@@ -1017,7 +1026,9 @@ std::wstring CollectLogs(const Game& g, std::string& err) {
         info += "  " + pick.warning + pick.reason + " -> " +
                 (vr::Usable(pick.selected) ? Narrow(pick.selected.json) : "(no verified 32-bit runtime)") + "\r\n";
     }
-    for (const auto& layer : xrprobe::RegisteredLayers32()) info += layer + "\r\n";
+    xrlayers::Choices prefs(g.bin);
+    for(const auto& layer:xrlayers::scan())info+=layer.describe(prefs)+"\r\n";
+    info+="[XR]\r\nDisabledLayers="+xrlayers::join(prefs.off)+"\r\nKeptLayers="+xrlayers::join(prefs.kept)+"\r\n";
     info += "Game: " + Narrow(g.root) + " (" + (g.store == StoreSteam ? "Steam" : g.store == StoreGog ? "GOG" : g.store == StoreUbisoft ? "Ubisoft Connect" : "retail/custom") + ", Dunia " + (g.build == BuildSteam ? "Steam" : g.build == BuildGog ? "GOG" : "unknown") + ")\r\n";
     State s = Check(g);
     info += "Mod installed: " + std::string(s.installed ? "yes " + s.installedVersion : "no") + ", FarCry2VR.exe: " + (s.vrExe ? "yes" : "no") + ", other dinput8: " + (s.foreignDinput ? "yes" : "no") + "\r\n";
@@ -1026,7 +1037,7 @@ std::wstring CollectLogs(const Game& g, std::string& err) {
     int n = 0;
     auto addFile = [&](const std::wstring& path, const std::string& name) { std::string d; if (ReadFileAll(path, d)) { z.Add(name, d.data(), d.size()); ++n; } };
     if (g.valid) {
-        for (const wchar_t* f : { L"fc2vr.log", L"fc2vr_prev.log", L"fc2vr_4gb.txt", L"fc2vr.ini", L"fc2vr_install.txt" }) addFile(Join(g.bin, f), Narrow(f));
+        for (const wchar_t* f : { L"fc2vr.log", L"fc2vr_prev.log", L"fc2vr_session.txt", L"fc2vr_4gb.txt", L"fc2vr.ini", L"fc2vr_install.txt" }) addFile(Join(g.bin, f), Narrow(f));
         addFile(Join(g.bin, L"fc2vr_dlss\\dlss_host.log"), "dlss_host.log"); addFile(Join(g.bin, L"fc2vr_dlss\\dlss_host.prev.log"), "dlss_host.prev.log");
         WIN32_FIND_DATAW fd; HANDLE h = FindFirstFileW(Join(g.bin, L"fc2vr_hang_*.txt").c_str(), &fd);
         if (h != INVALID_HANDLE_VALUE) { do addFile(Join(g.bin, fd.cFileName), Narrow(fd.cFileName)); while (FindNextFileW(h, &fd)); FindClose(h); }
@@ -1041,66 +1052,118 @@ std::wstring CollectLogs(const Game& g, std::string& err) {
 }
 
 // ---- v234: the game's video settings ----
-static std::wstring GameProfilePath() {
-    PWSTR docs = nullptr; std::wstring p;
-    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Documents, 0, nullptr, &docs))) p = Join(docs, L"My Games\\Far Cry 2\\GamerProfile.xml");
-    if (docs) CoTaskMemFree(docs);
-    return p;
+// A fresh scan on Play is authoritative. The Overview cache is display-only.
+ProfileCheck CheckGameProfile(){
+    startup::File file;file.path=startup::profilePath();
+    startup::Plan p;ProfileCheck out;
+    out.found=startup::profile(file,p);
+    if(out.found&&!p.fixes.empty())out.issues.push_back(xrprobe::N(p.fixes));
+    return out;
 }
-static bool ReadAll(const std::wstring& p, std::string& out) {
-    HANDLE h = CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return false;
-    DWORD n = GetFileSize(h, nullptr), r = 0; out.resize(n);
-    bool ok = n == INVALID_FILE_SIZE ? false : (n == 0 || (ReadFile(h, &out[0], n, &r, nullptr) && r == n));
-    CloseHandle(h); return ok;
-}
-// the <RenderProfile ...> start tag: [b, e)
-static bool RenderTag(const std::string& x, size_t& b, size_t& e) {
-    b = x.find("<RenderProfile"); if (b == std::string::npos) return false;
-    e = x.find('>', b); return e != std::string::npos;
-}
-static bool GetAttr(const std::string& x, size_t b, size_t e, const char* name, std::string& v, size_t* vb = nullptr) {
-    std::string k = std::string(" ") + name + "=\"";
-    size_t p = x.find(k, b); if (p == std::string::npos || p > e) return false;
-    p += k.size(); size_t q = x.find('"', p); if (q == std::string::npos || q > e) return false;
-    v = x.substr(p, q - p); if (vb) *vb = p; return true;
-}
-ProfileCheck CheckGameProfile() {
-    ProfileCheck c; std::string x, v; size_t b, e;
-    std::wstring path = GameProfilePath();
-    if (path.empty() || !ReadAll(path, x) || !RenderTag(x, b, e)) return c;
-    c.found = true;
-    if (GetAttr(x, b, e, "Platform", v) && v.compare(0, 5, "d3d10") != 0) c.issues.push_back("DirectX 9 is selected: the VR mod needs DirectX 10.");
-    if (GetAttr(x, b, e, "MultiSampleMode", v) && v != "0") c.issues.push_back("Anti-aliasing is on: the VR mod needs it set to None.");
-    if (GetAttr(x, b, e, "VSync", v) && v != "0") c.issues.push_back("V-Sync is on: it can make the game stutter in VR.");
-    return c;
-}
-bool FixGameProfile(std::string& err) {
-    std::wstring path = GameProfilePath(); std::string x, v; size_t b, e;
-    if (path.empty() || !ReadAll(path, x) || !RenderTag(x, b, e)) { err = "Couldn't read the game's settings file (GamerProfile.xml)."; return false; }
-    if (GameRunning()) { err = "Close Far Cry 2 first: it rewrites its settings when it exits."; return false; }
-    const auto backup=path+L".fc2vr-backup";
-    if(!CopyFileW(path.c_str(),backup.c_str(),TRUE)) {
-        const DWORD reason=GetLastError();
-        if((reason!=ERROR_FILE_EXISTS && reason!=ERROR_ALREADY_EXISTS) || !Exists(backup)) {
-            err="Couldn't back up GamerProfile.xml: "+ErrText(reason);
-            return false;
-        }
-    }
-    auto set = [&](const char* name, const char* val) {
-        size_t vb; if (!RenderTag(x, b, e) || !GetAttr(x, b, e, name, v, &vb)) return;
-        x.replace(vb, v.size(), val);
-    };
-    if (RenderTag(x, b, e) && GetAttr(x, b, e, "Platform", v) && v.compare(0, 5, "d3d10") != 0) {
-        set("Platform", "d3d10");
-        if (GetAttr(x, b, e, "Quality", v) && v == "custom") set("Quality", "customd3d10");
-    }
-    set("MultiSampleMode", "0");
-    set("VSync", "0");
-    DWORD w = WriteAtomic(path, x.data(), x.size());
-    if (w) { err = "Couldn't write GamerProfile.xml: " + ErrText(w); return false; }
-    Log("game settings fixed (GamerProfile.xml; backup GamerProfile.xml.fc2vr-backup)");
+bool FixGameProfile(std::string& err){
+    startup::Settings settings;settings.xml.path=startup::profilePath();
+    if(!startup::profile(settings.xml,settings.plan)){err=Narrow(settings.plan.help);return false;}
+    std::wstring why;
+    if(!settings.apply(why)){err=Narrow(why);return false;}
+    auto verified=CheckGameProfile();
+    if(!verified.found||!verified.issues.empty()){err="Could not verify the video settings.";return false;}
     return true;
 }
-
+static bool RestoreMissing(const Game& g,int id,const wchar_t* name){
+    auto b=Payload(id);
+    if(!b.data||!b.size||GameRunning())return false;
+    auto path=Join(g.bin,name);
+    auto tmp=path+L".restore-"+std::to_wstring(GetCurrentProcessId())+L".tmp";
+    HANDLE h=CreateFileW(tmp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+    if(h==INVALID_HANDLE_VALUE)return false;
+    DWORD n=0;
+    bool ok=WriteFile(h,b.data,DWORD(b.size),&n,nullptr)&&n==b.size&&FlushFileBuffers(h);
+    CloseHandle(h);
+    std::string check;
+    if(ok)ok=ReadFileAll(tmp,check)&&check.size()==b.size&&!memcmp(b.data,check.data(),b.size)
+        &&MoveFileExW(tmp.c_str(),path.c_str(),MOVEFILE_WRITE_THROUGH);
+    if(!ok)DeleteFileW(tmp.c_str());
+    return ok;
+}
+void ResetLayers(const Game& g){
+    startup::Settings settings;settings.inspect(g.bin);
+    settings.plan.layers={};settings.plan.layers.reset=true;
+    std::wstring error;
+    if(!settings.apply(error))startup::notify(error,true);
+    else startup::notify(L"OpenXR add-on choices cleared. Known conflicts will be checked again on Play.");
+}
+bool StartupCheck(void* window,const Game& game,LaunchOptions& o,std::string& notice){
+    HWND hwnd=static_cast<HWND>(window);
+    notice="Launch cancelled. No changes made.";
+    auto g=Inspect(game.root);
+    if(!g.valid || g.build==BuildUnknown || GameRunning()){
+        MessageBoxW(hwnd,!g.valid?L"Select the folder containing FarCry2.exe and Dunia.dll.":g.build==BuildUnknown?
+            L"Unsupported Dunia engine. Verify the game files and select a supported build.":L"Close the running copy of Far Cry 2 first.",
+            L"Far Cry 2 VR - Startup Requirements",MB_ICONWARNING);return false;
+    }
+    auto state=Check(g);
+    startup::Settings settings;
+    settings.inspect(g.bin);
+    auto& p=settings.plan;
+    std::vector<PayloadFile> missing;
+    std::string receipt;ReadFileAll(Join(g.bin,kRecord),receipt);
+    for(auto& f:kFiles){
+        if(f.id!=IDR_DINPUT8 && f.id!=IDR_OPENXR && f.id!=IDR_VRCHECK)continue;
+        auto path=Join(g.bin,f.rel);
+        if(GetFileAttributesW(path.c_str())==INVALID_FILE_ATTRIBUTES && GetLastError()==ERROR_FILE_NOT_FOUND){
+            if(f.id==IDR_DINPUT8 && RecordValue(receipt,"proxy-sha256").empty()){
+                p.warn(L"Install the VR mod from Overview before playing.");continue;
+            }
+            missing.push_back(f);p.fix(std::wstring(L"Restore missing ")+f.rel+L".");
+        }else if((f.id==IDR_DINPUT8&&!state.installed)||xrprobe::DllBits(path)!=xrprobe::Bits32){
+            p.warn(std::wstring(L"Unrecognized or incompatible ")+f.rel+L". Review the installation in Overview. Existing files will be preserved.");
+        }
+    }
+    const auto scan=vr::Discover(o.runtime);
+    const auto choice=vr::Choose(o.runtime,scan);
+    const bool resetRuntime=o.runtime.mode==vr::Mode::Manual && !vr::Usable(scan.saved)
+        && vr::Usable(vr::Choose({},scan).selected);
+    if(resetRuntime)p.fix(L"Use automatic OpenXR selection because the saved runtime is unavailable.");
+    else startup::runtime(choice.selected.json,p);
+    const auto vr=Join(g.bin,L"FarCry2VR.exe");
+    bool restoreExe=!o.originalExe&&!state.useOriginalExe&&!SupportsUbisoft4GB(g)
+        && receipt.find("file=FarCry2VR.exe")!=std::string::npos
+        && GetFileAttributesW(vr.c_str())==INVALID_FILE_ATTRIBUTES && GetLastError()==ERROR_FILE_NOT_FOUND;
+    if(restoreExe)p.fix(L"Recreate the missing 4 GB VR executable from FarCry2.exe.");
+    if(!p.clean()){
+        Log("startup check: fixes=%d attention=%d missing=%u",!p.fixes.empty(),!p.help.empty(),unsigned(missing.size()));
+        if(!startup::prompt(p,false,hwnd))return false;
+        std::wstring why;
+        if(!settings.apply(why)){startup::notify(why,true);notice=Narrow(why);return false;}
+        if(p.layers.keep){notice="OpenXR choices saved. Press Play again.";startup::notify(Widen(notice));return false;}
+        for(auto& f:missing)if(!RestoreMissing(g,f.id,f.rel)){
+            notice="Could not restore "+Narrow(f.rel)+". Use Install / Update in Overview.";
+            startup::notify(Widen(notice),true);return false;
+        }
+        if(restoreExe && (GameRunning()||Exists(vr)||MakeVrExe(g)!=ERROR_SUCCESS)){
+            notice="Could not recreate FarCry2VR.exe. Use Install / Update in Overview.";
+            startup::notify(Widen(notice),true);return false;
+        }
+        if(resetRuntime){o.runtime={};vr::SavePreference(o.runtime);}
+        startup::Settings verify;verify.inspect(g.bin);
+        const bool clean=verify.plan.clean()&&p.help.empty();
+        notice=clean?"VR requirements repaired. Press Play again.":"Some items still need attention. Check again before playing.";
+        startup::notify(Widen(notice)+L"\n"+verify.plan.fixes+p.help,!clean);return false;
+    }
+    if(settings.firstRun && MessageBoxW(hwnd,L"Far Cry 2 has not created GamerProfile.xml yet. Start once, save your video settings, then exit normally. The checker will offer to prepare the new profile for VR.",L"Far Cry 2 VR - First launch",MB_OKCANCEL|MB_ICONINFORMATION)!=IDOK)return false;
+    const auto exe=(o.originalExe||state.useOriginalExe||!Exists(vr)||(SupportsUbisoft4GB(g)&&state.backup4GB))?Join(g.bin,L"FarCry2.exe"):vr;
+    std::string bytes;
+    if(!ReadFileAll(exe,bytes)||bytes.size()<0x100||xrprobe::DllBits(exe)!=xrprobe::Bits32){
+        startup::notify(L"Cannot read the selected 32-bit game executable. Verify your game files.",true);return false;
+    }
+    DWORD offset=0;memcpy(&offset,bytes.data()+0x3c,4);
+    if(offset>bytes.size()-24)return false;
+    if(!(bytes[offset+22]&IMAGE_FILE_LARGE_ADDRESS_AWARE)){
+        const auto advice=SupportsUbisoft4GB(g)?L"Use Enable 4 GB for Ubisoft Connect in Overview.":L"Use the launcher's prepared FarCry2VR.exe or repair the VR installation.";
+        auto msg=std::wstring(L"This executable is limited to 2 GB. VR may run out of memory. ")+advice+L"\n\nLaunch anyway?";
+        if(MessageBoxW(hwnd,msg.c_str(),L"Far Cry 2 VR - Startup Requirements",MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2)!=IDYES)return false;
+    }
+    Log("startup check: %s",settings.firstRun?"first run, profile pending":"passed, DX10, MSAA off, VSync off, VR enabled, 32-bit OpenXR");
+    return true;
+}
 } // namespace fc2

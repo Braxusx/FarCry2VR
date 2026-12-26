@@ -2,11 +2,11 @@
 
 A native stereo OpenXR mod for **Far Cry 2**, developed by **Braxus** and **[thefreemike](https://github.com/thefreemike31)**.
 
-**[Download Far Cry 2 VR 1.2.5 for Steam and GOG](https://github.com/Braxusx/FarCry2VR/releases/download/v1.2.5/FarCry2VR-Launcher_1.2.5.exe)** | [What’s new in 1.2.5](docs/RELEASE_NOTES_1.2.5.md)
+**Far Cry 2 VR 1.2.6** | [Release notes](docs/RELEASE_NOTES_1.2.6.md) | [Published releases](https://github.com/Braxusx/FarCry2VR/releases)
 
 The game renders each eye itself through its own engine, with the headset's per-eye projection, so the image has correct depth and scale. It is not a 3D re-projection. Output goes through **OpenXR**. Development and testing used a Meta Quest 3 through Virtual Desktop (VDXR). Far Cry 2 is a 32-bit Windows game and needs a PC OpenXR runtime with 32-bit support.
 
-**Already installed?** Close Far Cry 2, open your usual launcher and click **Update to 1.2.5**. The button is available in launcher 1.1.3 and newer. For a first install or an older launcher, use the download above.
+Close Far Cry 2, open **FarCry2VR-Launcher_1.2.6.exe**, select your game installation and use Install / Update in Overview.
 
 **Controller compatibility.** The mod reads each hand's OpenXR profile independently. It uses Valve's Index handle offset only when the reported grip and aim poses match the Index geometry. Other controllers use the runtime's palm or grip position. Your saved hand fit takes priority. See [controller layouts](#controller-layouts) for Steam Frame and other controllers.
 
@@ -18,7 +18,7 @@ On a fresh install, choose your weapon hand and select **Continue with hands-on 
 
 Use **Reloading** for manual reloads by weapon class, shotgun pumps, the slide or bolt button, and clearing jams. **Hands and interaction > Hand smoothing (%)** starts at 100%. Raise it toward 200% for steadier small movements. **Sights and scopes > Sniper virtual gunstock** steadies supported sniper rifles when aiming with both hands. The map, free hand and held weapon use their settled poses in both play styles.
 
-To play without weapon jams, open **Cheats** in the desktop launcher, enable **No Gun Jam**, then press **Play**. The launcher remembers this choice for future sessions.
+Open **Options > Mods** to turn on the wristwatch or alternate map. **VR Settings > Vehicles** includes Radio after exit. **VR Settings > Gameplay modifiers** shares the five single-player cheats with the launcher. [Read the control and startup guide](docs/RELEASE_NOTES_1.2.6.md).
 
 ## Features
 
@@ -48,7 +48,6 @@ To play without weapon jams, open **Cheats** in the desktop launcher, enable **N
 - Interaction icons are visible by default. To restore them on an existing install, turn **Hide interaction icons** off under **Options > VR Settings > HUD and notebook** and select **Apply**. The icons follow your view, including the wrench when you look down at the barge engine. They also work with grip interaction turned off.
 - For recording, turn on **Options > VR Settings > Picture and capture > Clean HUD** and select **Apply**. It hides gameplay overlays until you switch it off. Your individual HUD choices are saved, and you can still use the notebook, mission choices and scopes.
 - On the same Picture page, enable **Remove buddy rescue filter** and select **Apply** for a clear view during buddy rescues. The fade to black during transport still plays. The switch defaults to off.
-- To film with a detached camera, enable **Launch cheats > Freecam** in the desktop launcher and press **Play**. It defaults to off. Stand idle on foot and click both sticks together to enter flight or return to your character. The left stick moves, the right stick turns, the right and left grips raise and lower the camera, and the right and left triggers increase and decrease speed. Opening the pause menu or losing tracking returns the view to your character. Clear the launcher checkbox before your next session to restore ordinary stick-click timing.
 - **DLSS / DLAA** (NVIDIA RTX) through a small 64-bit helper process, with per-eye history.
 - **Vehicle radio:** your own music in any vehicle, with dashboard controls by the GPS and the game's Liberation Radio DJ between songs. See [Vehicle radio](#vehicle-radio).
 - **Smooth or snap turning,** with an adjustable smooth-turn speed (Home key, then Left / Right arrows).
@@ -90,6 +89,8 @@ For a recognized Ubisoft Connect installation with the supported Steam engine la
 Use **Restore original EXE** before verifying game files or changing launchers. Uninstall also restores a verified backup. If the game or backup has changed, the launcher keeps both files for review. This option has been checked with a test executable. It does not guarantee that an OpenXR runtime will start.
 
 ## Set Far Cry 2 to DirectX 10 (required)
+
+Use **FIX** when prompted. Wait for repair confirmation, then launch again. If there is no profile yet, allow the first run to create one and exit normally.
 
 Far Cry 2 can run in DirectX 9 or DirectX 10. **The VR mod only works in DirectX 10.** If the game starts on the monitor but nothing appears in the headset, the game is most likely in DirectX 9 mode. Use any one of these ways to switch:
 
@@ -309,8 +310,8 @@ NOTEBOOK_ASSETS=/path/to/generated-notebook TC=/path/to/llvm-mingw/bin NGX=/path
 
 # Build the bundled Win32 loader from KhronosGroup/OpenXR-SDK release-1.1.53 on Windows.
 python tools/build_openxr_loader.py /path/to/OpenXR-SDK launcher/payload/openxr_loader.dll
-# Add the other six payload files to launcher/payload, pack them, then build.
-python3 tools/pack_payload.py
+# Copy dinput8.dll, the DLSS host and runtime, and FC2JackalFixVR.asi into launcher/payload.
+# The launcher build creates FC2VRCheck.exe and packs all eight files.
 TC=/path/to/llvm-mingw/bin sh launcher/build.sh
 ```
 
@@ -318,7 +319,7 @@ TC=/path/to/llvm-mingw/bin sh launcher/build.sh
 
 Generate the notebook headers using the [notebook build instructions](mod/assets/notebook/README.md).
 Follow the [Jackal Fix VR build instructions](docs/JACKAL-FIX-VR.md) for the ASI and its matching INI.
-Check all seven embedded files against the payload directory with the following command.
+Check all eight embedded files against the payload directory with the following command.
 
 ```sh
 python3 tools/verify_launcher.py launcher/build/FarCry2VR-Launcher.exe --expected launcher/payload
@@ -357,6 +358,6 @@ For the original VR sun shadow filter while keeping Jackal Fix enabled, follow t
 
 New installs use the original geometry and terrain draw distances. Updates keep your choices. To lower just those two settings, close the game and choose **Startup settings > Use lighter Jackal Fix settings** in the launcher.
 
-Open **Options > Jackal Fix** for individual graphics and gameplay fixes, including optional volumetric fog and clouds. **Options > Nitro Boost** configures vehicle boosts. **Options > Enemy Alert Detection On GPS** shows pursuing vehicles and on-foot enemies on both GPS displays on Steam and GOG. Volumetrics, nitro and GPS alerts start off. See the [1.2.3 release notes](docs/RELEASE_NOTES_1.2.3.md) and the [Jackal Fix build guide](docs/JACKAL-FIX-VR.md).
+Open **Options > Jackal Fix** for individual graphics and gameplay fixes, including optional volumetric fog and clouds. **Options > Nitro Boost** configures vehicle boosts. **Options > Enemy Alert Detection On GPS** shows pursuing vehicles and on-foot enemies on both GPS displays on Steam and GOG. Green guns turn yellow during investigation, red during combat against you and green again when the enemy stands down. Volumetrics, nitro and GPS alerts start off. See the [1.2.3 release notes](docs/RELEASE_NOTES_1.2.3.md) and the [Jackal Fix build guide](docs/JACKAL-FIX-VR.md).
 
 Jackal Fix V2 is by Joshhhuaaa and TGP482, with contributions from Boggalog, scubrah, FoxAhead, ThirteenAG and miru. See the [third-party licenses](THIRD_PARTY_NOTICES.md).
