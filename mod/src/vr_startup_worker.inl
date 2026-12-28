@@ -73,14 +73,14 @@ static void Waiting(DWORD after){
     static bool told=false;
     if(!told){told=true;LOG("startup check: no headset for %lu ms, telling the player",now-first);Schedule(5);}
 }
-// Starts the same command line again in a fresh process, which skips the check.
-static bool Again(const std::wstring& exe,const char* why){
+// Starts the same command line again in a fresh process. checked: it was already checked here, so that one doesn't ask again.
+static bool Again(const std::wstring& exe,const char* why,bool checked){
     const wchar_t* line=GetCommandLineW();
     bool quoted=false;
     while(*line&&(quoted||(*line!=L' '&&*line!=L'\t'))){if(*line==L'"')quoted=!quoted;++line;}
     std::wstring cmd=L"\""+exe+L"\""+line;
     LOG("startup check: %s",why);
-    SetEnvironmentVariableW(L"FC2VR_PREFLIGHT_OK",L"1");
+    if(checked)SetEnvironmentVariableW(L"FC2VR_PREFLIGHT_OK",L"1");
     SetEnvironmentVariableW(L"FC2VR_CONTINUES",L"1");
     STARTUPINFOW si{};si.cb=sizeof si;PROCESS_INFORMATION pi{};
     const bool ok=CreateProcessW(exe.c_str(),cmd.data(),nullptr,nullptr,FALSE,CREATE_SUSPENDED,nullptr,nullptr,&si,&pi)!=0;
@@ -111,7 +111,7 @@ static bool SwitchTo4GB(){
     size_t differ=0;
     for(size_t i=0;i<a.size();++i)differ+=a[i]!=b[i];   // the flag and the checksum
     if(differ>8){LOG("startup check: FarCry2VR.exe isn't a copy of this FarCry2.exe (%u bytes differ)",unsigned(differ));return false;}
-    return Again(vr,"FarCry2.exe has only 2 GB, going on in FarCry2VR.exe");
+    return Again(vr,"FarCry2.exe has only 2 GB, going on in FarCry2VR.exe",false);   // FarCry2VR.exe runs the check
 }
 // Before RunGame. False: this process ends here.
 static bool AllowLaunch(){
@@ -132,7 +132,7 @@ static bool AllowLaunch(){
     std::wstring bin,leaf;
     if(!g_cfg.enable&&Folder(bin,&leaf)&&vrsetup::IniInt(bin,L"VR",L"Enable",1)){   // the mod loaded with VR off: begin again with it on
         const std::wstring vr=bin+L"\\FarCry2VR.exe";
-        if(Again(vrsetup::LargeAddress(vr)&&xrlayers::bytes(bin+L"\\fc2vr_install.txt").find("ubisoft-startup=1")==std::string::npos?vr:bin+L"\\"+leaf,"VR was switched on"))return false;
+        if(Again(vrsetup::LargeAddress(vr)&&xrlayers::bytes(bin+L"\\fc2vr_install.txt").find("ubisoft-startup=1")==std::string::npos?vr:bin+L"\\"+leaf,"VR was switched on",true))return false;
     }
     return true;
 }
