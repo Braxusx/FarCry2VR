@@ -1,6 +1,6 @@
 # Far Cry 2 VR 1.2.7
 
-This update is about getting into VR without trouble. One click installs, repairs and starts the game, and most of what players had to set by hand is now done for them. Gameplay is the same as in 1.2.6. One launcher supports both Steam and GOG.
+This update is about getting into VR without trouble. One click installs, repairs and starts the game, and most of what players had to set by hand is now done for them. It also fixes the short radio pause when getting into a vehicle. One launcher supports both Steam and GOG.
 
 ## Install or update
 
@@ -34,6 +34,10 @@ If you use both the Steam and the GOG version, select the other folder on the **
 - **No VR software found:** step-by-step help for Virtual Desktop, SteamVR and Meta Quest Link, with a **Check again** button.
 - If Windows only has a 64-bit VR runtime set and a 32-bit one is installed, the mod uses the 32-bit one for this game.
 - There are also messages for a game started as administrator, for add-ons from other programs that crash VR, and for VR that couldn't start.
+
+## Radio after exit
+
+With **VR Settings > Vehicles > Radio after exit** turned on, the music no longer stops for a second or two while you get into a vehicle. It plays on while you get in, get out, change seats or make a repair, until you turn the radio off or the vehicle is destroyed. It still fades with distance and pauses in the pause menu, on loading screens and in longer story scenes.
 
 ## Help & about
 

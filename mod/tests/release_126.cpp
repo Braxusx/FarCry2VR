@@ -26,10 +26,22 @@ int main() {
     assert(direction({2,0,0}).pan==1 && direction({-2,0,0}).pan==-1);
     assert(direction({0,0,-2}).rear==1);
     ExteriorRoute route;
-    assert(!route.Update(true,false,true));
-    assert(route.Update(false,true,true));
-    assert(route.Update(false,false,true));
-    assert(!route.Update(false,false,false));
+    assert(!route.Update(true,false,true,0));          // seated: the cabin plays
+    assert(route.Update(false,true,true,100));         // getting out
+    assert(route.Update(false,true,true,60000));       // however long it takes
+    assert(route.Update(false,false,true,60100));      // on foot
+    assert(route.Update(false,true,true,61000));       // getting in, as logged: 1.2 to 1.4 s
+    assert(route.Update(false,true,true,62400));
+    assert(!route.Update(true,false,true,62410));      // seated again: the cabin takes over
+    assert(!route.Update(false,false,false,63000));    // no radio vehicle (off, gone or destroyed)
+    assert(!route.Update(false,true,false,63100));
+    route={};
+    assert(route.Update(false,false,true,0));
+    assert(route.Update(false,true,true,1000));        // a story scene on foot
+    assert(route.Update(false,true,true,1000+ShortSceneMs-1));
+    assert(!route.Update(false,true,true,1000+ShortSceneMs));
+    assert(route.Update(false,false,true,9000));       // plays on afterwards
+    assert(route.Update(false,true,true,9100));        // and the next door is a new, short scene
     fc2vr::presentation::SafehouseSleep sleep;
     assert(!sleep.Update(0,true,false,0));
     assert(sleep.Update(500,false,false,4));

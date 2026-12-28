@@ -678,7 +678,7 @@ int Update(int seatMode, bool vehicleSeat, bool paused, bool stickAllowed, float
     if(gesture==fc2vr::radio::Power)event=Activate(Action::Power);
     else if(gesture==fc2vr::radio::Next)event=Activate(Action::Next);
     else if(gesture==fc2vr::radio::Previous)event=Activate(Action::Previous);
-    const bool outside=g_route.Update(vehicleSeat,transition,TrackVehicle() && g_sourceTick.load()!=0);
+    const bool outside=g_route.Update(vehicleSeat,transition,TrackVehicle() && g_sourceTick.load()!=0,nowMs);
     const Playback playback=paused && !(outside && transition) ? Playback::Paused :
         outside ? Playback::Exterior : in ? Playback::Cabin : Playback::Silent;
     const auto previous=g_playback.exchange(playback);
