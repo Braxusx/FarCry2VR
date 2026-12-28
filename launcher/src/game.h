@@ -40,7 +40,7 @@ struct State {
     bool vrExe = false;           // FarCry2VR.exe present
     bool useOriginalExe = false;  // installer recorded that the copy could not be created
     bool needsElevation = false;  // the bin folder can't be written without admin rights
-    bool outdated = false;        // installed mod files differ from the ones this launcher carries
+    bool outdated = false;        // the installed dinput8.dll is ours, but not the one this launcher carries
     std::string installedVersion;
 };
 
@@ -75,9 +75,20 @@ struct LaunchOptions {
     bool godMode = false, unlimitedAmmo = false, noJam = false;
     bool allWeapons = false, unlimitedDiamonds = false, skipIntro = true, originalExe = false;
     int coreLimit = 16;
+    bool flat = false;            // this start only: the player chose to go on without VR
     vr::Preference runtime;
 };
-bool StartupCheck(void*,const Game&,LaunchOptions&,std::string&);
+// What the big button has to do before the game can start.
+struct Needs {
+    bool install = false, update = false, repair = false, settings = false;
+    std::vector<std::string> files;    // missing or damaged, for the repair
+    std::vector<std::string> lines;    // everything found, in plain words
+    bool Fix() const { return repair || settings; }
+};
+Needs FindNeeds(const Game& g, const State& s, const LaunchOptions& o);
+enum class Ready { Go, Stop, Repair };   // Repair: the player said yes, the files have to be installed again first
+// Finds what would keep VR from starting and asks once. repaired: the files were just installed again (never ask for that twice).
+Ready StartupCheck(void* window, const Game& g, LaunchOptions& o, bool repaired);
 bool Launch(const Game& g, const LaunchOptions& o, std::string& err);
 
 // launcher preferences (%LOCALAPPDATA%\FarCry2VR\launcher.ini)
@@ -102,9 +113,4 @@ extern const char* kModVersion;
 
 // Help: collects the logs into a zip on the desktop; returns its path (empty on failure)
 std::wstring CollectLogs(const Game& g, std::string& err);
-// v234: the game's own video settings the VR mod needs (Documents\My Games\Far Cry 2\GamerProfile.xml, <RenderProfile>)
-struct ProfileCheck { bool found = false; std::vector<std::string> issues; };
-ProfileCheck CheckGameProfile();
-bool FixGameProfile(std::string& err);   // DirectX 10, anti-aliasing off, V-Sync off; keeps GamerProfile.xml.fc2vr-backup
-
 } // namespace fc2

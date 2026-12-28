@@ -1,5 +1,6 @@
 // game.cpp - see game.h
 #include "game.h"
+#include "updates.h"
 #include "assets/install.h"
 #include "assets/driver_install.h"
 #include "assets/assets.h"
@@ -374,7 +375,7 @@ State Check(const Game& g) {
         }
     }
     s.installed = ours;
-    s.outdated = ours && (!matchesPayload || !GameAssetsCurrent(g));
+    s.outdated = ours && !matchesPayload;
     // Two releases can contain the same proxy. Use the recorded package version
     // when its hash matches, and identify a manually replaced proxy by its bytes.
     if (matchesPayload) {
@@ -958,15 +959,14 @@ bool Launch(const Game& g, const LaunchOptions& o, std::string& err) {
         std::vector<std::wstring> entries;
         constexpr wchar_t diamondsKey[] = L"FC2VR_DIAMONDS=";
         for (auto* p = inherited; *p; p += wcslen(p) + 1) {
-            if (!_wcsnicmp(p, L"FC2VR_PREFLIGHT_OK=", 19)) continue;
+            if (!_wcsnicmp(p, L"FC2VR_PREFLIGHT_OK=", 19) || !_wcsnicmp(p, L"FC2VR_FLAT=", 11) || !_wcsnicmp(p, L"FC2VR_CONTINUES=", 16)) continue;
             if (!_wcsnicmp(p, diamondsKey, _countof(diamondsKey)-1)) continue;
             if (!_wcsnicmp(p, L"XR_RUNTIME_JSON=", 16)) continue;
             entries.emplace_back(p);
         }
         FreeEnvironmentStringsW(inherited);
-        // On first launch the checker follows the game until it creates a profile.
-        if(GetFileAttributesW(startup::profilePath().c_str())!=INVALID_FILE_ATTRIBUTES)
-            entries.emplace_back(L"FC2VR_PREFLIGHT_OK=1");
+        entries.emplace_back(L"FC2VR_PREFLIGHT_OK=1");   // checked here; the mod doesn't ask again
+        if (o.flat) entries.emplace_back(L"FC2VR_FLAT=1");
         if (o.unlimitedDiamonds) entries.emplace_back(L"FC2VR_DIAMONDS=1");
         if (overrideRuntime) entries.emplace_back(L"XR_RUNTIME_JSON=" + choice.selected.json);
         std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) { return _wcsicmp(a.c_str(), b.c_str()) < 0; });
@@ -1032,6 +1032,28 @@ std::wstring CollectLogs(const Game& g, std::string& err) {
     info += "Game: " + Narrow(g.root) + " (" + (g.store == StoreSteam ? "Steam" : g.store == StoreGog ? "GOG" : g.store == StoreUbisoft ? "Ubisoft Connect" : "retail/custom") + ", Dunia " + (g.build == BuildSteam ? "Steam" : g.build == BuildGog ? "GOG" : "unknown") + ")\r\n";
     State s = Check(g);
     info += "Mod installed: " + std::string(s.installed ? "yes " + s.installedVersion : "no") + ", FarCry2VR.exe: " + (s.vrExe ? "yes" : "no") + ", other dinput8: " + (s.foreignDinput ? "yes" : "no") + "\r\n";
+    info += "Launcher run as administrator: " + std::string(IsElevated() ? "yes" : "no") + "\r\n";
+    if (g.valid) {
+        for (const wchar_t* n : { L"FarCry2.exe", L"FarCry2VR.exe" }) if (Exists(Join(g.bin, n))) info += Narrow(n) + ": " + (vrsetup::LargeAddress(Join(g.bin, n)) ? "4 GB" : "2 GB") + "\r\n";
+        LaunchOptions o; o.runtime = vr::LoadPreference();
+        const auto needs = FindNeeds(g, s, o);
+        info += "Start-up check: " + std::string(needs.lines.empty() ? "ok" : "") + "\r\n";
+        for (const auto& l : needs.lines) info += "  - " + l + "\r\n";
+        for (const auto& f : needs.files) info += "      " + f + "\r\n";
+        std::string list;
+        for (const wchar_t* sub : { L"", L"plugins\\", L"fc2vr_dlss\\" }) {
+            WIN32_FIND_DATAW fd; HANDLE h = FindFirstFileW(Join(g.bin, std::wstring(sub) + L"*").c_str(), &fd);
+            if (h == INVALID_HANDLE_VALUE) continue;
+            do {
+                if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+                FILETIME lt{}; SYSTEMTIME t{}; FileTimeToLocalFileTime(&fd.ftLastWriteTime, &lt); FileTimeToSystemTime(&lt, &t);
+                char row[96]; snprintf(row, sizeof row, "%12llu  %04d-%02d-%02d %02d:%02d  ", (unsigned long long)fd.nFileSizeHigh << 32 | fd.nFileSizeLow, t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute);
+                list += row + Narrow(std::wstring(sub) + fd.cFileName) + "\r\n";
+            } while (FindNextFileW(h, &fd));
+            FindClose(h);
+        }
+        z.Add("files-in-bin.txt", list.data(), list.size());
+    }
     info += SystemReport();
     z.Add("system-info.txt", info.data(), info.size());
     int n = 0;
@@ -1051,119 +1073,109 @@ std::wstring CollectLogs(const Game& g, std::string& err) {
     return zipPath;
 }
 
-// ---- v234: the game's video settings ----
-// A fresh scan on Play is authoritative. The Overview cache is display-only.
-ProfileCheck CheckGameProfile(){
-    startup::File file;file.path=startup::profilePath();
-    startup::Plan p;ProfileCheck out;
-    out.found=startup::profile(file,p);
-    if(out.found&&!p.fixes.empty())out.issues.push_back(xrprobe::N(p.fixes));
-    return out;
-}
-bool FixGameProfile(std::string& err){
-    startup::Settings settings;settings.xml.path=startup::profilePath();
-    if(!startup::profile(settings.xml,settings.plan)){err=Narrow(settings.plan.help);return false;}
-    std::wstring why;
-    if(!settings.apply(why)){err=Narrow(why);return false;}
-    auto verified=CheckGameProfile();
-    if(!verified.found||!verified.issues.empty()){err="Could not verify the video settings.";return false;}
-    return true;
-}
-static bool RestoreMissing(const Game& g,int id,const wchar_t* name){
-    auto b=Payload(id);
-    if(!b.data||!b.size||GameRunning())return false;
-    auto path=Join(g.bin,name);
-    auto tmp=path+L".restore-"+std::to_wstring(GetCurrentProcessId())+L".tmp";
-    HANDLE h=CreateFileW(tmp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
-    if(h==INVALID_HANDLE_VALUE)return false;
-    DWORD n=0;
-    bool ok=WriteFile(h,b.data,DWORD(b.size),&n,nullptr)&&n==b.size&&FlushFileBuffers(h);
-    CloseHandle(h);
-    std::string check;
-    if(ok)ok=ReadFileAll(tmp,check)&&check.size()==b.size&&!memcmp(b.data,check.data(),b.size)
-        &&MoveFileExW(tmp.c_str(),path.c_str(),MOVEFILE_WRITE_THROUGH);
-    if(!ok)DeleteFileW(tmp.c_str());
-    return ok;
-}
+// ---------------------------------------------------------------- the check behind the big button
+// The game's own video settings aren't in here: the mod sets them at every start (mod/src/common/vr_setup.h).
 void ResetLayers(const Game& g){
     startup::Settings settings;settings.inspect(g.bin);
     settings.plan.layers={};settings.plan.layers.reset=true;
     std::wstring error;
-    if(!settings.apply(error))startup::notify(error,true);
-    else startup::notify(L"OpenXR add-on choices cleared. Known conflicts will be checked again on Play.");
+    if(!settings.apply(error))startup::notify(L"The add-ons couldn't be switched on again",error);
+    else startup::notify(L"Done",L"All VR add-ons of other programs are on again for Far Cry 2. If one is known to cause trouble, you are asked about it at the next start.");
 }
-bool StartupCheck(void* window,const Game& game,LaunchOptions& o,std::string& notice){
+static bool ForgetRuntime(const LaunchOptions& o,const vr::Scan& scan){
+    return o.runtime.mode==vr::Mode::Manual && !vr::Usable(scan.saved) && vr::Usable(vr::Choose({},scan).selected);
+}
+Needs FindNeeds(const Game& g,const State& s,const LaunchOptions& o){
+    Needs n;
+    if(!g.valid)return n;
+    if(!s.installed && s.installedVersion.empty()){n.install=true;return n;}
+    if(s.installed && updates::Newer(kModVersion,s.installedVersion)){n.update=true;return n;}
+    if(!s.installed)n.files.push_back("dinput8.dll");
+    if(!vrsetup::WholeProgram(Join(g.bin,L"FC2VRCheck.exe"),xrprobe::Bits32))n.files.push_back("FC2VRCheck.exe");
+    const auto files=vrsetup::CheckFiles(g.bin);
+    for(const auto* list:{&files.needed,&files.dlss,&files.fixes})for(const auto& f:*list)n.files.push_back(Narrow(f));
+    if(!s.useOriginalExe && !s.vrExe)n.files.push_back("FarCry2VR.exe");
+    if(!n.files.empty())n.lines.push_back("Some of the VR mod's files are missing or damaged.");
+    // A newer version than this launcher's is left alone. The same version with other contents is an interrupted or mixed install.
+    const bool other=s.outdated && s.installedVersion==kModVersion;
+    if(other)n.lines.push_back("The VR mod in the game folder isn't the one from this launcher.");
+    n.repair=other||!n.files.empty();
+    startup::Settings settings;settings.inspect(g.bin);
+    std::string text=Narrow(settings.plan.fixes);
+    for(size_t at=0,end;at<text.size();at=end+1){   // "bullet, two spaces, text" per line
+        end=text.find('\n',at);if(end==std::string::npos)end=text.size();
+        auto line=text.substr(at,end-at);
+        if(line.compare(0,3,"\xe2\x80\xa2")==0)line.erase(0,line.find_first_not_of(' ',3));
+        if(!line.empty())n.lines.push_back(line);
+    }
+    if(ForgetRuntime(o,vr::Discover(o.runtime)))n.lines.push_back("The VR program you picked in this launcher is gone. The right one is chosen automatically again.");
+    n.settings=!text.empty()||(!n.lines.empty()&&!n.repair);
+    return n;
+}
+Ready StartupCheck(void* window,const Game& game,LaunchOptions& o,bool repaired){
     HWND hwnd=static_cast<HWND>(window);
-    notice="Launch cancelled. No changes made.";
+    o.flat=false;
     auto g=Inspect(game.root);
     if(!g.valid || g.build==BuildUnknown || GameRunning()){
-        MessageBoxW(hwnd,!g.valid?L"Select the folder containing FarCry2.exe and Dunia.dll.":g.build==BuildUnknown?
-            L"Unsupported Dunia engine. Verify the game files and select a supported build.":L"Close the running copy of Far Cry 2 first.",
-            L"Far Cry 2 VR - Startup Requirements",MB_ICONWARNING);return false;
+        if(!g.valid)startup::notify(L"Far Cry 2 wasn't found",L"The game isn't in this folder any more. On the Overview page, click Browse and choose the Far Cry 2 folder (the one with the bin folder in it).",hwnd);
+        else if(GameRunning())startup::notify(L"Far Cry 2 is already running",L"Close the game first, then click the button again.\n\nIf you can't see it, restart the PC.",hwnd);
+        else startup::notify(L"This version of Far Cry 2 isn't supported",L"The VR mod needs the current Steam, GOG or Ubisoft Connect version of the game.\n\nWhat to do:\n\n1.  Let your store repair the game:\n"
+            L"      \x2022  Steam: right-click Far Cry 2, Properties, Installed Files, Verify integrity of game files\n      \x2022  GOG Galaxy: the settings button next to Play, Manage installation, Verify / Repair\n\n2.  Click the big orange button again.",hwnd);
+        return Ready::Stop;
     }
-    auto state=Check(g);
-    startup::Settings settings;
-    settings.inspect(g.bin);
-    auto& p=settings.plan;
-    std::vector<PayloadFile> missing;
-    std::string receipt;ReadFileAll(Join(g.bin,kRecord),receipt);
-    for(auto& f:kFiles){
-        if(f.id!=IDR_DINPUT8 && f.id!=IDR_OPENXR && f.id!=IDR_VRCHECK)continue;
-        auto path=Join(g.bin,f.rel);
-        if(GetFileAttributesW(path.c_str())==INVALID_FILE_ATTRIBUTES && GetLastError()==ERROR_FILE_NOT_FOUND){
-            if(f.id==IDR_DINPUT8 && RecordValue(receipt,"proxy-sha256").empty()){
-                p.warn(L"Install the VR mod from Overview before playing.");continue;
-            }
-            missing.push_back(f);p.fix(std::wstring(L"Restore missing ")+f.rel+L".");
-        }else if((f.id==IDR_DINPUT8&&!state.installed)||xrprobe::DllBits(path)!=xrprobe::Bits32){
-            p.warn(std::wstring(L"Unrecognized or incompatible ")+f.rel+L". Review the installation in Overview. Existing files will be preserved.");
+    const auto state=Check(g);
+    const startup::Words words{L"Fix and play",L"Play anyway",L"Cancel"};
+    auto log=[](const char* what){Log("play: %s",what);};
+    // ---- files and settings, in one question
+    const auto needs=FindNeeds(g,state,o);
+    for(const auto& l:needs.lines)Log("play: found: %s",l.c_str());
+    std::wstring extra;
+    if(needs.repair){
+        std::wstring list;for(const auto& f:needs.files)list+=L"        "+Widen(f)+L"\n";
+        if(repaired){
+            if(startup::askAgain(hwnd,L"Some of the VR mod's files are missing again",L"The files were just installed, but these are gone or damaged:\n\n"+list+
+                L"\nMost likely your antivirus program removed them.\n\nWhat to do:\n\n1.  Open your antivirus program (Windows Security: Virus & threat protection, Protection history).\n\n"
+                L"2.  Allow or restore the files, and allow the folder:\n      "+g.bin+L"\n\n3.  Click the big orange button again."))
+                {Log("play: files missing after the install, player goes on");}
+            else return Ready::Stop;
+        }else{
+            if(!needs.files.empty())extra+=L"\x2022  Some of the VR mod's files are missing or damaged:\n"+list;
+            else extra+=L"\x2022  The VR mod in the game folder isn't the one from this launcher.\n";
+            if(state.needsElevation)extra+=L"    (Windows will ask for permission once: click Yes.)\n";
         }
     }
-    const auto scan=vr::Discover(o.runtime);
-    const auto choice=vr::Choose(o.runtime,scan);
-    const bool resetRuntime=o.runtime.mode==vr::Mode::Manual && !vr::Usable(scan.saved)
-        && vr::Usable(vr::Choose({},scan).selected);
-    if(resetRuntime)p.fix(L"Use automatic OpenXR selection because the saved runtime is unavailable.");
-    else startup::runtime(choice.selected.json,p);
-    const auto vr=Join(g.bin,L"FarCry2VR.exe");
-    bool restoreExe=!o.originalExe&&!state.useOriginalExe&&!SupportsUbisoft4GB(g)
-        && receipt.find("file=FarCry2VR.exe")!=std::string::npos
-        && GetFileAttributesW(vr.c_str())==INVALID_FILE_ATTRIBUTES && GetLastError()==ERROR_FILE_NOT_FOUND;
-    if(restoreExe)p.fix(L"Recreate the missing 4 GB VR executable from FarCry2.exe.");
-    if(!p.clean()){
-        Log("startup check: fixes=%d attention=%d missing=%u",!p.fixes.empty(),!p.help.empty(),unsigned(missing.size()));
-        if(!startup::prompt(p,false,hwnd))return false;
-        std::wstring why;
-        if(!settings.apply(why)){startup::notify(why,true);notice=Narrow(why);return false;}
-        if(p.layers.keep){notice="OpenXR choices saved. Press Play again.";startup::notify(Widen(notice));return false;}
-        for(auto& f:missing)if(!RestoreMissing(g,f.id,f.rel)){
-            notice="Could not restore "+Narrow(f.rel)+". Use Install / Update in Overview.";
-            startup::notify(Widen(notice),true);return false;
+    auto scan=vr::Discover(o.runtime);
+    const bool forget=ForgetRuntime(o,scan);
+    if(forget)extra+=L"\x2022  The VR program you picked in this launcher is gone. The right one is chosen automatically again.\n";
+    const auto answer=startup::resolve(g.bin,hwnd,false,words,extra,log);
+    if(answer==startup::Answer::Cancel)return Ready::Stop;
+    if(answer==startup::Answer::Fixed){
+        if(forget){o.runtime={};vr::SavePreference(o.runtime);}
+        if(needs.repair&&!repaired)return Ready::Repair;
+    }
+    // ---- the program that connects the headset
+    if(vrsetup::IniInt(g.bin,L"VR",L"Enable",1)){
+        bool flat=false;
+        if(!startup::runtimeReady(hwnd,words,[&]{scan=vr::Discover(o.runtime);return vr::Usable(vr::Choose(o.runtime,scan).selected);},flat)){Log("play: no 32-bit OpenXR runtime, cancelled");return Ready::Stop;}
+        o.flat=flat;
+        const auto choice=vr::Choose(o.runtime,scan);
+        // The OpenXR loader ignores XR_RUNTIME_JSON in a program run as administrator: only Windows' own 32-bit setting counts then.
+        if(!flat&&IsElevated()&&!vr::Same(choice.selected.json,scan.system.json)){
+            Log("play: run as administrator, %s can't be chosen for the game",Narrow(choice.selected.json).c_str());
+            if(!startup::askAgain(hwnd,L"Please don't run the launcher as administrator",vrsetup::AdminSteps(true)))return Ready::Stop;
         }
-        if(restoreExe && (GameRunning()||Exists(vr)||MakeVrExe(g)!=ERROR_SUCCESS)){
-            notice="Could not recreate FarCry2VR.exe. Use Install / Update in Overview.";
-            startup::notify(Widen(notice),true);return false;
-        }
-        if(resetRuntime){o.runtime={};vr::SavePreference(o.runtime);}
-        startup::Settings verify;verify.inspect(g.bin);
-        const bool clean=verify.plan.clean()&&p.help.empty();
-        notice=clean?"VR requirements repaired. Press Play again.":"Some items still need attention. Check again before playing.";
-        startup::notify(Widen(notice)+L"\n"+verify.plan.fixes+p.help,!clean);return false;
     }
-    if(settings.firstRun && MessageBoxW(hwnd,L"Far Cry 2 has not created GamerProfile.xml yet. Start once, save your video settings, then exit normally. The checker will offer to prepare the new profile for VR.",L"Far Cry 2 VR - First launch",MB_OKCANCEL|MB_ICONINFORMATION)!=IDOK)return false;
-    const auto exe=(o.originalExe||state.useOriginalExe||!Exists(vr)||(SupportsUbisoft4GB(g)&&state.backup4GB))?Join(g.bin,L"FarCry2.exe"):vr;
-    std::string bytes;
-    if(!ReadFileAll(exe,bytes)||bytes.size()<0x100||xrprobe::DllBits(exe)!=xrprobe::Bits32){
-        startup::notify(L"Cannot read the selected 32-bit game executable. Verify your game files.",true);return false;
+    // ---- the player's own choice of the original program, which may only get 2 GB
+    const auto vrExe=Join(g.bin,L"FarCry2VR.exe"),original=Join(g.bin,L"FarCry2.exe");
+    if(o.originalExe&&Exists(vrExe)&&!vrsetup::LargeAddress(original)){
+        int a=askbox::Ask(hwnd,nullptr,vrsetup::Title,L"The original FarCry2.exe can run out of memory in VR",
+            L"In Startup settings, \"Launch the original FarCry2.exe\" is on. That program can only use 2 GB of memory, so the game may crash in VR.\n\n"
+            L"FarCry2VR.exe is the same game with 4 GB. Your save games and settings are the same.",
+            {{startup::BtnFix,L"Use the 4 GB version"},{startup::BtnStart,L"Play anyway"},{startup::BtnQuit,L"Cancel"}},startup::BtnFix,startup::BtnQuit);
+        if(a==startup::BtnQuit)return Ready::Stop;
+        if(a==startup::BtnFix)o.originalExe=false;
     }
-    DWORD offset=0;memcpy(&offset,bytes.data()+0x3c,4);
-    if(offset>bytes.size()-24)return false;
-    if(!(bytes[offset+22]&IMAGE_FILE_LARGE_ADDRESS_AWARE)){
-        const auto advice=SupportsUbisoft4GB(g)?L"Use Enable 4 GB for Ubisoft Connect in Overview.":L"Use the launcher's prepared FarCry2VR.exe or repair the VR installation.";
-        auto msg=std::wstring(L"This executable is limited to 2 GB. VR may run out of memory. ")+advice+L"\n\nLaunch anyway?";
-        if(MessageBoxW(hwnd,msg.c_str(),L"Far Cry 2 VR - Startup Requirements",MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2)!=IDYES)return false;
-    }
-    Log("startup check: %s",settings.firstRun?"first run, profile pending":"passed, DX10, MSAA off, VSync off, VR enabled, 32-bit OpenXR");
-    return true;
+    Log("play: ready%s",o.flat?", without VR":"");
+    return Ready::Go;
 }
 } // namespace fc2

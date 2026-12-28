@@ -107,6 +107,7 @@ static char g_dir[MAX_PATH] = "";
 void LogWrite(const char* fmt, ...) {
     if (!g_log) return;
     EnterCriticalSection(&g_logCs);
+    if (!g_log) { LeaveCriticalSection(&g_logCs); return; }   // handed over to the next process (vr_startup::Again)
     SYSTEMTIME t; GetLocalTime(&t);
     fprintf(g_log, "[%02d:%02d:%02d.%03d] ", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
     va_list a; va_start(a, fmt); vfprintf(g_log, fmt, a); va_end(a);
@@ -3854,10 +3855,13 @@ static void InstallLegacyNpcFix() {
         } else LOG("NPC fix: unexpected bytes at 0x10493CB2, not applied");
     }
 }
+#include "common/vr_setup.h"
 #include "vr_startup_worker.inl"
 namespace jackalfix_vr {
 static bool __cdecl StartGame(HINSTANCE instance,const char* args) {
     if (vr_startup::Direct() && !vr_startup::AllowLaunch()) return false;
+    if (GetEnvironmentVariableW(L"FC2VR_FLAT",nullptr,0)) { vr_startup::flat=true; LOG("startup check: starting without VR, chosen in the launcher"); }
+    if (g_cfg.enable && !vr_startup::flat) { vr_startup::PickRuntime(); args=vr_startup::Options(args); }
     if (!requested) return originalRunGame(instance,args);
     static std::once_flag once;
     std::call_once(once,[] {
@@ -4205,7 +4209,7 @@ static void InstallUiPatches();
 static void ShowToast(const char* t);
 static bool EnsureXr() {
     if (xr::Ready()) return true;
-    if (g_xrFailed) return false;
+    if (g_xrFailed || vr_startup::flat) return false;
     uint8_t* drv = *(uint8_t**)A(eng::GraphicsDriver);
     if (!drv || *(uintptr_t*)drv != A(eng::DriverVtableD3D10)) { vr_startup::Schedule(1); LOG("not the D3D10 renderer; VR disabled"); g_xrFailed = true; return false; }
     if (!g_haveDevice) {
@@ -4234,8 +4238,7 @@ static bool EnsureXr() {
     if (!xr::InitInstance(g_dev10, rw, rh)) {
         if (xr::Fatal()) { vr_startup::Schedule(3); LOG("OpenXR init failed: %s (VR disabled for this run)", xr::LastError()); g_xrFailed = true; return false; }
         LOG("OpenXR init failed: %s (retrying in 5 s)", xr::LastError());
-        static unsigned retries=0;
-        if(++retries==4)vr_startup::Schedule(5);
+        vr_startup::Waiting(4000);
         nextTry = GetTickCount() + 5000;
         return false;
     }
@@ -7706,6 +7709,8 @@ static XrPosef MenuPose() {
 }
 static void __fastcall Hook_Present(void* self, void* edx, int a1) {
     dxdiag_startup::Finish();
+    if (xr::SessionRunning()) vr_startup::Started();
+    else if (xr::Ready()) vr_startup::Waiting(12000);   // the runtime is there, but the headset isn't worn or connected
     if(g_diagLog) fc2vr::audio_diag::Tick();
     hang::Beat(); hang::Mark("present");
     if(freecam::Enabled()) {
@@ -8192,7 +8197,7 @@ static void Install() {
     LOG("Dunia.dll base %08x", (unsigned)g_base);
     if (gameaddr::Detect() == gameaddr::GOG) LOG("GOG build: engine addresses translated from the Steam map");
     if (!g_cfg.enable) {
-        const bool ready = (jackalfix_vr::requested || vr_startup::Direct()) && gameaddr::Verified() && jackalfix_vr::HookStartup(dunia);
+        const bool ready = gameaddr::Verified() && jackalfix_vr::HookStartup(dunia);
         LOG("VR disabled by config; Jackal Fix flat loader %s", ready ? "ready" : "unavailable");
         return;
     }
@@ -8230,7 +8235,7 @@ static void Install() {
         g_stereoOcclusionInstalled=binocular_occlusion::Install();
         LOG("stereo occlusion: %s primary-world hooks installed=%d",gameaddr::Name(),int(g_stereoOcclusionInstalled));
     }
-    const bool startupHook=(jackalfix_vr::requested || vr_startup::Direct()) && gameaddr::Verified() && jackalfix_vr::HookStartup(dunia);
+    const bool startupHook=gameaddr::Verified() && jackalfix_vr::HookStartup(dunia);   // always: the start options for VR go in there
     jackalfix_vr::deferredNpc=jackalfix_vr::requested && startupHook;
     if (jackalfix_vr::requested) LOG("Jackal Fix VR: pre-RunGame loader %s",
         jackalfix_vr::deferredNpc ? "ready" : "unavailable");
@@ -8448,8 +8453,11 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved) {
             char lp[MAX_PATH], pp[MAX_PATH];
             snprintf(lp, MAX_PATH, "%sfc2vr.log", g_dir);
             snprintf(pp, MAX_PATH, "%sfc2vr_prev.log", g_dir);
-            MoveFileExA(lp, pp, MOVEFILE_REPLACE_EXISTING);
-            g_log = fopen(lp, "w");
+            // The start-up check can go on in a second process: that one adds to the same log.
+            const bool goesOn = GetEnvironmentVariableA("FC2VR_CONTINUES", nullptr, 0) != 0;
+            SetEnvironmentVariableA("FC2VR_CONTINUES", nullptr);
+            if (!goesOn) MoveFileExA(lp, pp, MOVEFILE_REPLACE_EXISTING);
+            g_log = fopen(lp, goesOn ? "a" : "w");
             LOG("FC2VR loaded (" FC2VR_VERSION "; build " FC2VR_BUILD_ID ", module=%s)", modulePath);
             if (!jackalfix_vr::requested) LOG("Jackal Fix VR: disabled by [JackalFix] Enabled=0");
             LogVA("startup");
@@ -8559,7 +8567,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved) {
         if (g_diagLog && g_cfg.hangWatch) hang::Start(g_dir, true);
         Install();   // Dunia.dll is mapped and relocated when its import (us) initialises
         if(GetModuleHandleW(L"Dunia.dll") && !gameaddr::Verified())vr_startup::Schedule(6);
-        else if(!jackalfix_vr::originalRunGame && vr_startup::Direct())vr_startup::Schedule(0);
+        else if(!jackalfix_vr::originalRunGame){LOG("startup check: the game's start function wasn't found");vr_startup::Schedule(0);}
     } else if (reason == DLL_PROCESS_DETACH) {
         radio::Shutdown();
         if (reserved) dlssfc2::OnProcessExit();

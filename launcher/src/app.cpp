@@ -8,6 +8,7 @@
 #include "launch_target.h"
 #include "theme.h"
 #include "payload_ids.h"
+#include "../../mod/src/vr_startup.h"
 #include "imgui.h"
 #include "imgui_impl_win32.h"
 #include "imgui_impl_dx11.h"
@@ -184,6 +185,11 @@ struct App {
     std::future<Report> operation;
     ReleaseCheck github; std::future<ReleaseCheck> lookup;
     bool confirmUninstall = false, deleteIni = false;
+    // 1.2.7: the big button. wantPlay: pressed in this frame; playNow: go (outside the frame, it may ask something);
+    // playAfter: the running install goes on into the game; repaired: it just did.
+    Needs needs;
+    bool wantPlay = false, playNow = false, playAfter = false, repaired = false;
+    ULONGLONG startedAt = 0;
     bool jackalEnabled = true;
     std::string notice; ImU32 noticeCol = 0;
     LaunchOptions launch;
@@ -310,21 +316,21 @@ static void ReadSharedCheats(){
     }
 }
 static void SelectGame(const Game& g) {
-    g_app.game = g; g_app.state = Check(g); ReadSharedCheats(); g_set.loaded = false;
+    g_app.game = g; g_app.state = Check(g); g_app.needs = FindNeeds(g, g_app.state, g_app.launch); ReadSharedCheats(); g_set.loaded = false;
     if (g.valid) SetPref(L"Game", L"Directory", g.root);
     ReadOptional();
 }
 static void Rescan() {
     g_app.games = g_targetPinned ? std::vector<Game>{Inspect(g_targetGame.root)} : FindGames();
     g_app.gameIdx = g_app.games.empty() ? -1 : 0;
-    if (g_app.gameIdx >= 0) SelectGame(g_app.games[0]); else { g_app.game = Game{}; g_app.state = State{}; }
+    if (g_app.gameIdx >= 0) SelectGame(g_app.games[0]); else { g_app.game = Game{}; g_app.state = State{}; g_app.needs = Needs{}; }
 }
 static void StatusLine(char kind, const char* text);
 static void ScanRuntimes() {
     g_app.runtimes = vr::Discover(g_app.launch.runtime);
     g_app.rtScanned = true;
 }
-static void Refresh() { if (g_app.game.valid) { g_app.state = Check(g_app.game); ReadSharedCheats(); ReadOptional(); } g_app.running = GameRunning(); ScanRuntimes(); }
+static void Refresh() { if (g_app.game.valid) { g_app.state = Check(g_app.game); g_app.needs = FindNeeds(g_app.game, g_app.state, g_app.launch); ReadSharedCheats(); ReadOptional(); } g_app.running = GameRunning(); ScanRuntimes(); }
 static std::string RuntimeLabel(const xrprobe::Runtime& r) {
     if (vr::Steam(r)) return "SteamVR";
     if (vr::Desktop(r)) return "Virtual Desktop (VDXR)";
@@ -353,6 +359,7 @@ static void RuntimeSection() {
         pref = std::move(next);
         vr::SavePreference(pref);
         g_app.rtScanned = false;
+        if (g_app.game.valid) g_app.needs = FindNeeds(g_app.game, g_app.state, g_app.launch);
         g_framesPending = 3;
     };
     ImGui::SetNextItemWidth(-1);
@@ -413,6 +420,32 @@ static void StartOp(const char* op, bool deleteIni, std::string version = {}) {
         return r;
     });
 }
+// The big button: finds what would keep VR from starting, puts it right and starts the game. One click, nothing to repeat.
+static bool Starting() { return !g_app.running && g_app.startedAt && GetTickCount64() - g_app.startedAt < 25000; }
+static void Play(HWND hwnd, bool repaired) {
+    Refresh();
+    if (!g_app.game.valid || g_app.busy || g_app.running || Starting()) return;
+    const State& s = g_app.state; const Needs& n = g_app.needs;
+    auto install = [&](const char* why) {
+        if (s.unreadableDinput) { startup::notify(L"The VR mod can't be installed right now", L"Another program is using dinput8.dll in the game's bin folder.\n\nClose other programs that work with Far Cry 2, or restart the PC. Then click the big orange button again.", hwnd); return; }
+        if (s.foreignDinput && askbox::Ask(hwnd, nullptr, vrsetup::Title, L"Another mod is in the way",
+                L"The game's bin folder has a dinput8.dll that belongs to another mod. The VR mod needs that name for its own file.\n\nWhat happens when you go on:\n\n"
+                L"\x2022  The other mod's file is kept as a backup and switched off.\n\x2022  Uninstalling the VR mod in this launcher puts it back.",
+                { { 101, L"Go on" }, { 103, L"Cancel" } }, 101, 103) != 101) return;
+        Log("play: %s, installing first", why);
+        g_app.playAfter = true; g_app.confirmUninstall = false;
+        StartOp("install", false, updates::Newer(s.installedVersion, kModVersion) ? s.installedVersion : kModVersion);
+    };
+    if (!repaired && (n.install || n.update)) { install(n.install ? "not installed yet" : "older version installed"); return; }
+    const Ready r = StartupCheck(hwnd, g_app.game, g_app.launch, repaired);
+    if (r == Ready::Repair) { install("the player chose to repair"); return; }
+    if (r == Ready::Stop) { Refresh(); return; }
+    std::string err;
+    if (Launch(g_app.game, g_app.launch, err)) { g_app.notice = "Far Cry 2 is starting. This can take a moment. Put your headset on now."; g_app.noticeCol = theme::Good(); g_app.startedAt = GetTickCount64(); }
+    else startup::notify(L"The game couldn't be started", Widen(err), hwnd);
+    g_app.launch.flat = false;
+    if (g_app.game.valid) g_app.needs = FindNeeds(g_app.game, g_app.state, g_app.launch);
+}
 static void PollWorker(HWND hwnd) {
     const auto poll = std::chrono::seconds(0);
     if (g_app.lookup.valid() && g_app.lookup.wait_for(poll) == std::future_status::ready) {
@@ -428,6 +461,11 @@ static void PollWorker(HWND hwnd) {
         g_app.report.lines.push_back("! The mod was updated. To reopen the new launcher, click Update again. If Windows blocked it, check Windows Security > Protection history.");
     }
     Refresh(); g_framesPending = 3;
+    if (!g_app.playAfter) return;
+    g_app.playAfter = false;
+    if (g_app.report.ok) { g_app.playNow = g_app.repaired = true; return; }   // after the next frame, so the page no longer says "Please wait"
+    std::wstring t; for (const auto& l : g_app.report.lines) if (l.size() > 2 && l[0] == 'x') t += L"\x2022  " + Widen(l.substr(2)) + L"\n";
+    startup::notify(L"The VR mod couldn't be installed", t + L"\nThe game wasn't started. Put this right, then click the big orange button again.", hwnd);
 }
 
 static void BrowseForGame(HWND hwnd) {
@@ -507,8 +545,32 @@ static void DesktopShortcut() {
 static const char* StoreName(Store s) { return s == StoreSteam ? "Steam" : s == StoreGog ? "GOG" : s == StoreUbisoft ? "Ubisoft Connect" : "Retail / custom install"; }
 static void StatusLine(char kind, const char* text) { theme::Mark(kind); ImGui::TextWrapped("%s", text); }
 
+static void ReadyCard() {
+    const Needs& n = g_app.needs;
+    ImGui::Dummy(ImVec2(1, 10 * g_scale));
+    const char* label = g_app.running ? "RUNNING" : Starting() ? "STARTING..." : n.install ? "INSTALL AND PLAY" : n.update ? "UPDATE AND PLAY" : n.Fix() ? "FIX AND PLAY" : "PLAY";
+    const float width = ImGui::GetContentRegionAvail().x, bw = std::min(440 * g_scale, width);
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (width - bw) * 0.5f);
+    if (theme::PlayButton(label, g_app.game.valid && !g_app.busy && !g_app.running && !Starting(), bw, g_scale)) g_app.wantPlay = true;
+    ImGui::Dummy(ImVec2(1, 6 * g_scale));
+    auto centre = [&](const char* text, ImU32 col) {
+        const float w = ImGui::CalcTextSize(text).x;
+        if (w < width) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (width - w) * 0.5f);
+        theme::Wrapped(text, col);
+    };
+    if (!g_app.game.valid) { StatusLine('!', "The game wasn't found on this PC. Click Browse below and choose your Far Cry 2 folder (the one with the bin folder in it)."); return; }
+    centre("1. Connect your headset to this PC    2. Click the orange button    3. Put your headset on", theme::Faded());
+    if (n.install) centre("The button installs the VR mod first. The game then starts by itself.", theme::Warn());
+    else if (n.update) centre(("The button updates the VR mod to " + std::string(kModVersion) + " first. The game then starts by itself.").c_str(), theme::Warn());
+    else if (n.Fix()) {
+        StatusLine('!', "A few things need fixing. The button fixes them, then the game starts by itself:");
+        ImGui::Indent(28 * g_scale);
+        for (const auto& l : n.lines) theme::Wrapped(l.c_str(), theme::Sand());
+        ImGui::Unindent(28 * g_scale);
+    }
+}
 static void PageOverviewDraw(HWND hwnd) {
-    theme::PageHeader("Overview", nullptr);
+    ReadyCard();
     const auto available=g_app.game.valid
         ? updates::Available(g_app.state.installedVersion,kModVersion,g_app.github.release) : std::string{};
     if (!available.empty()) {
@@ -521,7 +583,8 @@ static void PageOverviewDraw(HWND hwnd) {
             ShellExecuteW(hwnd,L"open",url.c_str(),nullptr,nullptr,SW_SHOWNORMAL);
         }
         const bool can=!g_app.busy && !g_app.running && !g_app.state.unreadableDinput;
-        if (theme::Button(("Update to "+available).c_str(),true,can)) {
+        // The big button installs this launcher's own version. Only a newer one on GitHub needs a button of its own.
+        if (available!=kModVersion && theme::Button(("Update to "+available).c_str(),true,can)) {
             g_app.confirmUninstall=false;
             StartOp("install",false,available);
         }
@@ -585,7 +648,7 @@ static void PageOverviewDraw(HWND hwnd) {
         ImGui::Dummy(ImVec2(1, 4));
         bool can = !g_app.busy && !g_app.running && !s.unreadableDinput;
         const std::string current = s.installedVersion.empty() ? kModVersion : s.installedVersion;
-        if (theme::Button(hasInstall ? "Reinstall" : "Install VR mod", !hasInstall && available.empty(), can)) {
+        if (theme::Button(hasInstall ? "Reinstall" : "Install without playing", false, can)) {
             if (!s.foreignDinput || MessageBoxW(hwnd,L"Replace and back up the current dinput8.dll?",
                 L"Far Cry 2 VR install",MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)==IDYES) {
                 g_app.confirmUninstall=false;
@@ -639,22 +702,8 @@ static void PageOverviewDraw(HWND hwnd) {
             ImGui::Unindent(14 * g_scale);
         }
         RuntimeSection();
-        {   // v234: the game's own video settings the VR mod needs
-            theme::Section("Game settings");
-            static ProfileCheck pc; static double lastCheck = -10;
-            if (ImGui::GetTime() - lastCheck > 2.0) { pc = CheckGameProfile(); lastCheck = ImGui::GetTime(); }
-            if (!pc.found) StatusLine('!', "Start Far Cry 2 once, then set DirectX 10, Anti-aliasing None and V-Sync Off in its options. (The launcher checks them once the game has made its settings file.)");
-            else if (pc.issues.empty()) StatusLine('+', "OK: DirectX 10, anti-aliasing off, V-Sync off.");
-            else {
-                for (const auto& i : pc.issues) StatusLine('!', i.c_str());
-                if (theme::Button("Fix game settings", true, !g_app.busy && !g_app.running)) {
-                    std::string err;
-                    if (FixGameProfile(err)) { g_app.notice = "Game settings fixed: DirectX 10, anti-aliasing off, V-Sync off. A backup of GamerProfile.xml was kept."; g_app.noticeCol = theme::Good(); lastCheck = -10; }
-                    else { g_app.notice = err; g_app.noticeCol = theme::Bad(); }
-                }
-                if (g_app.running) { ImGui::SameLine(); theme::Wrapped("Close the game to fix them.", theme::Faded()); }
-            }
-        }
+        theme::Section("Game settings");
+        StatusLine('+', "DirectX 10, anti-aliasing off and V-Sync off: set for VR at every start. You don't have to change anything in the game.");
         theme::Section("Shortcuts");
         if (theme::Button("Create desktop shortcut")) DesktopShortcut();
         ImGui::SameLine(); theme::Wrapped("A shortcut to this launcher. Play starts the game in VR from here.", theme::Faded());
@@ -882,12 +931,13 @@ static void DrawUI(HWND hwnd) {
         ImGui::SameLine();
         if (g_app.notice.empty()) { g_app.notice = "Unsaved settings. Apply before playing."; g_app.noticeCol = theme::Warn(); }
     } else if (g_app.notice == "Unsaved settings. Apply before playing.") g_app.notice.clear();
-    ImGui::SetCursorPos(ImVec2(right - bw * 2 - 10 * g_scale, by));
+    ImGui::SetCursorPos(ImVec2(g_app.page == PageOverview ? right - bw : right - bw * 2 - 10 * g_scale, by));
     if (theme::Button("Close", false, true, bw)) PostMessageW(hwnd, WM_CLOSE, 0, 0);
     ImGui::SameLine();
-    bool canPlay = g_app.game.valid && (g_app.state.installed || GetFileAttributesW((g_app.game.bin+L"\\fc2vr_install.txt").c_str())!=INVALID_FILE_ATTRIBUTES) && !g_app.busy && !g_app.running;
     bool doPlay = false;
-    if (theme::Button(g_app.running ? "Running" : "Play", true, canPlay, bw)) { if (dirty) ImGui::OpenPopup("Unsaved settings"); else doPlay = true; }
+    // On the Overview page the big button does this; the other pages keep a small one.
+    if (g_app.page != PageOverview && theme::Button(g_app.running ? "Running" : Starting() ? "Starting..." : "Play", true, g_app.game.valid && !g_app.busy && !g_app.running && !Starting(), bw)) g_app.wantPlay = true;
+    if (g_app.wantPlay) { g_app.wantPlay = false; if (dirty) ImGui::OpenPopup("Unsaved settings"); else doPlay = true; }
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
     if (ImGui::BeginPopupModal("Unsaved settings", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::TextUnformatted("You changed settings without applying them.");
@@ -896,13 +946,7 @@ static void DrawUI(HWND hwnd) {
         ImGui::SameLine(); if (theme::Button("Cancel")) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
-    if (doPlay) {
-        std::string err;
-        if (!StartupCheck(hwnd,g_app.game,g_app.launch,err)) {
-            g_app.notice=err;g_app.noticeCol=theme::Warn();Refresh();
-        } else if (Launch(g_app.game, g_app.launch, err)) { g_app.notice = "Starting Far Cry 2 VR..."; g_app.noticeCol = theme::Good(); g_app.running = true; }
-        else { g_app.notice = err; g_app.noticeCol = theme::Bad(); }
-    }
+    if (doPlay) g_app.playNow = true;
     ImGui::End();
 }
 
@@ -985,7 +1029,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         MSG msg; while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&msg); DispatchMessageW(&msg); if (msg.message == WM_QUIT) done = true; }
         if (done) break;
         if (IsIconic(hwnd)) continue;
-        if (GetTickCount64() > nextPoll) { bool run = GameRunning(); if (run != g_app.running) { g_app.running = run; if (!run) Refresh(); g_framesPending = 3; } nextPoll = GetTickCount64() + 1000.0; }
+        if (GetTickCount64() > nextPoll) { bool run = GameRunning(); if (run != g_app.running) { g_app.running = run; if (!run) { Refresh(); if (g_app.notice.rfind("Far Cry 2 is starting", 0) == 0) g_app.notice.clear(); } g_framesPending = 3; } if (g_app.startedAt) { g_framesPending = 3; if (run || !Starting()) g_app.startedAt = 0; } nextPoll = GetTickCount64() + 1000.0; }
         PollWorker(hwnd);
         if (g_framesPending <= 0 && !g_app.busy) continue;
         if (!PrepareGraphics(hwnd)) continue;
@@ -998,6 +1042,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
         HRESULT hr = g_swap->Present(1, 0);
         if (FAILED(hr)) RetryGraphics("present", hr);
+        if (g_app.playNow) { const bool repaired = g_app.repaired; g_app.playNow = g_app.repaired = false; Play(hwnd, repaired); g_framesPending = 3; }   // outside the frame: it may ask something
     }
     ReleaseGraphics(); ImGui_ImplWin32_Shutdown(); ImGui::DestroyContext();
     DestroyWindow(hwnd); UnregisterClassW(wc.lpszClassName, inst);

@@ -25,6 +25,7 @@ bool SidebarButton(const char* label, bool selected);
 void PageHeader(const char* title, const char* subtitle);
 void Section(const char* name);
 bool Button(const char* label, bool primary = false, bool enabled = true, float width = 0);
+bool PlayButton(const char* label, bool enabled, float width, float scale);   // the big one under the banner
 bool Checkbox(const char* label, bool* v, const char* help = nullptr);
 void Wrapped(const char* text, ImU32 col = 0);
 void Mark(char kind);                                   // '+', '!', 'x' report marks

@@ -18,14 +18,14 @@ struct Review {
             if(suspect)suspects.insert(l.name);
             if(!l.automatic()){
                 manual.insert(l.name);
-                p.warn(xrprobe::W(l.name)+L" has no usable disable_environment. To disable it for every 32-bit VR app, set this DWORD to 1 in the 32-bit registry view:\n"+l.source+L"\nValue: "+l.path+L"\nThis tool cannot change it."+W(suspect?L" Leave it unchecked to keep it on.":L""));
+                p.warn(L"The VR add-on "+xrprobe::W(l.name)+L" can't be switched off for one game alone. If VR keeps crashing, uninstall the program it belongs to:\n   "+l.library);
             }else if(!suspect)required.insert(l.name);
-            if(bad&&!l.automatic())p.warn(L"ReShade's OpenXR add-on (32-bit) can close Far Cry 2 as soon as VR starts.");
-            if(bad&&l.automatic())p.fix(L"ReShade's OpenXR add-on (32-bit) is installed. It makes Far Cry 2 close as soon as VR starts.\nThis doesn't uninstall ReShade or affect any other game.");
+            if(bad&&!l.automatic())p.warn(L"ReShade's VR add-on is installed. It can make Far Cry 2 close as soon as VR starts. Uninstalling ReShade's OpenXR support cures it.");
+            if(bad&&l.automatic())p.fix(L"ReShade's VR add-on is on. It makes Far Cry 2 close as soon as VR starts. (It is switched off for this game only. ReShade stays installed.)");
         }
         if(!suspects.empty()){
             previous=record;selected=suspects;
-            p.fix(L"Last time VR crashed while loading these OpenXR add-ons: "+xrprobe::W(join(suspects))+L".\nFIX switches off checked add-ons for Far Cry 2 only. Keep them on saves only the add-on choice.");
+            p.fix(L"Last time, the game closed while these VR add-ons were loading: "+xrprobe::W(join(suspects))+L".");
         }
     }
     void update(Choices& prefs)const{
@@ -41,14 +41,14 @@ struct Review {
 
 struct Dialog {
     Review& r;
-    W body;
+    W body,fix,cancel;
     HWND list=nullptr;
     static INT_PTR CALLBACK proc(HWND win,UINT msg,WPARAM wp,LPARAM lp){
         auto* d=reinterpret_cast<Dialog*>(GetWindowLongPtrW(win,DWLP_USER));
         if(msg==WM_INITDIALOG){
             d=reinterpret_cast<Dialog*>(lp);
             SetWindowLongPtrW(win,DWLP_USER,lp);
-            SetWindowTextW(win,L"Far Cry 2 VR - Startup Requirements");
+            SetWindowTextW(win,L"Far Cry 2 VR");
             auto add=[&](LPCWSTR cls,LPCWSTR text,DWORD style,int id,int x,int y,int w,int h){
                 RECT a{x,y,x+w,y+h};MapDialogRect(win,&a);
                 HWND ctrl=CreateWindowExW(0,cls,text,WS_CHILD|WS_VISIBLE|style,a.left,a.top,
@@ -64,14 +64,16 @@ struct Dialog {
             SendMessageW(h,LVM_INSERTCOLUMNW,0,(LPARAM)&col);
             int i=0;
             for(auto& name:d->r.suspects){
-                W label=xrprobe::W(name)+(d->r.manual.count(name)?L" (manual only)":L"");
+                W label=xrprobe::W(name)+(d->r.manual.count(name)?L" (can't be switched off here)":L"");
                 LVITEMW item{};item.mask=LVIF_TEXT;item.iItem=i;item.pszText=label.data();
                 if(SendMessageW(h,LVM_INSERTITEMW,0,(LPARAM)&item)<0){EndDialog(win,IDCANCEL);return TRUE;}
                 ListView_SetCheckState(h,i,TRUE);++i;
             }
-            add(L"BUTTON",L"FIX",WS_TABSTOP,101,80,195,60,16);
-            add(L"BUTTON",L"Keep them on",WS_TABSTOP,102,145,195,103,16);
-            SetFocus(add(L"BUTTON",L"Cancel",WS_TABSTOP|BS_DEFPUSHBUTTON,IDCANCEL,253,195,69,16));
+            HWND go=add(L"BUTTON",d->fix.c_str(),WS_TABSTOP|BS_DEFPUSHBUTTON,101,58,195,100,16);
+            add(L"BUTTON",L"Keep them on",WS_TABSTOP,102,163,195,85,16);
+            add(L"BUTTON",d->cancel.c_str(),WS_TABSTOP,IDCANCEL,253,195,69,16);
+            if(!GetParent(win))SetWindowPos(win,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE);
+            SetForegroundWindow(win);SendMessageW(win,DM_SETDEFID,101,0);SetFocus(go);
             return FALSE;
         }
         if(msg==WM_CLOSE){EndDialog(win,IDCANCEL);return TRUE;}
@@ -86,7 +88,7 @@ struct Dialog {
             bool checked=ListView_GetCheckState(d->list,i);++i;
             if(!d->r.keep&&checked){
                 if(d->r.manual.count(name)){
-                    MessageBoxW(win,L"See the manual steps above or uncheck the manual-only add-on to keep it on.",L"OpenXR",MB_ICONWARNING);
+                    MessageBoxW(win,L"One ticked add-on can't be switched off here. Remove its tick to go on with it, or uninstall the program it belongs to.",L"Far Cry 2 VR",MB_ICONWARNING);
                     return TRUE;
                 }
                 d->r.selected.insert(name);

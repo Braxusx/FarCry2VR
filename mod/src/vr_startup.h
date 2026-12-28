@@ -6,22 +6,20 @@
 #include <xmllite.h>
 #include <tlhelp32.h>
 #include <algorithm>
+#include <functional>
 #include <string>
 #include <vector>
 #include <map>
 #include "common/xr_runtime_probe.h"
+#include "common/vr_setup.h"
+#include "common/askbox.h"
 #include "notebook_persistence.h"
 #include "xr_layer_prompt.h"
 
 namespace startup {
 using W=std::wstring;
 using S=std::string;
-inline W profilePath(){
-    PWSTR docs=nullptr;
-    if(FAILED(SHGetKnownFolderPath(FOLDERID_Documents,0,nullptr,&docs)))return {};
-    W out=W(docs)+L"\\My Games\\Far Cry 2\\GamerProfile.xml";
-    CoTaskMemFree(docs);return out;
-}
+inline W profilePath(){return vrsetup::ProfilePath();}
 inline bool running(){
     HANDLE h=CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0);
     if(h==INVALID_HANDLE_VALUE)return true;
@@ -64,8 +62,8 @@ inline bool validXml(const S& x){
 struct Plan {
     xrlayers::Review layers;
     W fixes,help;
-    void fix(const W& s){fixes+=L"\u2022 "+s+L"\n";}
-    void warn(const W& s){help+=L"\u2022 "+s+L"\n";}
+    void fix(const W& s){fixes+=L"\u2022  "+s+L"\n";}
+    void warn(const W& s){help+=L"\u2022  "+s+L"\n";}
     bool clean()const{return fixes.empty()&&help.empty();}
 };
 struct File { W path; S before,after; bool changed()const{return !path.empty() && before!=after;} };
@@ -108,11 +106,11 @@ inline bool patchProfile(const S& raw,S& result,Plan& plan){
         else edits[it->second.start]={it->second.len,value};
     };
     if(get("Platform")!="d3d10a"&&get("Platform")!="d3d10"){
-        set("Platform","d3d10a");plan.fix(L"Select DirectX 10 for VR.");
+        set("Platform","d3d10a");plan.fix(L"The game is set to DirectX 9. VR needs DirectX 10.");
         if(get("Quality")=="custom")set("Quality","customd3d10");
     }
-    if(get("MultiSampleMode")!="0"){set("MultiSampleMode","0");plan.fix(L"Turn off in-game anti-aliasing (MSAA).");}
-    if(get("VSync")!="0"){set("VSync","0");plan.fix(L"Turn off game VSync for headset pacing.");}
+    if(get("MultiSampleMode")!="0"){set("MultiSampleMode","0");plan.fix(L"The game's own anti-aliasing (MSAA) is on. VR needs it off.");}
+    if(get("VSync")!="0"){set("VSync","0");plan.fix(L"V-Sync is on. It makes VR stutter.");}
     if(edits.empty()&&additions.empty()){result=raw;return true;}
     x.insert(i,additions);
     for(const auto& e:edits)x.replace(e.first,e.second.first,e.second.second);
@@ -127,7 +125,7 @@ inline bool profile(File& f,Plan& plan){
     Plan changes;
     if(!read(f.path,f.before)||!patchProfile(f.before,f.after,changes)){
         f.after=f.before;
-        plan.warn(L"Cannot read a valid GamerProfile.xml. Run Far Cry 2 once, save the video settings and exit, or restore a valid profile.");
+        plan.warn(L"The game's settings file (GamerProfile.xml) can't be read.");
         return false;
     }
     plan.fixes+=changes.fixes;return true;
@@ -135,21 +133,21 @@ inline bool profile(File& f,Plan& plan){
 inline bool replace(const File& f,W& error){
     if(!f.changed())return true;
     S live;
-    if(!read(f.path,live)||live!=f.before){error=L"Settings changed. Check again before repairing.\n"+f.path;return false;}
+    if(!read(f.path,live)||live!=f.before){error=L"The settings file was changed by another program in the meantime. Try again.\n"+f.path;return false;}
     static LONG sequence=0;
     const W suffix=std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64())+L"-"+std::to_wstring(InterlockedIncrement(&sequence));
     W backup=f.path+L".fc2vr-backup";
     if(GetFileAttributesW(backup.c_str())!=INVALID_FILE_ATTRIBUTES)backup+=L"."+suffix;
     W tmp=f.path+L".vr-"+suffix+L".tmp";
     HANDLE out=CreateFileW(tmp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
-    if(out==INVALID_HANDLE_VALUE){error=L"Cannot write settings. Check folder permissions.\n"+f.path;return false;}
+    if(out==INVALID_HANDLE_VALUE){error=L"Windows didn't allow the settings file to be changed. Right-click it, choose Properties and remove the tick at \"Read-only\" if there is one.\n"+f.path;return false;}
     DWORD n=0;
     bool ok=WriteFile(out,f.after.data(),DWORD(f.after.size()),&n,nullptr)&&n==f.after.size()&&FlushFileBuffers(out);
     CloseHandle(out);
     if(ok)ok=CopyFileW(f.path.c_str(),backup.c_str(),TRUE)&&read(backup,live)&&live==f.before
         && ReplaceFileW(f.path.c_str(),tmp.c_str(),nullptr,0,nullptr,nullptr);
-    if(!ok){DeleteFileW(tmp.c_str());error=L"Backup or repair failed. Check write access.\n"+f.path;return false;}
-    if(!read(f.path,live)||live!=f.after){error=L"Could not verify the repaired file.\n"+f.path;return false;}
+    if(!ok){DeleteFileW(tmp.c_str());error=L"The settings file couldn't be saved. Right-click it, choose Properties and remove the tick at \"Read-only\" if there is one.\n"+f.path;return false;}
+    if(!read(f.path,live)||live!=f.after){error=L"The settings file didn't stay changed. Another program may be changing it back.\n"+f.path;return false;}
     return true;
 }
 struct Settings{
@@ -158,7 +156,8 @@ struct Settings{
     bool missingIni=false;
     bool firstRun=false;
     Plan plan;
-    void inspect(const W& bin,const W& gameProfile=profilePath()){
+    // gameProfile: only for a start the mod can't add its own start options to (see common/vr_setup.h); empty leaves the file alone.
+    void inspect(const W& bin,const W& gameProfile={}){
         folder=bin;
         plan.layers.inspect(plan,xrlayers::Choices(bin),xrlayers::scan(),xrlayers::bytes(xrlayers::session(bin)));
         xml.path=gameProfile;
@@ -166,10 +165,10 @@ struct Settings{
             DWORD code=GetLastError();
             firstRun=code==ERROR_FILE_NOT_FOUND||code==ERROR_PATH_NOT_FOUND;
         }
-        if(!firstRun)profile(xml,plan);
+        if(!firstRun&&!xml.path.empty())profile(xml,plan);
         ini.path=bin+L"\\fc2vr.ini";
         if(GetFileAttributesW(ini.path.c_str())==INVALID_FILE_ATTRIBUTES && GetLastError()==ERROR_FILE_NOT_FOUND){missingIni=true;return;} // defaults enable VR
-        if(!read(ini.path,ini.before)){plan.warn(L"Cannot read fc2vr.ini. Check permissions.");return;}
+        if(!read(ini.path,ini.before)){plan.warn(L"The mod's settings file (fc2vr.ini) can't be read.");return;}
         ini.after=ini.before;
         fc2vr::notebook_settings::Edits edits;
         auto check=[&](const char* key,const char* expected,const wchar_t* message){
@@ -180,83 +179,111 @@ struct Settings{
             while(end && end!=v && iswspace(*end))++end;
             if(end==v||*end||number!=expected[0]-'0'){edits.emplace_back(key,expected);plan.fix(message);}
         };
-        check("Enable","1",L"Enable VR rendering in fc2vr.ini.");
-        check("DesktopVsync","0",L"Turn off desktop VSync in fc2vr.ini.");
+        check("Enable","1",L"VR is switched off in the mod's settings.");
+        check("DesktopVsync","0",L"Desktop V-Sync is on in the mod's settings. It makes VR stutter.");
         if(!edits.empty()&&!notebook_persistence::PatchFile(ini.before,edits,ini.after)){
-            ini.after=ini.before;plan.warn(L"Repair the [VR] section in fc2vr.ini manually.");
+            ini.after=ini.before;plan.warn(L"The mod's settings file (fc2vr.ini) is damaged. Delete it, then click the big button in the launcher to get a new one.");
         }
     }
-    bool apply(W& error){
-        if(running()){error=L"Close Far Cry 2 before changing its settings.";return false;}
+    // held: the only running copy is the one waiting for this check, before it has read anything.
+    bool apply(W& error,bool held=false){
+        if(!held&&running()){error=L"Close Far Cry 2 first.";return false;}
         notebook_persistence::WriterLock lock;DWORD code=0;
-        if(!lock.Acquire(code)){error=L"Settings are busy. Try again.";return false;}
+        if(!lock.Acquire(code)){error=L"The settings are in use by another program. Try again.";return false;}
         auto& r=plan.layers;
         if(!r.pending())return replace(xml,error)&&replace(ini,error);
         if(r.keep||r.reset){xml={};ini.after=ini.before;}
         auto session=xrlayers::session(folder);
         if(!r.previous.empty()&&xrlayers::bytes(session)!=r.previous){
-            error=L"The last session changed. Check again.";return false;
+            error=L"The game was started again in the meantime. Try again.";return false;
         }
         xrlayers::Choices prefs(folder);
         r.update(prefs);
         S patched;
         if(!notebook_persistence::PatchFile(ini.after,{{"XR.DisabledLayers",xrlayers::join(prefs.off)},
                 {"XR.KeptLayers",xrlayers::join(prefs.kept)}},patched)){
-            error=L"Could not merge OpenXR settings into fc2vr.ini.";return false;
+            error=L"The add-on choice couldn't be written to fc2vr.ini.";return false;
         }
         ini.after.swap(patched);
         if(!replace(xml,error))return false;
         if(missingIni){
             HANDLE h=CreateFileW(ini.path.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,0,nullptr);
-            if(h==INVALID_HANDLE_VALUE){error=L"Could not create fc2vr.ini. Check again.";return false;}
+            if(h==INVALID_HANDLE_VALUE){error=L"fc2vr.ini couldn't be created.";return false;}
             DWORD n=0;
             bool ok=WriteFile(h,ini.after.data(),DWORD(ini.after.size()),&n,nullptr)&&n==ini.after.size();
             CloseHandle(h);
-            if(!ok){error=L"Could not save fc2vr.ini.";return false;}
+            if(!ok){error=L"fc2vr.ini couldn't be saved.";return false;}
         }else if(!replace(ini,error))return false;
         xrlayers::Choices verify(folder);
-        if(prefs.off!=verify.off||prefs.kept!=verify.kept){error=L"Could not verify OpenXR settings.";return false;}
+        if(prefs.off!=verify.off||prefs.kept!=verify.kept){error=L"The add-on choice didn't stay saved.";return false;}
         if(!r.previous.empty()){
             HANDLE h=CreateFileW(session.c_str(),GENERIC_WRITE,0,nullptr,TRUNCATE_EXISTING,0,nullptr);
-            if(h==INVALID_HANDLE_VALUE){error=L"Settings saved but the crash notice could not be cleared.";return false;}
+            if(h==INVALID_HANDLE_VALUE){error=L"The settings were saved, but the note about the last crash couldn't be cleared.";return false;}
             CloseHandle(h);
         }
         return true;
     }
 };
-inline bool runtime(const W& choice,Plan& plan){
-    if(!choice.empty()&&xrprobe::Inspect(choice).bits==xrprobe::Bits32)return true;
-    if(xrprobe::Active32().bits==xrprobe::Bits32)return true;
-    plan.warn(L"No usable 32-bit OpenXR runtime. Choose a 32-bit runtime in the VR launcher or install support from your headset provider.");
-    return false;
-}
-inline bool prompt(Plan& p,bool direct,HWND owner=nullptr,bool intercept=false){
-    if(p.clean())return false;
-    const bool fix=!p.fixes.empty();
-    W body;
-    if(fix)body=L"FIX will make these changes\n"+p.fixes;
-    if(!p.layers.required.empty())body+=L"Switch off ReShade's 32-bit OpenXR add-on for Far Cry 2 only.\n";
-    if(!p.help.empty())body+=L"\nNeeds your attention\n"+p.help;
-    if(fix && intercept)body+=L"\nFIX closes Far Cry 2 automatically, backs up your settings and repairs them after exit. Wait for confirmation before launching again. Cancel closes this launch without changes.";
-    else if(fix)body+=direct?L"\nClose Far Cry 2 normally after clicking FIX. Changes will be applied after exit. Existing settings files will be backed up.":L"\nExisting settings files will be backed up. Press Play again after repair.";
-    if(!p.layers.suspects.empty()){
-        for(size_t i=0;(i=body.find(L'\n',i))!=W::npos;i+=2)body.insert(i,1,L'\r');
-        return xrlayers::Dialog{p.layers,body}.show(owner);
+
+// ---------------------------------------------------------------- messages
+enum { BtnFix=101, BtnStart=102, BtnQuit=103 };
+enum class Answer { Fixed, Anyway, Cancel };
+struct Words { const wchar_t *fix,*start,*cancel; };   // the button names differ a little between the launcher and a direct start
+// Everything that can be put right, in one question. A fix is made on the spot and the game goes on in the same start.
+// extra: bullets the caller fixes itself after "Fixed" (files, the saved runtime).
+inline Answer resolve(const W& bin,HWND owner,bool held,const Words& words,const W& extra,const std::function<void(const char*)>& log){
+    W failed;
+    for(;;){
+        Settings s;s.inspect(bin);auto& p=s.plan;
+        if(p.clean()&&extra.empty())return Answer::Fixed;
+        const bool fix=!p.fixes.empty()||!extra.empty(),noVr=p.fixes.find(L"VR is switched off")!=W::npos;
+        W t=L"What was found:\n"+extra+p.fixes+p.help;
+        if(!failed.empty())t+=L"\nThe fix didn't work:\n"+failed+L"\n";
+        else if(fix)t+=W(L"\nWhat to do:\n\n1.  Click \"")+words.fix+L"\". Everything above is put right for you. Your other settings and save games are kept.\n\n"
+            L"2.  The game then starts by itself. You don't have to press Play again.\n\n3.  Put your headset on.";
+        else t+=W(L"\nYou can still click \"")+words.start+L"\". If VR doesn't start, open the Far Cry 2 VR launcher and click the big orange button.";
+        int a;
+        if(!p.layers.suspects.empty()){
+            W d=L"Last time, the game closed while VR was starting. One of these add-ons from other programs may be the cause.\n\nWhat to do:\n\n"
+                L"1.  Leave the ticks as they are and click \""+W(words.fix)+L"\". The ticked add-ons are switched off for Far Cry 2 only. Nothing is uninstalled and other games keep them.\n\n"
+                L"2.  The game then starts by itself. You don't have to press Play again.\n\n"
+                L"If you are sure an add-on is fine, remove its tick, or click \"Keep them on\".";
+            if(!extra.empty())d+=L"\n\nThis is fixed too:\n"+extra;
+            if(!p.help.empty())d+=L"\n\nAlso found:\n"+p.help;
+            if(!failed.empty())d=L"The fix didn't work:\n"+failed+L"\n\n"+d;
+            for(size_t i=0;(i=d.find(L'\n',i))!=W::npos;i+=2)d.insert(i,1,L'\r');
+            a=xrlayers::Dialog{p.layers,d,words.fix,words.cancel}.show(owner)?BtnFix:BtnQuit;
+        }else{
+            std::vector<askbox::Button> b;
+            if(fix)b.push_back({BtnFix,failed.empty()?words.fix:L"Try again"});
+            b.push_back({BtnStart,noVr&&fix?L"Play without VR":words.start});b.push_back({BtnQuit,words.cancel});
+            a=askbox::Ask(owner,nullptr,vrsetup::Title,fix?L"A few things need fixing before you play":L"Something needs your attention",t,b,fix?BtnFix:BtnStart,BtnQuit);
+        }
+        if(log)log(a==BtnFix?"player chose Fix":a==BtnStart?"player chose to start without fixing":"player cancelled");
+        if(a==BtnQuit)return Answer::Cancel;
+        if(a==BtnStart)return Answer::Anyway;
+        failed.clear();
+        if(!s.apply(failed,held)){if(failed.empty())failed=L"Unknown error.";continue;}
+        Settings check;check.inspect(bin);
+        if(check.plan.fixes.empty())return Answer::Fixed;
     }
-    TASKDIALOG_BUTTON button{101,L"FIX"};
-    TASKDIALOGCONFIG d{};d.cbSize=sizeof d;d.hwndParent=owner;d.dwFlags=TDF_ALLOW_DIALOG_CANCELLATION|TDF_POSITION_RELATIVE_TO_WINDOW;
-    d.pszWindowTitle=L"Far Cry 2 VR - Startup Requirements";
-    d.pszMainInstruction=L"Check your VR setup";d.pszMainIcon=TD_WARNING_ICON;d.pszContent=body.c_str();
-    d.dwCommonButtons=fix?TDCBF_CANCEL_BUTTON:TDCBF_OK_BUTTON;
-    if(fix){d.cButtons=1;d.pButtons=&button;d.nDefaultButton=IDCANCEL;}
-    int result=0;
-    if(FAILED(TaskDialogIndirect(&d,&result,nullptr,nullptr))){
-        result=MessageBoxW(owner,body.c_str(),d.pszWindowTitle,MB_ICONWARNING|(fix?MB_OKCANCEL|MB_DEFBUTTON2:MB_OK));
-        return fix&&result==IDOK;
-    }
-    return fix&&result==101;
 }
-inline void notify(const W& text,bool error=false){
-    MessageBoxW(nullptr,text.c_str(),L"Far Cry 2 VR - Startup Requirements",MB_SETFOREGROUND|(error?MB_ICONWARNING:MB_ICONINFORMATION));
+// No program that connects a headset. Returns false when the player gives up; start: play anyway.
+inline bool runtimeReady(HWND owner,const Words& words,const std::function<bool()>& usable,bool& start){
+    while(!usable()){
+        int a=askbox::Ask(owner,nullptr,vrsetup::Title,L"This PC isn't ready for VR yet",
+            L"The game couldn't find the program that connects your headset to this PC. (It looks for an \"OpenXR runtime\" for 32-bit games.)\n\nWhat to do:\n\n"+vrsetup::RuntimeSteps(),
+            {{BtnFix,L"Check again"},{BtnStart,L"Start without VR"},{BtnQuit,words.cancel}},BtnFix,BtnQuit);
+        if(a==BtnQuit)return false;
+        if(a==BtnStart){start=true;return true;}
+    }
+    return true;
+}
+inline void notify(const W& headline,const W& text,HWND owner=nullptr){
+    askbox::Ask(owner,nullptr,vrsetup::Title,headline,text,{{BtnFix,L"OK"}},BtnFix,BtnFix);
+}
+// The player can still go on, but shouldn't: Cancel is the default.
+inline bool askAgain(HWND owner,const W& headline,const W& text){
+    return askbox::Ask(owner,nullptr,vrsetup::Title,headline,text,{{BtnQuit,L"Cancel"},{BtnStart,L"Play anyway"}},BtnQuit,BtnQuit)==BtnStart;
 }
 }

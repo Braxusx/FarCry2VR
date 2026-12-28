@@ -154,6 +154,30 @@ bool Button(const char* label, bool primary, bool enabled, float width) {
     if (primary) ImGui::PopStyleColor(4);
     return r && enabled;
 }
+bool PlayButton(const char* label, bool enabled, float width, float scale) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 c = ImGui::GetCursorScreenPos(); const float h = 66 * scale, round = 6 * scale;
+    ImGui::BeginDisabled(!enabled);
+    const bool pressed = ImGui::InvisibleButton("##play", ImVec2(width, h));
+    const bool hov = enabled && ImGui::IsItemHovered(), act = enabled && ImGui::IsItemActive(), focus = enabled && ImGui::IsItemFocused();
+    ImGui::EndDisabled();
+    const ImU32 top = !enabled ? IM_COL32(78, 62, 48, 255) : act ? IM_COL32(200, 92, 24, 255) : hov ? IM_COL32(248, 146, 58, 255) : IM_COL32(232, 124, 40, 255);
+    const ImU32 bottom = !enabled ? IM_COL32(58, 46, 36, 255) : act ? IM_COL32(150, 62, 14, 255) : IM_COL32(176, 78, 20, 255);
+    if (enabled) for (int i = 4; i >= 1; --i) { const float d = i * 2.0f * scale; dl->AddRectFilled(ImVec2(c.x - d, c.y - d), ImVec2(c.x + width + d, c.y + h + d), IM_COL32(240, 130, 40, hov ? 20 : 11), round + d); }
+    dl->AddRectFilled(c, ImVec2(c.x + width, c.y + h), bottom, round);
+    dl->AddRectFilled(c, ImVec2(c.x + width, c.y + h * 0.5f), top, round, ImDrawFlags_RoundCornersTop);
+    dl->AddRectFilledMultiColor(ImVec2(c.x, c.y + h * 0.4f), ImVec2(c.x + width, c.y + h * 0.8f), top, top, bottom, bottom);
+    if (focus || hov) dl->AddRect(c, ImVec2(c.x + width, c.y + h), IM_COL32(255, 226, 180, hov ? 130 : 90), round, 0, 1.5f * scale);
+    ImFont* f = g_fonts.page;
+    const ImVec2 t = f->CalcTextSizeA(f->FontSize, FLT_MAX, 0, label);
+    const float mark = 30 * scale, x = c.x + (width - t.x - mark) * 0.5f, y = c.y + (h - t.y) * 0.5f;
+    const ImU32 ink = enabled ? IM_COL32(255, 246, 230, 255) : IM_COL32(150, 134, 112, 255);
+    dl->AddTriangleFilled(ImVec2(x, y + t.y * 0.16f), ImVec2(x, y + t.y * 0.86f), ImVec2(x + 18 * scale, y + t.y * 0.51f), ink);
+    if (enabled) dl->AddText(f, f->FontSize, ImVec2(x + mark + 1.5f * scale, y + 1.5f * scale), IM_COL32(60, 24, 6, 150), label);
+    dl->AddText(f, f->FontSize, ImVec2(x + mark, y), ink, label);
+    if (hov) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    return pressed && enabled;
+}
 bool Checkbox(const char* label, bool* v, const char* help) {
     bool r = ImGui::Checkbox(label, v);
     if (help) { ImGui::Indent(ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x); Wrapped(help, Faded()); ImGui::Unindent(ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x); }

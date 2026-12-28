@@ -2,11 +2,11 @@
 
 A native stereo OpenXR mod for **Far Cry 2**, developed by **Braxus** and **[thefreemike](https://github.com/thefreemike31)**.
 
-**Far Cry 2 VR 1.2.6** | [Release notes](docs/RELEASE_NOTES_1.2.6.md) | [Published releases](https://github.com/Braxusx/FarCry2VR/releases)
+**Far Cry 2 VR 1.2.7** | [Release notes](docs/RELEASE_NOTES_1.2.7.md) | [Published releases](https://github.com/Braxusx/FarCry2VR/releases)
 
 The game renders each eye itself through its own engine, with the headset's per-eye projection, so the image has correct depth and scale. It is not a 3D re-projection. Output goes through **OpenXR**. Development and testing used a Meta Quest 3 through Virtual Desktop (VDXR). Far Cry 2 is a 32-bit Windows game and needs a PC OpenXR runtime with 32-bit support.
 
-Close Far Cry 2, open **FarCry2VR-Launcher_1.2.6.exe**, select your game installation and use Install / Update in Overview.
+Close Far Cry 2, connect your headset to your PC, open **FarCry2VR-Launcher_1.2.7.exe** and click the big orange button. It installs or updates the mod, then starts the game.
 
 **Controller compatibility.** The mod reads each hand's OpenXR profile independently. It uses Valve's Index handle offset only when the reported grip and aim poses match the Index geometry. Other controllers use the runtime's palm or grip position. Your saved hand fit takes priority. See [controller layouts](#controller-layouts) for Steam Frame and other controllers.
 
@@ -63,7 +63,7 @@ Open **Options > Mods** to turn on the wristwatch or alternate map. **VR Setting
 
 ## Requirements
 
-- Far Cry 2 (Steam or GOG) on Windows 10 or 11, **set to DirectX 10** (see below). The mod does not work in DirectX 9 mode.
+- Far Cry 2 (Steam or GOG) on Windows 10 or 11, and a graphics card with DirectX 10 support. The mod sets the game to DirectX 10 by itself.
 - An OpenXR runtime: Virtual Desktop (VDXR), SteamVR, Meta Quest Link and others.
 - For DLSS, an NVIDIA RTX GPU. Without one, the mod runs without DLSS.
 
@@ -88,17 +88,19 @@ For a recognized Ubisoft Connect installation with the supported Steam engine la
 
 Use **Restore original EXE** before verifying game files or changing launchers. Uninstall also restores a verified backup. If the game or backup has changed, the launcher keeps both files for review. This option has been checked with a test executable. It does not guarantee that an OpenXR runtime will start.
 
-## Set Far Cry 2 to DirectX 10 (required)
+## DirectX 10, anti-aliasing and V-Sync
 
-Use **FIX** when prompted. Wait for repair confirmation, then launch again. If there is no profile yet, allow the first run to create one and exit normally.
+You don't have to set anything. Since 1.2.7 the mod passes DirectX 10, anti-aliasing off and V-Sync off to the game at every start. They win over the game's own options, over `GamerProfile.xml` and over the DirectX choice in Steam, and they work on the very first start.
 
-Far Cry 2 can run in DirectX 9 or DirectX 10. **The VR mod only works in DirectX 10.** If the game starts on the monitor but nothing appears in the headset, the game is most likely in DirectX 9 mode. Use any one of these ways to switch:
+`fc2vr.log` shows what was found and used in the lines that begin with `startup check:`.
 
-- **Steam:** when you press Play and Steam asks which version to launch, choose the **DirectX 10** entry. If you ticked "remember my choice" earlier, use the file method below instead.
-- **In the game:** if your version shows a DirectX setting in the video/graphics options, set it to **DirectX 10** and restart the game.
-- **Edit the profile (always works):** close the game. Open `Documents\My Games\Far Cry 2\GamerProfile.xml` in a text editor (Notepad is fine). Find the `<RenderProfile ...>` line and set `Platform="d3d10a"` (in DirectX 9 mode it reads `Platform="d3d9"`). Save the file and start the game.
+## The check at startup
 
-**Check:** open `GamerProfile.xml` after playing. If the `<RenderProfile>` line shows `Platform="d3d10a"`, the game is in DirectX 10.
+The mod looks for whatever would keep VR from starting: missing or damaged mod files, VR switched off in `fc2vr.ini`, add-ons of other programs that crash VR (such as ReShade's 32-bit OpenXR add-on), no 32-bit OpenXR runtime, and a game started as administrator. **Fix and play** puts it right and the game starts by itself. The same check runs when you start from Steam or GOG.
+
+If the store starts `FarCry2.exe` with only 2 GB of memory, the game goes on in `FarCry2VR.exe`, the same program with 4 GB. Set `UseVrExe=0` in `fc2vr.ini` to stay in `FarCry2.exe`. Ubisoft Connect is not affected.
+
+If the headset isn't connected yet, **Waiting for your headset** appears on the monitor. It closes by itself as soon as VR starts.
 
 ## Shaky picture while driving or moving? Check the frame rate
 
@@ -108,7 +110,6 @@ The game has to keep up with the headset's refresh rate (90 Hz on most headsets)
 
 Version 1.0.1 fixes the most common cause: Windows 11 slows the game's timer while its window is in the background, which caps it at 64 fps. If the cap remains, check:
 
-- **Anti-aliasing must be None** in the game's video options (`MultiSampleMode="0"` in `GamerProfile.xml`). MSAA turns DLSS off and costs a lot in VR; DLSS / DLAA already does the anti-aliasing.
 - **No frame-rate limiter:** "Max Frame Rate" in the NVIDIA Control Panel / NVIDIA app (global or for FarCry2VR.exe), RivaTuner / MSI Afterburner, Lossless Scaling and similar tools.
 - **Virtual Desktop:** frame rate set to 90 Hz (or the rate you want), and its performance overlay to see whether network or decoding is the limit.
 
@@ -117,9 +118,9 @@ For a support report, enable **Startup settings > Record diagnostic logs**, appl
 ## Install
 
 1. Close Far Cry 2. If you have launcher 1.1.3 or later, open it. For a first install, or if your old launcher says **Reinstall / update**, download the current launcher once. [GitHub release](https://github.com/Braxusx/FarCry2VR/releases/latest)
-2. Select your Far Cry 2 folder or its `bin` folder. The launcher can find Steam, GOG and Ubisoft Connect installations. Use **Browse** for another location. Click the highlighted **Update** for an older installation or **Install VR mod** for a fresh install. Settings and saved weapon holds carry over.
+2. Select your Far Cry 2 folder or its `bin` folder. The launcher can find Steam, GOG and Ubisoft Connect installations. Use **Browse** for another location. Click the big orange button. It installs or updates the mod, then starts the game. Settings and saved weapon holds carry over.
 3. Select **Create desktop shortcut** in the new launcher. It keeps its own copy and remembers the game folder. When a new release is available, open that shortcut and click the highlighted **Update to** button. It updates the selected game and reopens the new launcher, with the new version shown at the top. The same shortcut works for future updates. **Reinstall** repairs the version already installed in the selected folder.
-4. Make sure the game is set to **DirectX 10** (see above). Start your OpenXR runtime, then start the game from the launcher.
+4. Connect your headset to your PC, then start the game with the orange button, or from Steam or GOG.
 
 Fresh installs use the immersive controls. Draw with your weapon-hand grip at a shoulder or hip and release to stow. For a weapon that stays in hand, choose **VR Settings > Weapons and holsters > Weapon grip > Sticky**. For button cycling from empty hands, combine **Sticky** with **Holster layout > Classic cycling**. The first holster field note explains the active controls and where to change them. Room-scale walking, head-directed movement, arm-swing sprint, grip interaction, motion steering and supported manual rifle reloads are enabled by default.
 
